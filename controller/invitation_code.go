@@ -247,9 +247,13 @@ func UpdateInvitationCode(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
-	if valid, msg := validateInvitationCodeExpiredTime(c, invitationCode.ExpiredTime); !valid {
-		common.ApiErrorMsg(c, msg)
-		return
+	// eflow: 前端切换状态或改名时会把原过期时间一起回传。过期时间没有改动时不因为它已过期
+	// 而拒绝（否则已过期的码无法启用或禁用）；把过期时间改成一个过去的时间仍然拒绝。
+	if invitationCode.ExpiredTime != cleanInvitationCode.ExpiredTime {
+		if valid, msg := validateInvitationCodeExpiredTime(c, invitationCode.ExpiredTime); !valid {
+			common.ApiErrorMsg(c, msg)
+			return
+		}
 	}
 	if invitationCode.OwnerUserId != 0 {
 		if _, err := model.GetUserById(invitationCode.OwnerUserId, false); err != nil {

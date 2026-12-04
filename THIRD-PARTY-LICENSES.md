@@ -73,7 +73,7 @@ Transitive dependencies should be audited before a final external release.
 | web         | production  | npm       | `@lobehub/icons`                                      | `4.12.0`                             | MIT                                                |
 | web         | production  | npm       | `@tailwindcss/postcss`                                | `4.2.2`                              | MIT                                                |
 | web         | production  | npm       | `@tanstack/react-query`                               | `5.97.0`                             | MIT                                                |
-| web         | production  | npm       | `@tanstack/react-router`                              | `1.168.23`                           | MIT                                                |
+| web         | production  | npm       | `@tanstack/react-router`                              | `1.170.41`                           | MIT                                                |
 | web         | production  | npm       | `@tanstack/react-table`                               | `8.21.3`                             | MIT                                                |
 | web         | production  | npm       | `@visactor/react-vchart`                              | `2.0.21`                             | MIT                                                |
 | web         | production  | npm       | `@visactor/vchart`                                    | `2.0.21`                             | MIT                                                |
@@ -119,8 +119,8 @@ Transitive dependencies should be audited before a final external release.
 | web         | development | npm       | `@rsbuild/plugin-react`                               | `2.0.0`                              | MIT                                                |
 | web         | development | npm       | `@tanstack/eslint-plugin-query`                       | `5.97.0`                             | MIT                                                |
 | web         | development | npm       | `@tanstack/react-query-devtools`                      | `5.97.0`                             | MIT                                                |
-| web         | development | npm       | `@tanstack/react-router-devtools`                     | `1.166.13`                           | MIT                                                |
-| web         | development | npm       | `@tanstack/router-plugin`                             | `1.167.23`                           | MIT                                                |
+| web         | development | npm       | `@tanstack/react-router-devtools`                     | `1.167.2`                            | MIT                                                |
+| web         | development | npm       | `@tanstack/router-plugin`                             | `1.168.42`                           | MIT                                                |
 | web         | development | npm       | `@trivago/prettier-plugin-sort-imports`               | `6.0.2`                              | Apache-2.0                                         |
 | web         | development | npm       | `@types/node`                                         | `25.6.0`                             | MIT                                                |
 | web         | development | npm       | `@types/react`                                        | `19.2.14`                            | MIT                                                |

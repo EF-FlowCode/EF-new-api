@@ -24,13 +24,15 @@ const (
 // eflow: 表结构与上游 QuantumNous/new-api model/audit_log.go 一致（去掉 ClickHouse 分支）。
 // 审计记录永久保留：不得加入任何按时间、容量或条数清理 audit_logs 的逻辑，
 // 历史日志删除接口也不得触及本表（见 SPEC 硬性规则 3）。
+// idx_audit_time_event (created_at, event_id) 覆盖列表的 ORDER BY created_at DESC, event_id DESC，
+// 由 AutoMigrate 增量创建，只加索引，不改动已有记录与索引。
 type AuditLog struct {
 	Id         int        `json:"id"`
-	EventId    string     `json:"event_id" gorm:"type:varchar(64);uniqueIndex"`
+	EventId    string     `json:"event_id" gorm:"type:varchar(64);uniqueIndex;index:idx_audit_time_event,priority:2"`
 	UserId     int        `json:"user_id" gorm:"index:idx_audit_user_time,priority:1"`
 	Username   string     `json:"username" gorm:"type:varchar(64);index"`
 	ActorRole  int        `json:"actor_role"` // Immutable role of the actor when the event began, not the log owner.
-	CreatedAt  int64      `json:"created_at" gorm:"type:bigint;index:idx_audit_user_time,priority:2;index:idx_audit_token_time,priority:2;index"`
+	CreatedAt  int64      `json:"created_at" gorm:"type:bigint;index:idx_audit_user_time,priority:2;index:idx_audit_token_time,priority:2;index;index:idx_audit_time_event,priority:1"`
 	Category   string     `json:"category" gorm:"type:varchar(24);index"`
 	Action     string     `json:"action" gorm:"type:varchar(128)"`
 	TokenRef   string     `json:"token_ref" gorm:"type:varchar(64);index:idx_audit_token_time,priority:1"`

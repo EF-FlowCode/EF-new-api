@@ -2,6 +2,8 @@
 
 > 定位：现行开发约束。由已完成的重构记录整理；协议增量的验证范围见[协议兼容](relay-protocol-compatibility.md)。
 
+按目录查找源码、脚本及本地产物，见[仓库目录地图](repository-layout.md)。
+
 ## 前端
 
 唯一前端位于 `web/`，使用单一 `web/bun.lock`，生产嵌入目录为 `web/dist`。不恢复 `default/classic` 双前端选择、构建分支或 `theme.frontend` 设置。浅色/深色状态和六套配色仍属于页面外观能力。

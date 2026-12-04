@@ -15,30 +15,34 @@ import { type ApiKey } from '../types'
 import { ApiKeysMultiDeleteDialog } from './api-keys-multi-delete-dialog'
 import { useApiKeys } from './api-keys-provider'
 
-type DataTableBulkActionsProps<TData> = {
-  table: Table<TData>
+type DataTableBulkActionsProps = {
+  table: Table<ApiKey>
+  disabled?: boolean
 }
 
-export function DataTableBulkActions<TData>({
+export function DataTableBulkActions({
   table,
-}: DataTableBulkActionsProps<TData>) {
+  disabled = false,
+}: DataTableBulkActionsProps) {
   const { t } = useTranslation()
   const { resolveRealKeysBatch } = useApiKeys()
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  const [deleteTargets, setDeleteTargets] = useState<
+    Pick<ApiKey, 'id' | 'name'>[] | null
+  >(null)
   const [isCopying, setIsCopying] = useState(false)
   const selectedRows = table.getFilteredSelectedRowModel().rows
 
   const handleBatchCopy = useCallback(async () => {
-    if (selectedRows.length === 0) return
+    if (disabled || selectedRows.length === 0) return
 
     setIsCopying(true)
     try {
-      const ids = selectedRows.map((row) => (row.original as ApiKey).id)
+      const ids = selectedRows.map((row) => row.original.id)
       const keysMap = await resolveRealKeysBatch(ids)
 
       const lines: string[] = []
       for (const row of selectedRows) {
-        const apiKey = row.original as ApiKey
+        const apiKey = row.original
         const realKey = keysMap[apiKey.id]
         if (realKey) {
           lines.push(`${apiKey.name}\t${realKey}`)
@@ -58,7 +62,7 @@ export function DataTableBulkActions<TData>({
     } finally {
       setIsCopying(false)
     }
-  }, [selectedRows, resolveRealKeysBatch, t])
+  }, [disabled, selectedRows, resolveRealKeysBatch, t])
 
   return (
     <>
@@ -70,7 +74,7 @@ export function DataTableBulkActions<TData>({
               size='icon'
               className='size-8'
               onClick={handleBatchCopy}
-              disabled={isCopying}
+              disabled={disabled || isCopying}
               aria-label={t('Copy selected keys')}
             >
               {isCopying ? (
@@ -90,7 +94,16 @@ export function DataTableBulkActions<TData>({
             <Button
               variant='destructive'
               size='icon'
-              onClick={() => setShowDeleteConfirm(true)}
+              disabled={disabled || selectedRows.length === 0}
+              onClick={() => {
+                if (disabled || selectedRows.length === 0) return
+                setDeleteTargets(
+                  selectedRows.map(({ original }) => ({
+                    id: original.id,
+                    name: original.name,
+                  }))
+                )
+              }}
               className='size-8'
               aria-label={t('Delete selected API keys')}
             >
@@ -104,11 +117,13 @@ export function DataTableBulkActions<TData>({
         </Tooltip>
       </BulkActionsToolbar>
 
-      <ApiKeysMultiDeleteDialog
-        open={showDeleteConfirm}
-        onOpenChange={setShowDeleteConfirm}
-        table={table}
-      />
+      {deleteTargets && (
+        <ApiKeysMultiDeleteDialog
+          targets={deleteTargets}
+          onOpenChange={(open) => !open && setDeleteTargets(null)}
+          onDeleted={() => table.resetRowSelection()}
+        />
+      )}
     </>
   )
 }

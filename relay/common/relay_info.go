@@ -1,6 +1,7 @@
 package common
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -177,6 +178,10 @@ type RelayInfo struct {
 	// 每次换渠道重试时清空。
 	ResponseModel *ResponseModel
 
+	// UpstreamCacheTTL 记录本次尝试发往上游的请求体是否要求了 1 小时缓存，
+	// 由 DoApiRequest 扫描写入、每次换渠道重试时清空（见 upstream_cache_ttl.go）。
+	UpstreamCacheTTL UpstreamCacheTTL
+
 	ThinkingContentInfo
 	TokenCountMeta
 	*ClaudeConvertInfo
@@ -189,6 +194,7 @@ type RelayInfo struct {
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	// A retry must not inherit the previous attempt's stream outcome.
 	info.ResponseModel = nil
+	info.UpstreamCacheTTL = UpstreamCacheTTLUnknown
 	info.StreamStatus = nil
 	common.SetContextKey(c, constant.ContextKeyRelayStreamStatus, (*StreamStatus)(nil))
 	info.GeminiReasoningState = nil
@@ -830,7 +836,9 @@ func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOther
 		return jsonData, nil
 	}
 
-	var data map[string]any
+	// Only top-level members are decoded: nested values keep the client's
+	// bytes and key order, which upstreams follow when they fill a schema.
+	var data map[string]json.RawMessage
 	if err := common.Unmarshal(jsonData, &data); err != nil {
 		common.SysError("RemoveDisabledFields Unmarshal error :" + err.Error())
 		return jsonData, nil
@@ -873,16 +881,18 @@ func RemoveDisabledFields(jsonData []byte, channelOtherSettings dto.ChannelOther
 
 	// 默认移除 stream_options.include_obfuscation，除非明确允许（避免关闭响应流混淆保护）
 	if !channelOtherSettings.AllowIncludeObfuscation {
-		if streamOptionsAny, exists := data["stream_options"]; exists {
-			if streamOptions, ok := streamOptionsAny.(map[string]any); ok {
-				if _, includeExists := streamOptions["include_obfuscation"]; includeExists {
-					delete(streamOptions, "include_obfuscation")
+		var streamOptions map[string]json.RawMessage
+		if err := common.Unmarshal(data["stream_options"], &streamOptions); err == nil && streamOptions != nil {
+			delete(streamOptions, "include_obfuscation")
+			if len(streamOptions) == 0 {
+				delete(data, "stream_options")
+			} else {
+				encoded, err := common.Marshal(streamOptions)
+				if err != nil {
+					common.SysError("RemoveDisabledFields Marshal error :" + err.Error())
+					return jsonData, nil
 				}
-				if len(streamOptions) == 0 {
-					delete(data, "stream_options")
-				} else {
-					data["stream_options"] = streamOptions
-				}
+				data["stream_options"] = encoded
 			}
 		}
 	}

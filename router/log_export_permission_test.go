@@ -21,10 +21,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// eflow: 导出他人日志只允许超级管理员。锁定三条防线：
+// eflow: 导出他人日志只允许超级管理员。锁定四条防线：
 // 1) /api/log/export(-async) 挂 RootAuth，普通用户、客服、普通管理员都被拒；
-// 2) /api/log/self/export 只按登录身份取 user_id，忽略调用方传入的 user_id；
-// 3) root 导出必须显式带合法 user_id。
+// 2) /api/log/self/export 只按登录身份取 user_id，忽略调用方传入的 user_id 与 channel；
+// 3) root 导出不带 user_id 时导出全部用户，带了必须合法；
+// 4) 渠道筛选只在 root 导出生效。
 func TestLogExportOnlyRootCanExportOtherUsers(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	require.NoError(t, i18n.Init())
@@ -49,9 +50,10 @@ func TestLogExportOnlyRootCanExportOtherUsers(t *testing.T) {
 		u.Status = common.UserStatusEnabled
 		require.NoError(t, db.Create(u).Error)
 	}
+	channelOf := map[string]int{"alice": 11, "bob": 12}
 	for _, name := range []string{"alice", "bob"} {
 		u := users[name]
-		require.NoError(t, db.Create(&model.Log{UserId: u.Id, Username: u.Username, Type: model.LogTypeConsume, ModelName: "model-of-" + name, Quota: 1, CreatedAt: 100}).Error)
+		require.NoError(t, db.Create(&model.Log{UserId: u.Id, Username: u.Username, Type: model.LogTypeConsume, ModelName: "model-of-" + name, ChannelId: channelOf[name], Quota: 1, CreatedAt: 100}).Error)
 	}
 
 	r := gin.New()
@@ -106,6 +108,7 @@ func TestLogExportOnlyRootCanExportOtherUsers(t *testing.T) {
 	}
 	bob := users["bob"]
 	bobQuery := "?user_id=" + strconv.Itoa(bob.Id)
+	timeRange := "?start_timestamp=1&end_timestamp=1000"
 
 	t.Run("everyone but root is refused by export of others", func(t *testing.T) {
 		for _, name := range []string{"alice", "support", "admin"} {
@@ -131,8 +134,23 @@ func TestLogExportOnlyRootCanExportOtherUsers(t *testing.T) {
 		require.Equal(t, []string{"model-of-bob"}, models)
 	})
 
-	t.Run("root export requires a valid user_id", func(t *testing.T) {
-		for _, query := range []string{"", "?user_id=0", "?user_id=abc", "?user_id=999999"} {
+	t.Run("root export without user_id covers all users", func(t *testing.T) {
+		models := exportedModels(t, get(users["root"], "/api/log/export"+timeRange))
+		require.ElementsMatch(t, []string{"model-of-alice", "model-of-bob"}, models)
+	})
+
+	t.Run("root can filter one channel across users", func(t *testing.T) {
+		models := exportedModels(t, get(users["root"], "/api/log/export"+timeRange+"&channel="+strconv.Itoa(channelOf["bob"])))
+		require.Equal(t, []string{"model-of-bob"}, models)
+	})
+
+	t.Run("self export ignores the channel filter", func(t *testing.T) {
+		models := exportedModels(t, get(users["alice"], "/api/log/self/export"+timeRange+"&channel="+strconv.Itoa(channelOf["bob"])))
+		require.Equal(t, []string{"model-of-alice"}, models)
+	})
+
+	t.Run("root export rejects an invalid user_id, channel or missing range", func(t *testing.T) {
+		for _, query := range []string{"?user_id=0", "?user_id=abc", "?user_id=999999", timeRange + "&channel=0", timeRange + "&channel=abc", ""} {
 			w := get(users["root"], "/api/log/export"+query)
 			require.NotEqual(t, "application/zip", w.Header().Get("Content-Type"), query)
 			require.Contains(t, w.Body.String(), `"success":false`, query)

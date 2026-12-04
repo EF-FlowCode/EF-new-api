@@ -9,66 +9,77 @@ const UPSTREAM_UPDATE_REQUEST_CONFIG = {
   skipErrorHandler: true,
 }
 
-function getManualIgnoredModelCount(settings: unknown): number {
-  let parsed: Record<string, unknown> | null = null
-  if (settings && typeof settings === 'object')
-    parsed = settings as Record<string, unknown>
-  else if (typeof settings === 'string') {
-    try {
-      parsed = JSON.parse(settings)
-    } catch {
-      parsed = null
-    }
+type UpstreamUpdateChannel = { id: number; name?: string }
+
+export type UpstreamUpdateResult = {
+  addedModels: string[]
+  removedModels: string[]
+  remainingModels: string[]
+  remainingRemoveModels: string[]
+}
+
+function getRequestErrorMessage(error: unknown, fallback: string): string {
+  const err = error as {
+    response?: { data?: { message?: string } }
+    message?: string
   }
-  if (!parsed) return 0
-  return normalizeModelList(
-    (parsed.upstream_model_update_ignored_models as unknown[]) || []
-  ).length
+  return err?.response?.data?.message || err?.message || fallback
 }
 
 export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
   const { t } = useTranslation()
 
   const [showModal, setShowModal] = useState(false)
-  const [channel, setChannel] = useState<{
-    id: number
-    [key: string]: unknown
-  } | null>(null)
+  const [channel, setChannel] = useState<UpstreamUpdateChannel | null>(null)
   const [addModels, setAddModels] = useState<string[]>([])
   const [removeModels, setRemoveModels] = useState<string[]>([])
   const [preferredTab, setPreferredTab] = useState<'add' | 'remove'>('add')
   const [applyLoading, setApplyLoading] = useState(false)
+  const [detectLoading, setDetectLoading] = useState(false)
+  const [detectError, setDetectError] = useState<string | null>(null)
+  const [applyError, setApplyError] = useState<string | null>(null)
+  const [result, setResult] = useState<UpstreamUpdateResult | null>(null)
+  // Bumped for every new preview so the dialog remounts with fresh selections.
+  const [previewVersion, setPreviewVersion] = useState(0)
   const [detectAllLoading, setDetectAllLoading] = useState(false)
   const [applyAllLoading, setApplyAllLoading] = useState(false)
 
   const applyRef = useRef(false)
-  const detectRef = useRef(false)
+  const previewRequestRef = useRef(0)
   const detectAllRef = useRef(false)
   const applyAllRef = useRef(false)
 
+  // Opens a preview of the pending changes cached in the channel settings.
   const openModal = useCallback(
     (
-      record: { id: number; [key: string]: unknown } | null,
+      record: UpstreamUpdateChannel | null,
       pendingAdd: string[] = [],
       pendingRemove: string[] = [],
       tab: 'add' | 'remove' = 'add'
     ) => {
-      const normAdd = normalizeModelList(pendingAdd)
-      const normRemove = normalizeModelList(pendingRemove)
-      if (!record?.id || (normAdd.length === 0 && normRemove.length === 0)) {
-        toast.info(t('No processable upstream model updates for this channel'))
-        return
-      }
+      if (applyRef.current || !record?.id) return
+      previewRequestRef.current += 1
+      setPreviewVersion((version) => version + 1)
+      setDetectLoading(false)
+      setDetectError(null)
+      setApplyError(null)
+      setResult(null)
       setChannel(record)
-      setAddModels(normAdd)
-      setRemoveModels(normRemove)
+      setAddModels(normalizeModelList(pendingAdd))
+      setRemoveModels(normalizeModelList(pendingRemove))
       setPreferredTab(tab)
       setShowModal(true)
     },
-    [t]
+    []
   )
 
   const closeModal = useCallback(() => {
+    if (applyRef.current) return
+    previewRequestRef.current += 1
+    setDetectLoading(false)
+    setDetectError(null)
+    setApplyError(null)
+    setResult(null)
     setShowModal(false)
     setChannel(null)
     setAddModels([])
@@ -76,6 +87,8 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
     setPreferredTab('add')
   }, [])
 
+  // Applies only the selected models. Unselected models stay pending and are
+  // not ignored, so they show up again in the next preview.
   const applyUpdates = useCallback(
     async ({
       addModels: selectedAdd = [],
@@ -84,61 +97,73 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       addModels?: string[]
       removeModels?: string[]
     } = {}) => {
-      if (applyRef.current) return
-      if (!channel?.id) {
-        closeModal()
+      if (
+        applyRef.current ||
+        detectLoading ||
+        detectError ||
+        applyError ||
+        result ||
+        !channel?.id
+      ) {
         return
       }
+      const normSelectedAdd = normalizeModelList(selectedAdd).filter((model) =>
+        addModels.includes(model)
+      )
+      const normSelectedRemove = normalizeModelList(selectedRemove).filter(
+        (model) => removeModels.includes(model)
+      )
+      if (!normSelectedAdd.length && !normSelectedRemove.length) return
       applyRef.current = true
       setApplyLoading(true)
       try {
-        const normSelectedAdd = normalizeModelList(selectedAdd)
-        const selectedAddSet = new Set(normSelectedAdd)
-        const ignoreModels = addModels.filter((m) => !selectedAddSet.has(m))
-
         const res = await api.post(
           '/api/channel/upstream_updates/apply',
           {
             id: channel.id,
             add_models: normSelectedAdd,
-            ignore_models: ignoreModels,
-            remove_models: normalizeModelList(selectedRemove),
+            ignore_models: [],
+            remove_models: normSelectedRemove,
           },
           UPSTREAM_UPDATE_REQUEST_CONFIG
         )
         const { success, message, data } = res.data || {}
-        if (!success) {
-          toast.error(message || t('Operation failed'))
+        if (!success || !data) {
+          const errorMessage = message || t('Operation failed')
+          setApplyError(errorMessage)
+          toast.error(errorMessage)
           return
         }
-
-        toast.success(
-          t(
-            'Upstream model updates applied: {{added}} added, {{removed}} removed, {{ignored}} ignored this time, {{totalIgnored}} total ignored models',
-            {
-              added: data?.added_models?.length || 0,
-              removed: data?.removed_models?.length || 0,
-              ignored: normalizeModelList(ignoreModels).length,
-              totalIgnored: getManualIgnoredModelCount(data?.settings),
-            }
-          )
-        )
-        closeModal()
-        await refresh()
+        setResult({
+          addedModels: normalizeModelList(data.added_models ?? []),
+          removedModels: normalizeModelList(data.removed_models ?? []),
+          remainingModels: normalizeModelList(data.remaining_models ?? []),
+          remainingRemoveModels: normalizeModelList(
+            data.remaining_remove_models ?? []
+          ),
+        })
       } catch (e: unknown) {
-        const err = e as {
-          response?: { data?: { message?: string } }
-          message?: string
-        }
-        toast.error(
-          err?.response?.data?.message || err?.message || t('Operation failed')
-        )
+        const errorMessage = getRequestErrorMessage(e, t('Operation failed'))
+        setApplyError(errorMessage)
+        toast.error(errorMessage)
       } finally {
         applyRef.current = false
         setApplyLoading(false)
       }
+      // A list refresh failure must not turn a successful update into a failed one.
+      void refresh().catch(() => undefined)
     },
-    [channel, addModels, closeModal, refresh, t]
+    [
+      channel,
+      addModels,
+      removeModels,
+      detectLoading,
+      detectError,
+      applyError,
+      result,
+      refresh,
+      t,
+    ]
   )
 
   const applyAllUpdates = useCallback(async () => {
@@ -170,54 +195,51 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       )
       await refresh()
     } catch (e: unknown) {
-      const err = e as {
-        response?: { data?: { message?: string } }
-        message?: string
-      }
-      toast.error(
-        err?.response?.data?.message ||
-          err?.message ||
-          t('Batch processing failed')
-      )
+      toast.error(getRequestErrorMessage(e, t('Batch processing failed')))
     } finally {
       applyAllRef.current = false
       setApplyAllLoading(false)
     }
   }, [refresh, t])
 
+  // Detects upstream changes and shows them as a preview; channel models only
+  // change after the user confirms the selected changes.
   const detectChannelUpdates = useCallback(
-    async (ch: { id: number; [key: string]: unknown } | null) => {
-      if (detectRef.current || !ch?.id) return
-      detectRef.current = true
+    async (ch: UpstreamUpdateChannel | null) => {
+      if (applyRef.current || !ch?.id) return
+      const requestId = ++previewRequestRef.current
+      setChannel(ch)
+      setShowModal(true)
+      setDetectLoading(true)
+      setDetectError(null)
+      setApplyError(null)
+      setResult(null)
+      setAddModels([])
+      setRemoveModels([])
       try {
         const res = await api.post(
           '/api/channel/upstream_updates/detect',
           { id: ch.id },
           UPSTREAM_UPDATE_REQUEST_CONFIG
         )
+        if (requestId !== previewRequestRef.current) return
         const { success, message, data } = res.data || {}
-        if (!success) {
-          toast.error(message || t('Detection failed'))
+        if (!success || !data) {
+          setDetectError(message || t('Detection failed'))
           return
         }
-
-        toast.success(
-          t('Detection complete: {{add}} to add, {{remove}} to remove', {
-            add: data?.add_models?.length || 0,
-            remove: data?.remove_models?.length || 0,
-          })
-        )
-        await refresh()
+        const added = normalizeModelList(data.add_models ?? [])
+        setAddModels(added)
+        setRemoveModels(normalizeModelList(data.remove_models ?? []))
+        setPreferredTab(added.length ? 'add' : 'remove')
+        setPreviewVersion((version) => version + 1)
+        // Detection stores the pending lists; refresh the +N/-N badges.
+        void refresh().catch(() => undefined)
       } catch (e: unknown) {
-        const err = e as {
-          response?: { data?: { message?: string } }
-          message?: string
-        }
-        toast.error(
-          err?.response?.data?.message || err?.message || t('Detection failed')
-        )
+        if (requestId !== previewRequestRef.current) return
+        setDetectError(getRequestErrorMessage(e, t('Detection failed')))
       } finally {
-        detectRef.current = false
+        if (requestId === previewRequestRef.current) setDetectLoading(false)
       }
     },
     [refresh, t]
@@ -252,15 +274,7 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
       )
       await refresh()
     } catch (e: unknown) {
-      const err = e as {
-        response?: { data?: { message?: string } }
-        message?: string
-      }
-      toast.error(
-        err?.response?.data?.message ||
-          err?.message ||
-          t('Batch detection failed')
-      )
+      toast.error(getRequestErrorMessage(e, t('Batch detection failed')))
     } finally {
       detectAllRef.current = false
       setDetectAllLoading(false)
@@ -274,6 +288,11 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
     removeModels,
     preferredTab,
     applyLoading,
+    detectLoading,
+    detectError,
+    applyError,
+    result,
+    previewVersion,
     detectAllLoading,
     applyAllLoading,
     openModal,
@@ -284,3 +303,7 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
     detectAllUpdates,
   }
 }
+
+export type ChannelUpstreamUpdateState = ReturnType<
+  typeof useChannelUpstreamUpdates
+>

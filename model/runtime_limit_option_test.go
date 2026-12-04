@@ -15,6 +15,13 @@ func TestValidateConfigOptionRuntimeLimitSetting(t *testing.T) {
 		{"runtime_limit_setting.notify_limit_duration_minutes", "0"},
 		{"runtime_limit_setting.response_header_timeout_seconds", "-1"},
 		{"runtime_limit_setting.non_stream_response_header_timeout_seconds", "7201"},
+		{"runtime_limit_setting.upstream_usage_grace_seconds", "-1"},
+		{"runtime_limit_setting.upstream_usage_grace_seconds", "61"},
+		{"runtime_limit_setting.download_timeout_seconds", "-1"},
+		{"runtime_limit_setting.download_timeout_seconds", "3601"},
+		{"runtime_limit_setting.pre_consume_default_output_tokens", "-1"},
+		{"runtime_limit_setting.pre_consume_default_output_tokens", "1000001"},
+		{"runtime_limit_setting.pre_consume_default_output_tokens", "2k"},
 	}
 	for _, tt := range rejected {
 		if err := validateConfigOption(tt.key, tt.value); err == nil {
@@ -35,6 +42,12 @@ func TestValidateConfigOptionRuntimeLimitSetting(t *testing.T) {
 		{"runtime_limit_setting.response_header_timeout_seconds", "0"},
 		{"runtime_limit_setting.response_header_timeout_seconds", "120"},
 		{"runtime_limit_setting.non_stream_response_header_timeout_seconds", "600"},
+		{"runtime_limit_setting.upstream_usage_grace_seconds", "0"},
+		{"runtime_limit_setting.upstream_usage_grace_seconds", "5"},
+		{"runtime_limit_setting.download_timeout_seconds", "0"},
+		{"runtime_limit_setting.download_timeout_seconds", "60"},
+		{"runtime_limit_setting.pre_consume_default_output_tokens", "0"},
+		{"runtime_limit_setting.pre_consume_default_output_tokens", "2048"},
 	}
 	for _, tt := range accepted {
 		if err := validateConfigOption(tt.key, tt.value); err != nil {

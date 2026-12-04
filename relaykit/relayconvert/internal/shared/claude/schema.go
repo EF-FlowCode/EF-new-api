@@ -1,19 +1,45 @@
 package claude
 
-import "maps"
+import (
+	"encoding/json"
 
-// FunctionParametersToInputSchema normalizes an OpenAI function parameter
-// definition for Claude. Claude requires an object schema even when the
-// upstream tool omits parameters entirely.
-func FunctionParametersToInputSchema(parameters any) map[string]any {
-	params, _ := parameters.(map[string]any)
-	schema := make(map[string]any, len(params)+2)
-	maps.Copy(schema, params)
-	if schema["type"] == nil {
-		schema["type"] = "object"
+	kitutil "eflow.local/new-api/relaykit/relayconvert/kitutil"
+	"github.com/tidwall/sjson"
+)
+
+// FunctionParametersToInputSchema returns function parameters as a Claude
+// input_schema, adding type and properties when they are missing or null
+// (Claude requires an object schema even when the tool omits parameters).
+// Otherwise the client's bytes are kept, so the properties keep their order.
+// ok is false when parameters are not a JSON object; the result is then an
+// empty object schema.
+func FunctionParametersToInputSchema(parameters json.RawMessage) (schema json.RawMessage, ok bool) {
+	empty := json.RawMessage(`{"type":"object","properties":{}}`)
+	switch kitutil.GetJsonType(parameters) {
+	case "unknown", "null":
+		return empty, true
+	case "object":
+	default:
+		return empty, false
 	}
-	if schema["properties"] == nil {
-		schema["properties"] = map[string]any{}
+	var fields struct {
+		Type       json.RawMessage `json:"type"`
+		Properties json.RawMessage `json:"properties"`
 	}
-	return schema
+	if err := kitutil.Unmarshal(parameters, &fields); err != nil {
+		return empty, false
+	}
+	schema = parameters
+	var err error
+	if len(fields.Type) == 0 || kitutil.GetJsonType(fields.Type) == "null" {
+		if schema, err = sjson.SetRawBytes(schema, "type", []byte(`"object"`)); err != nil {
+			return empty, false
+		}
+	}
+	if len(fields.Properties) == 0 || kitutil.GetJsonType(fields.Properties) == "null" {
+		if schema, err = sjson.SetRawBytes(schema, "properties", []byte(`{}`)); err != nil {
+			return empty, false
+		}
+	}
+	return schema, true
 }

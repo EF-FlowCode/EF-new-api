@@ -32,6 +32,9 @@ func encodeLogOther(value string, role int, legacyRejectReason bool) string {
 		delete(fields, "admin_info")
 		delete(fields, "audit_info")
 		delete(fields, "root_info")
+		// eflow: 上游声明的响应模型和映射后的上游模型名会暴露供应商与模型映射，
+		// 只给管理员排查用；管理员仍从顶层读取（前端 isResponseModelMismatch）。
+		delete(fields, "response_model")
 	} else {
 		var admin map[string]json.RawMessage
 		_ = json.Unmarshal(fields["admin_info"], &admin)

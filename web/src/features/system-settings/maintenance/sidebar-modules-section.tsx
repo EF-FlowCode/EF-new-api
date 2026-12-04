@@ -11,6 +11,7 @@ import {
   FormLabel,
 } from '@/components/ui/form'
 import { Switch } from '@/components/ui/switch'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 import {
@@ -48,10 +49,6 @@ export function SidebarModulesSection({
     personal: {
       title: t('Personal area'),
       description: t('Wallet management and personal preferences.'),
-    },
-    admin: {
-      title: t('Admin area'),
-      description: t('Global configuration and administrative tools.'),
     },
   }
 
@@ -101,34 +98,6 @@ export function SidebarModulesSection({
         description: t('Personal settings and profile management.'),
       },
     },
-    admin: {
-      channel: {
-        title: t('Channels'),
-        description: t('Configure upstream providers and routing.'),
-      },
-      models: {
-        title: t('Models'),
-        description: t('Manage catalog visibility and pricing.'),
-      },
-      redemption: {
-        title: t('Redeem codes'),
-        description: t('Create and review invite or credit codes.'),
-      },
-      user: {
-        title: t('Users'),
-        description: t('Administer user accounts and roles.'),
-      },
-      setting: {
-        title: t('System settings'),
-        description: t('Advanced platform configuration.'),
-      },
-      monitoring: {
-        title: t('Group Monitoring'),
-        description: t(
-          'Per-group availability dashboard and category management.'
-        ),
-      },
-    },
   }
   const formDefaults = useMemo(() => config, [config])
 
@@ -153,7 +122,8 @@ export function SidebarModulesSection({
   }
 
   const resetToDefault = () => {
-    form.reset(SIDEBAR_MODULES_DEFAULT)
+    // 保留已保存的值作为表单默认值：恢复出厂默认后算作未保存的修改，保存按钮可点
+    form.reset(SIDEBAR_MODULES_DEFAULT, { keepDefaultValues: true })
   }
 
   const sections = Object.entries(config)
@@ -248,11 +218,7 @@ export function SidebarModulesSection({
             <Button type='button' variant='outline' onClick={resetToDefault}>
               {t('Reset to default')}
             </Button>
-            <Button type='submit' disabled={updateOption.isPending}>
-              {updateOption.isPending
-                ? t('Saving...')
-                : t('Save sidebar modules')}
-            </Button>
+            <SettingsSaveButton isSaving={updateOption.isPending} />
           </div>
         </form>
       </Form>

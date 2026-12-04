@@ -1,6 +1,7 @@
-// eflow: 导出对话框 —— 点「导出」后弹出，选报账时间段再导。
-// 时间段在这里独立选（含本月/上月/近 7·30 天快捷），其余筛选（模型/分组/Token/类型）
-// 仍沿用筛选栏当前选中值。
+// eflow: 导出对话框 —— 点「导出」后弹出，选报账时间段与分组再导。
+// 时间段（含本月/上月/近 7·30 天快捷）和分组在这里独立选，默认带入筛选栏当前值；
+// 其余筛选（模型/Token/类型）仍沿用筛选栏。超级管理员另有用户 ID 与渠道 ID：
+// 用户留空导出全部用户，渠道留空不限渠道。渠道只对超级管理员开放。
 import { useEffect, useState } from 'react'
 import { Loader2, Mail } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -17,25 +18,45 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { CompactDateTimeRangePicker } from '@/components/compact-date-time-range-picker'
+import { LogGroupFilter } from '../log-group-filter'
+
+// 对话框里选定的导出范围。userId / channel 只有超级管理员会填，其余情况为 null。
+export interface ExportLogsSelection {
+  start: Date
+  end: Date
+  group: string
+  userId: number | null
+  channel: number | null
+}
 
 interface ExportLogsDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   defaultStart?: Date
   defaultEnd?: Date
+  defaultGroup?: string
+  logGroups: string[]
+  sensitiveVisible: boolean
   exporting: boolean
-  onConfirm: (start: Date, end: Date, userId: number | null) => void
+  onConfirm: (selection: ExportLogsSelection) => void
   // eflow: 离线导出（后台异步发邮件）。可选——传了才显示「离线导出」按钮。
   offlineExporting?: boolean
-  onConfirmOffline?: (
-    start: Date,
-    end: Date,
-    email: string,
-    userId: number | null
-  ) => void
-  // eflow: 仅超级管理员可导出指定用户；为 true 才显示「用户 ID」输入，默认带入筛选栏的用户。
+  onConfirmOffline?: (selection: ExportLogsSelection, email: string) => void
+  // eflow: 仅超级管理员可导出他人 / 全部用户并按渠道筛；为 true 才显示用户 ID 与渠道 ID 输入，
+  // 默认带入筛选栏的值。
   canExportOthers?: boolean
   defaultUserId?: string
+  defaultChannel?: string
+}
+
+// 留空合法；填了必须是正整数。
+function parseOptionalId(raw: string): { valid: boolean; value: number | null } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { valid: true, value: null }
+  if (!/^\d+$/.test(trimmed) || Number(trimmed) <= 0) {
+    return { valid: false, value: null }
+  }
+  return { valid: true, value: Number(trimmed) }
 }
 
 export function ExportLogsDialog({
@@ -43,31 +64,47 @@ export function ExportLogsDialog({
   onOpenChange,
   defaultStart,
   defaultEnd,
+  defaultGroup,
+  logGroups,
+  sensitiveVisible,
   exporting,
   onConfirm,
   offlineExporting,
   onConfirmOffline,
   canExportOthers,
   defaultUserId,
+  defaultChannel,
 }: ExportLogsDialogProps) {
   const { t } = useTranslation()
   const { auth } = useAuthStore()
   const [start, setStart] = useState<Date | undefined>(defaultStart)
   const [end, setEnd] = useState<Date | undefined>(defaultEnd)
+  const [group, setGroup] = useState<string>('')
   // eflow: 离线导出收件邮箱，默认预填绑定邮箱；不填则后端回落到绑定邮箱。
   const [email, setEmail] = useState<string>('')
   const [userId, setUserId] = useState<string>('')
+  const [channel, setChannel] = useState<string>('')
 
   useEffect(() => {
-    // 打开对话框时把时间段重置成外部默认值——合法的 prop→state 同步
+    // 打开对话框时把各项重置成外部默认值——合法的 prop→state 同步
     if (open) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setStart(defaultStart)
       setEnd(defaultEnd)
+      setGroup(defaultGroup || '')
       setEmail(auth.user?.email || '')
       setUserId(defaultUserId || '')
+      setChannel(defaultChannel || '')
     }
-  }, [open, defaultStart, defaultEnd, auth.user?.email, defaultUserId])
+  }, [
+    open,
+    defaultStart,
+    defaultEnd,
+    defaultGroup,
+    auth.user?.email,
+    defaultUserId,
+    defaultChannel,
+  ])
 
   const setMonth = (offset: number) => {
     const base = dayjs().add(offset, 'month')
@@ -79,19 +116,24 @@ export function ExportLogsDialog({
     setStart(dayjs().subtract(days, 'day').startOf('day').toDate())
   }
 
-  // 超级管理员留空 = 导出自己的日志；填了必须是正整数用户 ID。
-  const trimmedUserId = userId.trim()
-  const userIdValid =
-    !trimmedUserId || (/^\d+$/.test(trimmedUserId) && Number(trimmedUserId) > 0)
-  const targetUserId =
-    canExportOthers && trimmedUserId && userIdValid
-      ? Number(trimmedUserId)
-      : null
+  const parsedUserId = parseOptionalId(userId)
+  const parsedChannel = parseOptionalId(channel)
   const canConfirm =
     !!start &&
     !!end &&
     start.getTime() <= end.getTime() &&
-    (!canExportOthers || userIdValid)
+    (!canExportOthers || (parsedUserId.valid && parsedChannel.valid))
+
+  const selection = (): ExportLogsSelection | null => {
+    if (!start || !end) return null
+    return {
+      start,
+      end,
+      group,
+      userId: canExportOthers ? parsedUserId.value : null,
+      channel: canExportOthers ? parsedChannel.value : null,
+    }
+  }
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -100,7 +142,7 @@ export function ExportLogsDialog({
           <DialogTitle>{t('Export usage logs')}</DialogTitle>
           <DialogDescription>
             {t(
-              'Select a time range to export (for reimbursement). Other filters in the bar still apply.'
+              'Select a time range and group to export. Model, token and type filters in the bar still apply.'
             )}
           </DialogDescription>
         </DialogHeader>
@@ -143,24 +185,6 @@ export function ExportLogsDialog({
               {t('30 Days')}
             </Button>
           </div>
-          {canExportOthers && (
-            <div className='space-y-1.5'>
-              <Input
-                type='text'
-                inputMode='numeric'
-                value={userId}
-                onChange={(e) => setUserId(e.target.value)}
-                placeholder={t('User ID (leave blank to export your own)')}
-                aria-invalid={!userIdValid}
-                className='h-9'
-              />
-              {!userIdValid && (
-                <p className='text-destructive text-xs'>
-                  {t('Invalid filter ID')}
-                </p>
-              )}
-            </div>
-          )}
           <CompactDateTimeRangePicker
             start={start}
             end={end}
@@ -169,6 +193,50 @@ export function ExportLogsDialog({
               setEnd(e)
             }}
           />
+          <LogGroupFilter
+            value={group}
+            onValueChange={setGroup}
+            logGroups={logGroups}
+            sensitiveVisible={sensitiveVisible}
+          />
+          {canExportOthers && (
+            <div className='grid grid-cols-2 gap-2'>
+              <div className='space-y-1.5'>
+                <Input
+                  type='text'
+                  inputMode='numeric'
+                  value={userId}
+                  onChange={(e) => setUserId(e.target.value)}
+                  placeholder={t('User ID (leave blank for all users)')}
+                  aria-label={t('User ID')}
+                  aria-invalid={!parsedUserId.valid}
+                  className='h-9'
+                />
+                {!parsedUserId.valid && (
+                  <p className='text-destructive text-xs'>
+                    {t('Invalid filter ID')}
+                  </p>
+                )}
+              </div>
+              <div className='space-y-1.5'>
+                <Input
+                  type='text'
+                  inputMode='numeric'
+                  value={channel}
+                  onChange={(e) => setChannel(e.target.value)}
+                  placeholder={t('Channel ID (leave blank for all channels)')}
+                  aria-label={t('Channel ID')}
+                  aria-invalid={!parsedChannel.valid}
+                  className='h-9'
+                />
+                {!parsedChannel.valid && (
+                  <p className='text-destructive text-xs'>
+                    {t('Invalid filter ID')}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
           {onConfirmOffline && (
             <div className='border-border/60 bg-muted/20 space-y-1.5 rounded-md border p-2.5'>
               <div className='text-muted-foreground flex items-center gap-1.5 text-xs'>
@@ -199,8 +267,8 @@ export function ExportLogsDialog({
             <Button
               variant='secondary'
               onClick={() => {
-                if (start && end)
-                  onConfirmOffline(start, end, email.trim(), targetUserId)
+                const s = selection()
+                if (s) onConfirmOffline(s, email.trim())
               }}
               disabled={!canConfirm || exporting || offlineExporting}
             >
@@ -214,7 +282,8 @@ export function ExportLogsDialog({
           )}
           <Button
             onClick={() => {
-              if (start && end) onConfirm(start, end, targetUserId)
+              const s = selection()
+              if (s) onConfirm(s)
             }}
             disabled={!canConfirm || exporting || offlineExporting}
           >

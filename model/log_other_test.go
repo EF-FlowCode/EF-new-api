@@ -72,7 +72,7 @@ func TestLogOtherWritersWithUnmigratedHistory(t *testing.T) {
 }
 
 func TestLogOtherRoleProjection(t *testing.T) {
-	value := `{"channel_id":9,"channel_name":"secret","channel_type":17,"reject_reason":"legacy","admin_info":{"reject_reason":"current","key":3},"root_info":{"secret":true},"audit_info":{"actor":1},"reasoning_effort":"high","stream_status":{"status":"interrupted"},"large":9007199254740993}`
+	value := `{"channel_id":9,"channel_name":"secret","channel_type":17,"reject_reason":"legacy","admin_info":{"reject_reason":"current","key":3},"root_info":{"secret":true},"audit_info":{"actor":1},"reasoning_effort":"high","stream_status":{"status":"interrupted"},"response_model":{"requested_model":"deepseek-flash","upstream_model":"deepseek-v4.1-flash","returned_model":"YL-DeepSeek-V4.1-Flash"},"large":9007199254740993}`
 	for _, role := range []int{common.RoleCommonUser, common.RoleFinanceUser, common.RoleAdminUser, common.RoleRootUser} {
 		var fields map[string]json.RawMessage
 		require.NoError(t, json.Unmarshal([]byte(projectLogOther(value, role)), &fields))
@@ -83,10 +83,11 @@ func TestLogOtherRoleProjection(t *testing.T) {
 			require.NotContains(t, fields, key)
 		}
 		if role < common.RoleAdminUser {
-			for _, key := range []string{"admin_info", "audit_info", "root_info"} {
+			for _, key := range []string{"admin_info", "audit_info", "root_info", "response_model"} {
 				require.NotContains(t, fields, key)
 			}
 		} else {
+			require.Contains(t, string(fields["response_model"]), "YL-DeepSeek-V4.1-Flash", "admins keep the upstream model for diagnosis")
 			require.Contains(t, fields, "audit_info")
 			require.Contains(t, string(fields["admin_info"]), `"reject_reason":"current"`)
 			require.Contains(t, string(fields["admin_info"]), `"channel_id":9`)

@@ -956,3 +956,123 @@ func TestBuildTieredTokenParams_ClaudeFoldsUnpricedCacheWrites(t *testing.T) {
 		})
 	}
 }
+
+// OpenAI 12h cache writes: 1000 prompt tokens, 300 cache writes of which 100
+// are 12h writes (upstream e9d4d6353).
+func openAI12hCacheWriteUsage() *dto.Usage {
+	return &dto.Usage{
+		PromptTokens:     1000,
+		CompletionTokens: 100,
+		PromptTokensDetails: dto.InputTokenDetails{
+			CacheWriteTokens: 300,
+			CacheWriteTokensDetails: &dto.CacheWriteTokenDetails{
+				TTL30mTokens: 200,
+				TTL12hTokens: 100,
+			},
+		},
+	}
+}
+
+func TestBuildTieredTokenParams_GPT_CC12hPricedSeparately(t *testing.T) {
+	expr := `tier("base", p * 10 + c * 50 + cc * 12.5 + cc12h * 25)`
+	params := BuildTieredTokenParams(openAI12hCacheWriteUsage(), false, billingexpr.UsedVars(expr))
+	if params.P != 700 || params.CC != 200 || params.CC12h != 100 || params.Len != 1000 {
+		t.Fatalf("params = %+v, want P=700 CC=200 CC12h=100 Len=1000", params)
+	}
+	cost, _, err := billingexpr.RunExpr(expr, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 700*10 + 100*50 + 200*12.5 + 100*25 = 17000 ($ per 1M tokens units).
+	if math.Abs(cost-17000) > 1e-9 {
+		t.Fatalf("cost = %f, want 17000", cost)
+	}
+}
+
+func TestBuildTieredTokenParams_GPT_CC12hOmittedKeepsWritesInCC(t *testing.T) {
+	// An expression without cc12h bills every cache write at the cc price,
+	// exactly as before cc12h existed.
+	expr := `tier("base", p * 10 + c * 50 + cc * 12.5)`
+	params := BuildTieredTokenParams(openAI12hCacheWriteUsage(), false, billingexpr.UsedVars(expr))
+	if params.P != 700 || params.CC != 300 || params.CC12h != 0 {
+		t.Fatalf("params = %+v, want P=700 CC=300 CC12h=0", params)
+	}
+	expr = `tier("base", p * 10 + c * 50)`
+	params = BuildTieredTokenParams(openAI12hCacheWriteUsage(), false, billingexpr.UsedVars(expr))
+	if params.P != 1000 || params.CC12h != 0 {
+		t.Fatalf("params = %+v, want P=1000 CC12h=0", params)
+	}
+}
+
+func TestBuildTieredTokenParams_GPT_CC12hWithoutCC(t *testing.T) {
+	// The 30m writes stay in p when cc has no price; only the 12h writes leave.
+	expr := `tier("base", p * 10 + c * 50 + cc12h * 25)`
+	params := BuildTieredTokenParams(openAI12hCacheWriteUsage(), false, billingexpr.UsedVars(expr))
+	if params.P != 900 || params.CC12h != 100 {
+		t.Fatalf("params = %+v, want P=900 CC12h=100", params)
+	}
+}
+
+func TestBuildTieredTokenParams_CC12hBoundedByCacheWriteTotal(t *testing.T) {
+	usage := openAI12hCacheWriteUsage()
+	usage.PromptTokensDetails.CacheWriteTokensDetails.TTL12hTokens = 900
+	expr := `tier("base", p * 10 + c * 50 + cc * 12.5 + cc12h * 25)`
+	params := BuildTieredTokenParams(usage, false, billingexpr.UsedVars(expr))
+	if params.CC12h != 300 || params.CC != 0 || params.P != 700 {
+		t.Fatalf("params = %+v, want CC12h=300 CC=0 P=700", params)
+	}
+}
+
+func TestBuildTieredTokenParams_Claude_IgnoresCC12h(t *testing.T) {
+	usage := openAI12hCacheWriteUsage()
+	usage.UsageSemantic = "anthropic"
+	expr := `tier("base", p * 10 + c * 50 + cc * 12.5 + cc12h * 25)`
+	params := BuildTieredTokenParams(usage, true, billingexpr.UsedVars(expr))
+	if params.CC12h != 0 {
+		t.Fatalf("params = %+v, want CC12h=0 for Claude usage", params)
+	}
+}
+
+// Image cache reads (upstream f362c7c51): 1000 input, 600 image, 300 cached
+// of which 200 are image tokens.
+func imageCacheUsage(cachedImage int) *dto.Usage {
+	return &dto.Usage{
+		PromptTokens:     1000,
+		CompletionTokens: 100,
+		PromptTokensDetails: dto.InputTokenDetails{
+			CachedTokens:        300,
+			ImageTokens:         600,
+			CachedTokensDetails: &dto.CachedTokenDetails{ImageTokens: &cachedImage},
+		},
+	}
+}
+
+func TestBuildTieredTokenParams_GPT_ImageCacheRead(t *testing.T) {
+	expr := `tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)`
+	params := BuildTieredTokenParams(imageCacheUsage(200), false, billingexpr.UsedVars(expr))
+	if params.P != 300 || params.CR != 100 || params.Img != 400 || params.ImgCR != 200 || params.Len != 1000 {
+		t.Fatalf("params = %+v, want P=300 CR=100 Img=400 ImgCR=200 Len=1000", params)
+	}
+	cost, _, err := billingexpr.RunExpr(expr, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if math.Abs(cost-8225) > 1e-9 {
+		t.Fatalf("cost = %f, want 8225", cost)
+	}
+}
+
+func TestBuildTieredTokenParams_ImageCacheReadOnlyWhenPriced(t *testing.T) {
+	// Without img_cr the breakdown is ignored and billing stays unchanged.
+	expr := `tier("standard", p * 5 + cr * 1.25 + img * 8 + c * 30)`
+	params := BuildTieredTokenParams(imageCacheUsage(200), false, billingexpr.UsedVars(expr))
+	if params.P != 100 || params.CR != 300 || params.Img != 600 || params.ImgCR != 0 {
+		t.Fatalf("params = %+v, want P=100 CR=300 Img=600 ImgCR=0", params)
+	}
+	// An inconsistent breakdown falls back to the aggregate cache price.
+	expr = `tier("standard", p * 5 + cr * 1.25 + img * 8 + img_cr * 2 + c * 30)`
+	params = BuildTieredTokenParams(imageCacheUsage(400), false, billingexpr.UsedVars(expr))
+	if params.ImgCR != 0 || params.CR != 300 || params.Img != 600 {
+		t.Fatalf("params = %+v, want the aggregate fallback", params)
+	}
+}

@@ -23,7 +23,24 @@ export function calculateDashboardStats(data: QuotaDataItem[]) {
       totalQuota: acc.totalQuota + (Number(item.quota) || 0),
       totalCount: acc.totalCount + (Number(item.count) || 0),
       totalTokens: acc.totalTokens + (Number(item.token_used) || 0),
+      totalCacheReadTokens:
+        acc.totalCacheReadTokens + nonNegative(item.cache_read_tokens),
+      totalCacheCreationTokens:
+        acc.totalCacheCreationTokens + nonNegative(item.cache_creation_tokens),
     }),
-    { totalQuota: 0, totalCount: 0, totalTokens: 0 }
+    {
+      totalQuota: 0,
+      totalCount: 0,
+      totalTokens: 0,
+      totalCacheReadTokens: 0,
+      totalCacheCreationTokens: 0,
+    }
   )
+}
+
+export type DashboardStats = ReturnType<typeof calculateDashboardStats>
+
+function nonNegative(value: unknown): number {
+  const n = Number(value)
+  return Number.isFinite(n) ? Math.max(0, n) : 0
 }

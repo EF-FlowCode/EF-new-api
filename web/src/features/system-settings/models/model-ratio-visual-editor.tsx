@@ -670,6 +670,7 @@ export const ModelRatioVisualEditor = memo(
             ['cacheReadPrice', 'Cache read price'],
             ['cacheCreatePrice', 'Cache write price (5m)'],
             ['cacheCreate1hPrice', 'Cache write price (1h)'],
+            ['cacheCreate12hPrice', 'Cache write price (12h)'],
             ['imageInputPrice', 'Image input price'],
             ['imageOutputPrice', 'Image output price'],
             ['audioInputPrice', 'Audio input price'],

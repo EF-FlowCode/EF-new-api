@@ -116,6 +116,8 @@ func InitEnv() {
 	RelayTimeout = GetEnvOrDefault("RELAY_TIMEOUT", 0)
 	RelayResponseHeaderTimeout = relayResponseHeaderTimeoutFromEnv()
 	RelayIdleConnTimeout = GetEnvOrDefault("RELAY_IDLE_CONN_TIMEOUT", 90)
+	RelayHTTP2PingIdleTimeout = GetEnvOrDefault("RELAY_HTTP2_PING_IDLE_TIMEOUT", 0)
+	RelayHTTP2PingTimeout = GetEnvOrDefault("RELAY_HTTP2_PING_TIMEOUT", 15)
 	RelayMaxIdleConns = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS", 500)
 	RelayMaxIdleConnsPerHost = GetEnvOrDefault("RELAY_MAX_IDLE_CONNS_PER_HOST", 100)
 
@@ -163,6 +165,12 @@ func initConstantEnv() {
 	constant.DifyDebug = GetEnvOrDefaultBool("DIFY_DEBUG", true)
 	constant.MaxFileDownloadMB = GetEnvOrDefault("MAX_FILE_DOWNLOAD_MB", 64)
 	constant.StreamScannerMaxBufferMB = GetEnvOrDefault("STREAM_SCANNER_MAX_BUFFER_MB", 128)
+	// eflow: 客户端断开后上游请求再保留几秒，用来读到上游的真实 usage 再结算；0 表示随客户端立即取消。
+	constant.UpstreamUsageGraceSeconds = GetEnvOrDefault("UPSTREAM_USAGE_GRACE_SECONDS", 5)
+	// eflow: 按 URL 下载文件（图片、文档等）的总超时，从发起请求到读完响应体；0 表示不限时。
+	constant.DownloadTimeoutSeconds = GetEnvOrDefault("DOWNLOAD_TIMEOUT_SECONDS", 60)
+	// eflow: 文本生成请求没传 max_tokens 时，预扣按这么多输出 token 估算；<= 0 表示不估算输出。
+	constant.PreConsumeDefaultOutputTokens = GetEnvOrDefault("PRE_CONSUME_DEFAULT_OUTPUT_TOKENS", 2048)
 	// MaxRequestBodyMB 请求体最大大小（解压后），用于防止超大请求/zip bomb导致内存暴涨
 	constant.MaxRequestBodyMB = GetEnvOrDefault("MAX_REQUEST_BODY_MB", 128)
 	// AnonymousRequestBodyLimitKB 匿名 API 请求体限制（读取前），0 表示禁用。
@@ -184,6 +192,8 @@ func initConstantEnv() {
 	constant.TaskQueryLimit = GetEnvOrDefault("TASK_QUERY_LIMIT", 1000)
 	// 异步任务超时时间（分钟），超过此时间未完成的任务将被标记为失败并退款。0 表示禁用。
 	constant.TaskTimeoutMinutes = GetEnvOrDefault("TASK_TIMEOUT_MINUTES", 1440)
+	// 异步任务连续轮询失败阈值（上游 429/5xx/401/403、网络错误、无法识别的响应），达到后任务失败并退款；<= 0 关闭。
+	constant.TaskPollMaxFailures = GetEnvOrDefault("TASK_POLL_MAX_FAILURES", 120)
 	initTaskProtocolEnv()
 
 	soraPatchStr := GetEnvOrDefaultString("TASK_PRICE_PATCH", "")

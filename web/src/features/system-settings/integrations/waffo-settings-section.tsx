@@ -25,6 +25,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOptions } from '../hooks/use-update-option'
 
@@ -392,9 +393,12 @@ export function WaffoSettingsSection(props: Props) {
           </Table>
         </div>
 
-        <Button onClick={handleSave} disabled={loading}>
-          {loading ? t('Saving...') : t('Save Changes')}
-        </Button>
+        <SettingsSaveButton
+          type='button'
+          untracked
+          onClick={handleSave}
+          isSaving={loading}
+        />
       </SettingsSection>
 
       <Dialog open={methodDialogOpen} onOpenChange={setMethodDialogOpen}>

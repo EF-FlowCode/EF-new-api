@@ -16,7 +16,6 @@ import (
 func TestPluginContentMySQL(t *testing.T) {
 	for _, p := range []struct{ key, name, data, path, header, value string }{
 		{"sora", "", `{"id":"provider-id","status":"completed"}`, "/v1/videos/provider-id/content", "Authorization", "Bearer bound-key"},
-		{"hailuo", "MiniMax-Hailuo-02", `{"status":"Success","file_id":"file-id"}`, "/v1/files/download?file_id=file-id", "Authorization", "Bearer bound-key"},
 		{"google", "", `{"response":{"generateVideoResponse":{"generatedVideos":[{"video":{"uri":"BASE/video"}}]}}}`, "/video", "x-goog-api-key", "bound-key"},
 		{"vertex-ai", "", `{"response":{"video":"BASE/video"}}`, "/video", "Authorization", ""},
 		{"alibaba", "wan2.6-t2v", `{"output":{"video_url":"BASE/video"}}`, "/video", "Authorization", ""},
@@ -56,6 +55,46 @@ func TestPluginContentMySQL(t *testing.T) {
 			require.Equal(t, 1, calls)
 		})
 	}
+}
+
+// hailuo looks the MiniMax download link up with utils.fetch through the
+// content executor; the signed link is then fetched with GET and no key.
+func TestHailuoPluginContentFollowsRetrieveLinkMySQL(t *testing.T) {
+	task, ch := setupAllPluginPoll(t, "hailuo", "MiniMax-Hailuo-02")
+	var requests []string
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.Method+" "+r.URL.RequestURI()+" authorization="+r.Header.Get("Authorization"))
+		switch r.URL.Path {
+		case "/v1/files/retrieve":
+			_, _ = io.WriteString(w, `{"file":{"download_url":"`+srv.URL+`/oss/video.mp4?Expires=1&Signature=sig"},"base_resp":{"status_code":0}}`)
+		case "/oss/video.mp4":
+			w.Header().Set("Content-Type", "video/mp4")
+			_, _ = io.WriteString(w, "video-bytes")
+		default:
+			t.Errorf("unexpected upstream request %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	task.Status = model.TaskStatusSuccess
+	task.Data = []byte(`{"status":"Success","file_id":"file-id"}`)
+	require.NoError(t, model.DB.Save(task).Error)
+	plan, err := management.Default.PrepareTaskQueries(t.Context(), []int64{task.ID}, map[int]management.TaskQueryEnvironment{ch.Id: {BaseURL: srv.URL}})
+	require.NoError(t, err)
+	require.Len(t, plan.Queries, 1)
+	var validated []string
+	executor := host.Executor{Client: srv.Client(), ValidateURL: func(raw string) error { validated = append(validated, raw); return nil }}
+	resp, err := plan.Queries[0].OpenContent(t.Context(), executor)
+	require.NoError(t, err)
+	raw, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, "video-bytes", string(raw))
+	require.Equal(t, []string{srv.URL + "/v1/files/retrieve?file_id=file-id", srv.URL + "/oss/video.mp4?Expires=1&Signature=sig"}, validated, "the lookup and the download both pass the URL policy")
+	require.Equal(t, []string{
+		"GET /v1/files/retrieve?file_id=file-id authorization=Bearer bound-key",
+		"GET /oss/video.mp4?Expires=1&Signature=sig authorization=",
+	}, requests)
 }
 
 func TestPublicSunoContentMySQL(t *testing.T) {

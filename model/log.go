@@ -37,9 +37,13 @@ func applyExplicitLogTextFilter(tx *gorm.DB, column string, value string) (*gorm
 // Log stores request and billing records. Dedicated composite indexes cover
 // the user/time ordered view and the model/time filters used by admin logs.
 type Log struct {
-	Id                int    `json:"id" gorm:"index:idx_created_at_id,priority:1;index:idx_user_id_id,priority:2;index:idx_logs_user_created_id,priority:3"`
+	// eflow: idx_logs_channel_created_id / idx_logs_group_created_id 是使用日志导出按渠道、按分组
+	// 有序读取用的（见 log_export.go）。线上大表须先手动在线建好再发布，DDL 见
+	// TestLogExportIndexesManualDDLLeavesAutoMigrateNoOp。单列 channel_id / group 索引保留，
+	// 日志列表按渠道、分组筛选后 ORDER BY id DESC 靠它们免排序。
+	Id                int    `json:"id" gorm:"index:idx_created_at_id,priority:1;index:idx_user_id_id,priority:2;index:idx_logs_user_created_id,priority:3;index:idx_logs_channel_created_id,priority:3;index:idx_logs_group_created_id,priority:3"`
 	UserId            int    `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1;index:idx_logs_user_created_id,priority:1"`
-	CreatedAt         int64  `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:2;index:idx_created_at_type;index:idx_logs_user_created_id,priority:2;index:idx_logs_model_created_at,priority:2;index:idx_logs_billing_anomaly_created,priority:2"`
+	CreatedAt         int64  `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:2;index:idx_created_at_type;index:idx_logs_user_created_id,priority:2;index:idx_logs_model_created_at,priority:2;index:idx_logs_billing_anomaly_created,priority:2;index:idx_logs_channel_created_id,priority:2;index:idx_logs_group_created_id,priority:2"`
 	Type              int    `json:"type" gorm:"index:idx_created_at_type"`
 	Content           string `json:"content"`
 	Username          string `json:"username" gorm:"index;index:index_username_model_name,priority:2;default:''"`
@@ -50,10 +54,10 @@ type Log struct {
 	CompletionTokens  int    `json:"completion_tokens" gorm:"default:0"`
 	UseTime           int    `json:"use_time" gorm:"default:0"`
 	IsStream          bool   `json:"is_stream"`
-	ChannelId         int    `json:"channel" gorm:"index"`
+	ChannelId         int    `json:"channel" gorm:"index;index:idx_logs_channel_created_id,priority:1"`
 	ChannelName       string `json:"channel_name" gorm:"->"`
 	TokenId           int    `json:"token_id" gorm:"default:0;index"`
-	Group             string `json:"group" gorm:"index"`
+	Group             string `json:"group" gorm:"index;index:idx_logs_group_created_id,priority:1"`
 	Ip                string `json:"ip" gorm:"index;default:''"`
 	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
 	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
@@ -290,6 +294,30 @@ func quotaDataTokenUsed(params RecordConsumeLogParams) int {
 	return params.PromptTokens + params.CompletionTokens
 }
 
+// quotaDataCacheTokens 取结算时已写入日志 other 的缓存用量（按上游 603a5ceb5）。
+// cache_write_tokens 是结算归一后的写入总量（含 5m/1h 拆分），不再叠加拆分值，也不按价格反推；
+// 只有 cache_creation_tokens 的旧路径回退用它。
+func quotaDataCacheTokens(other map[string]any) QuotaDataCacheTokens {
+	creation, ok := logOtherInt(other, "cache_write_tokens")
+	if !ok {
+		creation, _ = logOtherInt(other, "cache_creation_tokens")
+	}
+	read, _ := logOtherInt(other, "cache_tokens")
+	return QuotaDataCacheTokens{Read: read, Creation: creation}
+}
+
+func logOtherInt(other map[string]any, key string) (int64, bool) {
+	switch v := other[key].(type) {
+	case int:
+		return int64(v), true
+	case int64:
+		return v, true
+	case float64:
+		return int64(v), true
+	}
+	return 0, false
+}
+
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
 	recordConsumeLogAt(c, userId, params, common.GetTimestamp())
 }
@@ -346,7 +374,7 @@ func recordConsumeLogAt(c *gin.Context, userId int, params RecordConsumeLogParam
 		logger.LogError(c, "failed to record log: "+err.Error())
 	} else if featureSettings.DataExportEnabled {
 		tokenUsed := quotaDataTokenUsed(params)
-		if err := LogQuotaData(userId, username, params.ModelName, params.Quota, createdAt, tokenUsed); err != nil {
+		if err := LogQuotaData(userId, username, params.ModelName, params.Quota, createdAt, tokenUsed, quotaDataCacheTokens(params.Other)); err != nil {
 			logger.LogError(c, "failed to record quota data: "+err.Error())
 		}
 	}

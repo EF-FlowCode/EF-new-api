@@ -3,10 +3,10 @@ import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOptions } from '../hooks/use-update-option'
 import { removeTrailingSlash } from './utils'
@@ -194,9 +194,12 @@ export function WaffoPancakeSettingsSection(props: Props) {
         </div>
       </div>
 
-      <Button onClick={handleSave} disabled={loading}>
-        {loading ? t('Saving...') : t('Save Waffo Pancake settings')}
-      </Button>
+      <SettingsSaveButton
+        type='button'
+        untracked
+        onClick={handleSave}
+        isSaving={loading}
+      />
     </SettingsSection>
   )
 }

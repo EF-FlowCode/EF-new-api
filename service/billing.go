@@ -13,6 +13,14 @@ import (
 // PreConsumeBilling 创建钱包计费会话并执行预扣费。
 // 会话存储在 relayInfo.Billing 上，供后续 Settle / Refund 使用。
 func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
+	return PreConsumeBillingWithFloor(c, preConsumedQuota, preConsumedQuota, relayInfo)
+}
+
+// PreConsumeBillingWithFloor is PreConsumeBilling for an amount that carries
+// an estimate above what the request needs to be accepted (floorQuota). The
+// session reserves preConsumedQuota when wallet and token cover it, otherwise
+// what is available, and rejects only below floorQuota.
+func PreConsumeBillingWithFloor(c *gin.Context, preConsumedQuota int, floorQuota int, relayInfo *relaycommon.RelayInfo) *types.NewAPIError {
 	if relayInfo != nil && relayInfo.QuotaClamp != nil {
 		return types.NewErrorWithStatusCode(
 			relayInfo.QuotaClamp,
@@ -29,7 +37,7 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 			types.ErrOptionWithSkipRetry(),
 		)
 	}
-	session, apiErr := NewBillingSession(c, relayInfo, preConsumedQuota)
+	session, apiErr := NewBillingSessionWithFloor(c, relayInfo, preConsumedQuota, floorQuota)
 	if apiErr != nil {
 		return apiErr
 	}

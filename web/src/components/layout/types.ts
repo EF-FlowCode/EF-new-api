@@ -33,6 +33,9 @@ type BaseNavItem = {
  */
 export type NavLink = BaseNavItem & {
   url: LinkProps['to'] | (string & {})
+  // eflow: 这个入口固定带的查询参数（如用户工作区的审计日志固定 scope=self）。
+  // 只影响跳转，不参与高亮判断（高亮只看路径）。
+  search?: Record<string, string | number | boolean>
   items?: never
   type?: never
 }

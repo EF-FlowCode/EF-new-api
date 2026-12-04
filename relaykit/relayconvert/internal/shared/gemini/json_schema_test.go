@@ -56,7 +56,7 @@ func TestFunctionParametersTypedSchemaUnchangedByJSONSchemaSupport(t *testing.T)
 func TestNewFunctionDeclarationEncoding(t *testing.T) {
 	typed := NewFunctionDeclaration(dto.FunctionRequest{
 		Name:       "lookup",
-		Parameters: map[string]any{"type": "object", "properties": map[string]any{"q": map[string]any{"type": "string"}}},
+		Parameters: json.RawMessage(`{"type":"object","properties":{"q":{"type":"string"}}}`),
 	}, true)
 	data, err := json.Marshal(typed)
 	require.NoError(t, err)
@@ -64,7 +64,7 @@ func TestNewFunctionDeclarationEncoding(t *testing.T) {
 
 	lossy := NewFunctionDeclaration(dto.FunctionRequest{
 		Name:       "pick",
-		Parameters: map[string]any{"type": "object", "properties": map[string]any{"v": map[string]any{"type": []any{"string", "number"}}}},
+		Parameters: json.RawMessage(`{"type":"object","properties":{"v":{"type":["string","number"]}}}`),
 	}, true)
 	data, err = json.Marshal(lossy)
 	require.NoError(t, err)

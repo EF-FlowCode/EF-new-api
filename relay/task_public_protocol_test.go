@@ -27,7 +27,7 @@ func TestPublicProtocolDurableSubmissionMySQL(t *testing.T) {
 	m := durableTestManager(t, "doubao", source, 54)
 	mapping := `{"Movie":"doubao-seedance-1-0-lite-t2v"}`
 	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = 54").Updates(map[string]any{"status": common.ChannelStatusEnabled, "models": "Movie", "model_mapping": mapping}).Error)
-	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2-eflow.1", Factory: true, Enabled: true}))
 	old := ratio_setting.ModelPrice2JSONString()
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(old)) })
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"Movie":0.0123,"doubao-seedance-1-0-lite-t2v":0.00001}`))

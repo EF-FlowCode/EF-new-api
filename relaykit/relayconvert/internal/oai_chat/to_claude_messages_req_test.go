@@ -2,17 +2,52 @@ package oaichat
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"eflow.local/new-api/relaykit/dto"
+	kitutil "eflow.local/new-api/relaykit/relayconvert/kitutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+func TestOpenAIChatRequestToClaudeMessagesStopSequences(t *testing.T) {
+	tests := []struct {
+		name string
+		stop any
+		want []string
+	}{
+		{name: "string", stop: "END", want: []string{"END"}},
+		{name: "empty string", stop: "", want: []string{""}},
+		{name: "string slice", stop: []string{"END", ""}, want: []string{"END", ""}},
+		{name: "mixed slice", stop: []any{"END", 1, nil, "", "STOP"}, want: []string{"END", "", "STOP"}},
+		{name: "non-string slice", stop: []any{1, nil}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			maxTokens := uint(16)
+			got, err := OpenAIChatRequestToClaudeMessages(context.Background(), nil, dto.GeneralOpenAIRequest{
+				Model:     "claude-test",
+				MaxTokens: &maxTokens,
+				Messages:  []dto.Message{{Role: "user", Content: "hello"}},
+				Stop:      tt.stop,
+			})
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			if len(tt.want) == 0 {
+				assert.Empty(t, got.StopSequences)
+				return
+			}
+			assert.Equal(t, tt.want, got.StopSequences)
+		})
+	}
+}
+
 func TestOpenAIChatRequestToClaudeMessagesNormalizesToolInputSchema(t *testing.T) {
 	tests := []struct {
 		name       string
-		parameters any
+		parameters json.RawMessage
 		wantSchema map[string]any
 	}{
 		{
@@ -21,10 +56,8 @@ func TestOpenAIChatRequestToClaudeMessagesNormalizesToolInputSchema(t *testing.T
 			wantSchema: map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
-			name: "missing type and properties",
-			parameters: map[string]any{
-				"additionalProperties": false,
-			},
+			name:       "missing type and properties",
+			parameters: json.RawMessage(`{"additionalProperties":false}`),
 			wantSchema: map[string]any{
 				"type":                 "object",
 				"properties":           map[string]any{},
@@ -32,11 +65,8 @@ func TestOpenAIChatRequestToClaudeMessagesNormalizesToolInputSchema(t *testing.T
 			},
 		},
 		{
-			name: "non-string type",
-			parameters: map[string]any{
-				"type":       123,
-				"properties": map[string]any{},
-			},
+			name:       "non-string type",
+			parameters: json.RawMessage(`{"type":123,"properties":{}}`),
 			wantSchema: map[string]any{"type": 123, "properties": map[string]any{}},
 		},
 	}
@@ -65,7 +95,9 @@ func TestOpenAIChatRequestToClaudeMessagesNormalizesToolInputSchema(t *testing.T
 			tool, ok := tools[0].(*dto.Tool)
 			require.True(t, ok)
 			assert.Equal(t, "get_current_time", tool.Name)
-			assert.Equal(t, tt.wantSchema, tool.InputSchema)
+			wantSchema, err := kitutil.Marshal(tt.wantSchema)
+			require.NoError(t, err)
+			assert.JSONEq(t, string(wantSchema), string(tool.InputSchema))
 		})
 	}
 }
@@ -265,6 +297,60 @@ func TestOpenAIChatRequestToClaudeMessagesMergesAdjacentAssistantToolCalls(t *te
 			}
 			assert.Equal(t, tt.wantTexts, texts)
 			assert.Equal(t, tt.wantToolUses, toolUses)
+		})
+	}
+}
+
+// 新一代 Claude（Opus 4.7 起、5.x）拒绝 thinking.type="enabled"：reasoning_effort
+// 与 OpenRouter reasoning 必须改发 adaptive，旧模型保持 budget_tokens。
+func TestOpenAIChatRequestToClaudeMessagesReasoningOnAdaptiveOnlyModels(t *testing.T) {
+	temperature := 0.3
+	tests := []struct {
+		name       string
+		model      string
+		effort     string
+		reasoning  string
+		wantType   string
+		wantEffort string
+		wantBudget int
+	}{
+		{name: "opus 4.7 effort high", model: "claude-opus-4-7", effort: "high", wantType: "adaptive", wantEffort: "high"},
+		{name: "sonnet 5 effort low", model: "claude-sonnet-5", effort: "low", wantType: "adaptive", wantEffort: "low"},
+		{name: "opus 4.7 effort minimal maps to low", model: "claude-opus-4-7", effort: "minimal", wantType: "adaptive", wantEffort: "low"},
+		{name: "opus 4.7 openrouter max_tokens", model: "claude-opus-4-7", reasoning: `{"max_tokens":2048}`, wantType: "adaptive"},
+		{name: "opus 4.7 openrouter effort", model: "claude-opus-4-7", reasoning: `{"effort":"medium"}`, wantType: "adaptive", wantEffort: "medium"},
+		{name: "sonnet 4.5 effort keeps budget", model: "claude-sonnet-4-5", effort: "medium", wantType: "enabled", wantBudget: 2048},
+		{name: "sonnet 4.5 openrouter keeps budget", model: "claude-sonnet-4-5", reasoning: `{"max_tokens":3000}`, wantType: "enabled", wantBudget: 3000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			maxTokens := uint(8192)
+			request := dto.GeneralOpenAIRequest{
+				Model:           tt.model,
+				MaxTokens:       &maxTokens,
+				Temperature:     &temperature,
+				ReasoningEffort: tt.effort,
+				Messages:        []dto.Message{{Role: "user", Content: "hello"}},
+			}
+			if tt.reasoning != "" {
+				request.Reasoning = []byte(tt.reasoning)
+			}
+			got, err := OpenAIChatRequestToClaudeMessages(context.Background(), nil, request)
+			require.NoError(t, err)
+			require.NotNil(t, got.Thinking)
+			assert.Equal(t, tt.wantType, got.Thinking.Type)
+			if tt.wantType == "adaptive" {
+				assert.Nil(t, got.Thinking.BudgetTokens)
+				assert.Nil(t, got.Temperature)
+				if tt.wantEffort != "" {
+					assert.JSONEq(t, `{"effort":"`+tt.wantEffort+`"}`, string(got.OutputConfig))
+				} else {
+					assert.Empty(t, got.OutputConfig)
+				}
+				return
+			}
+			require.NotNil(t, got.Thinking.BudgetTokens)
+			assert.Equal(t, tt.wantBudget, *got.Thinking.BudgetTokens)
 		})
 	}
 }

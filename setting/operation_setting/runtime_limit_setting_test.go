@@ -20,6 +20,9 @@ func resetRuntimeLimitSetting(t *testing.T) {
 		"notify_limit_duration_minutes":              "null",
 		"response_header_timeout_seconds":            "null",
 		"non_stream_response_header_timeout_seconds": "null",
+		"upstream_usage_grace_seconds":               "null",
+		"download_timeout_seconds":                   "null",
+		"pre_consume_default_output_tokens":          "null",
 	}
 	_, err := config.GlobalConfig.Update("runtime_limit_setting", nullValues)
 	require.NoError(t, err)
@@ -47,6 +50,36 @@ func TestRuntimeLimitSettingFallsBackToEnvConstants(t *testing.T) {
 	require.Equal(t, 11, common.RequestBodyLimitMB())
 	require.Equal(t, 13, NotifyLimitCount())
 	require.Equal(t, 17, NotifyLimitDurationMinutes())
+}
+
+// 宽限期、下载超时、预扣默认输出三项：启动时取环境变量，后台保存的值覆盖，0 是合法的"关闭"。
+func TestRuntimeLimitSettingBillingAndDownloadKnobs(t *testing.T) {
+	resetRuntimeLimitSetting(t)
+	oldGrace, oldDownload, oldOutput := constant.UpstreamUsageGraceSeconds, constant.DownloadTimeoutSeconds, constant.PreConsumeDefaultOutputTokens
+	t.Cleanup(func() {
+		constant.UpstreamUsageGraceSeconds, constant.DownloadTimeoutSeconds, constant.PreConsumeDefaultOutputTokens = oldGrace, oldDownload, oldOutput
+	})
+
+	// 未初始化（字段为 nil）时直接跟随 constant。
+	constant.UpstreamUsageGraceSeconds, constant.DownloadTimeoutSeconds, constant.PreConsumeDefaultOutputTokens = 3, 45, 1024
+	require.Equal(t, 3, UpstreamUsageGraceSeconds())
+	require.Equal(t, 45, DownloadTimeoutSeconds())
+	require.Equal(t, 1024, PreConsumeDefaultOutputTokens())
+
+	require.NoError(t, InitRuntimeLimitSettingFromEnv())
+	exported := config.GlobalConfig.ExportAllConfigs()
+	require.Equal(t, "3", exported["runtime_limit_setting.upstream_usage_grace_seconds"])
+	require.Equal(t, "45", exported["runtime_limit_setting.download_timeout_seconds"])
+	require.Equal(t, "1024", exported["runtime_limit_setting.pre_consume_default_output_tokens"])
+
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"runtime_limit_setting.upstream_usage_grace_seconds":      "0",
+		"runtime_limit_setting.download_timeout_seconds":          "120",
+		"runtime_limit_setting.pre_consume_default_output_tokens": "0",
+	}))
+	require.Equal(t, 0, UpstreamUsageGraceSeconds())
+	require.Equal(t, 120, DownloadTimeoutSeconds())
+	require.Equal(t, 0, PreConsumeDefaultOutputTokens())
 }
 
 func TestRuntimeLimitSettingSeededFromEnvThenOverriddenByDatabase(t *testing.T) {

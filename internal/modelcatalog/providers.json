@@ -1,0 +1,552 @@
+[
+  {
+    "id": "builtin-ai360",
+    "name": "360 AI",
+    "icon": "Ai360.Color",
+    "priority": 1000,
+    "label": "360 AI",
+    "keywords": [
+      "360gpt",
+      "360zhinao"
+    ]
+  },
+  {
+    "id": "builtin-perplexity",
+    "name": "Perplexity",
+    "icon": "Perplexity.Color",
+    "priority": 999,
+    "label": "Perplexity",
+    "keywords": [
+      "perplexity",
+      "sonar-"
+    ]
+  },
+  {
+    "id": "builtin-nvidia",
+    "name": "NVIDIA",
+    "icon": "Nvidia.Color",
+    "priority": 998,
+    "label": "NVIDIA",
+    "keywords": [
+      "nvidia/",
+      "nvidia.",
+      "nemotron",
+      "nv-embed",
+      "nv-rerank",
+      "riva-",
+      "parakeet-",
+      "canary-",
+      "nemoretriever"
+    ]
+  },
+  {
+    "id": "builtin-cloudflare",
+    "name": "Cloudflare",
+    "icon": "Cloudflare.Color",
+    "priority": 997,
+    "label": "Cloudflare",
+    "keywords": [
+      "clef"
+    ]
+  },
+  {
+    "id": "builtin-openai",
+    "name": "OpenAI",
+    "icon": "OpenAI",
+    "priority": 996,
+    "label": "OpenAI",
+    "keywords": [
+      "openai/",
+      "openai.",
+      "gpt-",
+      "chatgpt-",
+      "codex-",
+      "dall-e-",
+      "whisper-",
+      "omni-moderation-",
+      "text-moderation-",
+      "text-embedding-ada-",
+      "text-embedding-3-",
+      "text-ada-",
+      "text-babbage-",
+      "text-curie-",
+      "davinci-",
+      "babbage-",
+      "computer-use-preview",
+      "sora"
+    ],
+    "fallbackKeywords": [
+      "text-embedding-",
+      "omni-moderation",
+      "dall-e",
+      "whisper",
+      "tts-"
+    ],
+    "pattern": "(?:^|[/.:])(?:o(?:1|3|4)($|[-.:])|tts-)",
+    "fallbackPattern": "\\bo[134](?:-|$)"
+  },
+  {
+    "id": "builtin-claude",
+    "name": "Anthropic",
+    "icon": "Claude.Color",
+    "priority": 995,
+    "label": "Claude",
+    "keywords": [
+      "anthropic",
+      "claude"
+    ]
+  },
+  {
+    "id": "builtin-nanobanana",
+    "name": "Gemini",
+    "icon": "NanoBanana.Color",
+    "priority": 994,
+    "label": "Nano Banana",
+    "keywords": [
+      "nano-banana"
+    ],
+    "vendor_name": "Google"
+  },
+  {
+    "id": "builtin-gemini",
+    "name": "Gemini",
+    "icon": "Gemini.Color",
+    "priority": 993,
+    "label": "Gemini",
+    "keywords": [
+      "gemini",
+      "gemma",
+      "learnlm",
+      "imagen",
+      "veo",
+      "palm-"
+    ],
+    "pattern": "(?:^|[/.:])aqa$",
+    "vendor_name": "Google"
+  },
+  {
+    "id": "builtin-grok",
+    "name": "xAI",
+    "icon": "Grok",
+    "priority": 992,
+    "label": "Grok",
+    "keywords": [
+      "x-ai/",
+      "xai/",
+      "xai-",
+      "grok"
+    ]
+  },
+  {
+    "id": "builtin-deepseek",
+    "name": "DeepSeek",
+    "icon": "DeepSeek.Color",
+    "priority": 991,
+    "label": "DeepSeek",
+    "keywords": [
+      "deepseek"
+    ]
+  },
+  {
+    "id": "builtin-alibabacloud",
+    "name": "Qwen",
+    "icon": "AlibabaCloud.Color",
+    "priority": 990,
+    "label": "Qwen",
+    "pattern": "(?:^|[/.:])(?:fun-asr|gte-rerank|tongyi-embedding|text-embedding-v\\d+)(?:$|[-_.:])",
+    "vendor_name": "阿里巴巴"
+  },
+  {
+    "id": "builtin-qwen",
+    "name": "Qwen",
+    "icon": "Qwen.Color",
+    "priority": 989,
+    "label": "Qwen",
+    "keywords": [
+      "qwen",
+      "qwq-",
+      "qvq-",
+      "tongyi",
+      "gte-"
+    ],
+    "pattern": "(?:^|[/.:])(?:text-embedding-v\\d+|gui-plus|z-image)(?:$|[-_.:])",
+    "vendor_name": "阿里巴巴"
+  },
+  {
+    "id": "builtin-wan",
+    "name": "Wan",
+    "icon": "Wan",
+    "priority": 988,
+    "label": "Wan",
+    "pattern": "(?:^|[/.:])wan(?:x?\\d|[-_])"
+  },
+  {
+    "id": "builtin-kimi",
+    "name": "Moonshot",
+    "icon": "Kimi.Color",
+    "priority": 987,
+    "label": "Kimi",
+    "keywords": [
+      "kimi-"
+    ]
+  },
+  {
+    "id": "builtin-moonshot",
+    "name": "Moonshot",
+    "icon": "Moonshot",
+    "priority": 986,
+    "label": "Moonshot",
+    "keywords": [
+      "moonshot"
+    ]
+  },
+  {
+    "id": "builtin-typesafe",
+    "name": "TypeSafe AI",
+    "icon": "TypeSafe",
+    "priority": 985,
+    "label": "TypeSafe AI",
+    "pattern": "(?:^|[/.:])jev($|[-_.:])"
+  },
+  {
+    "id": "builtin-minimax",
+    "name": "MiniMax",
+    "icon": "Minimax.Color",
+    "priority": 984,
+    "label": "MiniMax",
+    "keywords": [
+      "minimax",
+      "abab",
+      "hailuo"
+    ],
+    "pattern": "^(?:t2v|i2v|s2v)-01(?:-|$)"
+  },
+  {
+    "id": "builtin-doubao",
+    "name": "Doubao",
+    "icon": "Doubao.Color",
+    "priority": 983,
+    "label": "Doubao",
+    "keywords": [
+      "doubao",
+      "volcengine",
+      "seedance",
+      "seedream",
+      "seed-1-"
+    ],
+    "vendor_name": "字节跳动"
+  },
+  {
+    "id": "builtin-zhipu",
+    "name": "Zhipu",
+    "icon": "Zhipu.Color",
+    "priority": 982,
+    "label": "Zhipu",
+    "keywords": [
+      "zhipu",
+      "zai-org",
+      "thudm",
+      "chatglm",
+      "cogview",
+      "cogvideo"
+    ],
+    "fallbackKeywords": [
+      "glm-"
+    ],
+    "pattern": "(?:^|[/._-])glm($|[-._])",
+    "vendor_name": "智谱"
+  },
+  {
+    "id": "builtin-wenxin",
+    "name": "Baidu",
+    "icon": "Wenxin.Color",
+    "priority": 981,
+    "label": "Baidu",
+    "keywords": [
+      "baidu",
+      "wenxin",
+      "ernie"
+    ],
+    "vendor_name": "百度"
+  },
+  {
+    "id": "builtin-yi",
+    "name": "Yi",
+    "icon": "Yi.Color",
+    "priority": 980,
+    "label": "Yi",
+    "keywords": [
+      "01-ai/"
+    ],
+    "fallbackKeywords": [
+      "yi-"
+    ],
+    "pattern": "(?:^|[/.:])yi($|[-_])",
+    "vendor_name": "零一万物"
+  },
+  {
+    "id": "builtin-spark",
+    "name": "iFlytek",
+    "icon": "Spark.Color",
+    "priority": 979,
+    "label": "iFlyTek",
+    "keywords": [
+      "iflytek",
+      "sparkdesk"
+    ],
+    "fallbackKeywords": [
+      "spark"
+    ],
+    "vendor_name": "讯飞"
+  },
+  {
+    "id": "builtin-hunyuan",
+    "name": "Tencent",
+    "icon": "Hunyuan.Color",
+    "priority": 978,
+    "label": "Hunyuan",
+    "keywords": [
+      "tencent",
+      "hunyuan"
+    ],
+    "pattern": "(?:^|[/.:])hy(?:[0-9]+(?:flash|pro|lite|preview)?|)(?:$|[-_.:])",
+    "vendor_name": "腾讯"
+  },
+  {
+    "id": "builtin-baichuan",
+    "name": "Baichuan",
+    "icon": "Baichuan.Color",
+    "priority": 977,
+    "label": "Baichuan",
+    "keywords": [
+      "baichuan"
+    ]
+  },
+  {
+    "id": "builtin-internlm",
+    "name": "InternLM",
+    "icon": "InternLM.Color",
+    "priority": 976,
+    "label": "InternLM",
+    "keywords": [
+      "internlm"
+    ]
+  },
+  {
+    "id": "builtin-stepfun",
+    "name": "StepFun",
+    "icon": "Stepfun",
+    "priority": 975,
+    "label": "StepFun",
+    "keywords": [
+      "stepfun",
+      "step-"
+    ]
+  },
+  {
+    "id": "builtin-xiaomimimo",
+    "name": "MiMo",
+    "icon": "XiaomiMiMo",
+    "priority": 974,
+    "label": "MiMo",
+    "keywords": [
+      "xiaomi",
+      "mimo-"
+    ]
+  },
+  {
+    "id": "builtin-mistral",
+    "name": "Mistral",
+    "icon": "Mistral.Color",
+    "priority": 973,
+    "label": "Mistral",
+    "keywords": [
+      "mistral",
+      "mixtral",
+      "codestral",
+      "ministral",
+      "pixtral",
+      "magistral"
+    ]
+  },
+  {
+    "id": "builtin-meta",
+    "name": "Meta",
+    "icon": "Meta.Color",
+    "priority": 972,
+    "label": "Meta",
+    "keywords": [
+      "meta-llama",
+      "meta/",
+      "muse-",
+      "llama-",
+      "llama2",
+      "llama3"
+    ],
+    "fallbackKeywords": [
+      "meta-"
+    ]
+  },
+  {
+    "id": "builtin-cohere",
+    "name": "Cohere",
+    "icon": "Cohere.Color",
+    "priority": 971,
+    "label": "Cohere",
+    "keywords": [
+      "cohere",
+      "command-",
+      "c4ai-aya",
+      "aya-"
+    ],
+    "pattern": "(?:^|[/.:])command$"
+  },
+  {
+    "id": "builtin-jina",
+    "name": "Jina",
+    "icon": "Jina",
+    "priority": 970,
+    "label": "Jina",
+    "keywords": [
+      "jinaai",
+      "jina-"
+    ]
+  },
+  {
+    "id": "builtin-baai",
+    "name": "BAAI",
+    "icon": "BAAI",
+    "priority": 969,
+    "label": "BAAI",
+    "keywords": [
+      "baai/",
+      "bge-"
+    ]
+  },
+  {
+    "id": "builtin-bfl",
+    "name": "Black Forest Labs",
+    "icon": "Bfl",
+    "priority": 968,
+    "label": "Black Forest Labs",
+    "keywords": [
+      "black-forest-labs",
+      "flux."
+    ]
+  },
+  {
+    "id": "builtin-microsoft",
+    "name": "Microsoft",
+    "icon": "Microsoft.Color",
+    "priority": 967,
+    "label": "Microsoft",
+    "keywords": [
+      "microsoft/"
+    ],
+    "pattern": "(?:^|[/.:])phi($|[-._])"
+  },
+  {
+    "id": "builtin-aws",
+    "name": "Amazon",
+    "icon": "Aws.Color",
+    "priority": 966,
+    "label": "Amazon",
+    "keywords": [
+      "amazon/",
+      "amazon.",
+      "nova-",
+      "titan-"
+    ]
+  },
+  {
+    "id": "builtin-ai21",
+    "name": "AI21 Labs",
+    "icon": "Ai21",
+    "priority": 965,
+    "label": "AI21 Labs",
+    "keywords": [
+      "ai21",
+      "jamba"
+    ]
+  },
+  {
+    "id": "builtin-stability",
+    "name": "Stability AI",
+    "icon": "Stability.Color",
+    "priority": 964,
+    "label": "Stability AI",
+    "keywords": [
+      "stabilityai",
+      "stable-diffusion",
+      "stable-image",
+      "sdxl-"
+    ]
+  },
+  {
+    "id": "builtin-nousresearch",
+    "name": "Nous Research",
+    "icon": "NousResearch",
+    "priority": 963,
+    "label": "Nous Research",
+    "keywords": [
+      "nousresearch",
+      "hermes-"
+    ]
+  },
+  {
+    "id": "builtin-midjourney",
+    "name": "Midjourney",
+    "icon": "Midjourney",
+    "priority": 962,
+    "label": "Midjourney",
+    "keywords": [
+      "midjourney",
+      "mj_",
+      "mj-",
+      "swap_face"
+    ]
+  },
+  {
+    "id": "builtin-kling",
+    "name": "Kling",
+    "icon": "Kling.Color",
+    "priority": 961,
+    "label": "Kling",
+    "keywords": [
+      "kling"
+    ],
+    "vendor_name": "快手"
+  },
+  {
+    "id": "builtin-vidu",
+    "name": "Vidu",
+    "icon": "Vidu.Color",
+    "priority": 960,
+    "label": "Vidu",
+    "keywords": [
+      "vidu"
+    ],
+    "vendor_name": "Vidu"
+  },
+  {
+    "id": "builtin-suno",
+    "name": "Suno",
+    "icon": "Suno",
+    "priority": 959,
+    "label": "Suno",
+    "keywords": [
+      "suno"
+    ]
+  },
+  {
+    "id": "builtin-jimeng",
+    "name": "Jimeng",
+    "icon": "Jimeng.Color",
+    "priority": 958,
+    "label": "Jimeng",
+    "keywords": [
+      "jimeng"
+    ],
+    "vendor_name": "即梦"
+  }
+]

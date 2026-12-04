@@ -168,9 +168,10 @@ func (a *Adaptor) ConvertRerankRequest(c *gin.Context, relayMode int, request dt
 	if err != nil {
 		return nil, err
 	}
-	if converter != dto.AdvancedCustomConverterNone {
+	if converter != dto.AdvancedCustomConverterNone && converter != dto.AdvancedCustomConverterSGLangRerank {
 		return nil, fmt.Errorf("converter %q does not support rerank requests", converter)
 	}
+	// SGLang accepts the Jina rerank request as-is; only its response differs.
 	return a.openaiAdaptor.ConvertRerankRequest(c, relayMode, request)
 }
 
@@ -233,6 +234,8 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	}
 
 	switch a.converter {
+	case dto.AdvancedCustomConverterSGLangRerank:
+		return a.doSGLangRerankResponse(c, resp, info)
 	case dto.AdvancedCustomConverterNone:
 		return a.doNativeResponse(c, resp, info)
 	case dto.AdvancedCustomConverterAnthropicMessagesToOpenAIChatCompletions,

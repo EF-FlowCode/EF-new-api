@@ -61,6 +61,36 @@ func normalizeChannelTestEndpoint(channel *model.Channel, modelName, endpointTyp
 	return normalized
 }
 
+// protocolTestPaths are the governed inbound paths in the order the automatic
+// test prefers them.
+var protocolTestPaths = []struct {
+	endpoint constant.EndpointType
+	path     string
+}{
+	{constant.EndpointTypeOpenAI, "/v1/chat/completions"},
+	{constant.EndpointTypeOpenAIResponse, "/v1/responses"},
+	{constant.EndpointTypeAnthropic, "/v1/messages"},
+}
+
+// resolveProtocolTestPath keeps the channel test on the live routing rules for
+// channels with confirmed protocol states: an explicit test of a governed path
+// the channel does not serve fails, and the automatic test (no endpoint type)
+// moves to the first natively served governed path instead.
+func resolveProtocolTestPath(channel *model.Channel, testModel string, endpointType string, requestPath string) (string, string, error) {
+	if constant.RequestPathUpstreamProtocol(requestPath) == "" || !model.ProtocolRoutingActive(channel) ||
+		model.ChannelSupportsRequestPath(channel, requestPath, testModel) {
+		return endpointType, requestPath, nil
+	}
+	if endpointType == "" {
+		for _, candidate := range protocolTestPaths {
+			if model.ChannelRequestPathSupport(channel, candidate.path, testModel) == model.RequestPathNative {
+				return string(candidate.endpoint), candidate.path, nil
+			}
+		}
+	}
+	return endpointType, requestPath, fmt.Errorf("渠道 #%d 的上游协议设置不接 %s 请求", channel.Id, requestPath)
+}
+
 func resolveChannelTestUserID(c *gin.Context) (int, error) {
 	if c != nil {
 		if userID := c.GetInt("id"); userID > 0 {
@@ -160,6 +190,12 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 		if strings.HasSuffix(testModel, ratio_setting.CompactModelSuffix) {
 			requestPath = "/v1/responses/compact"
 		}
+	}
+	// eflow: the test follows the channel's protocol states like live routing.
+	var protocolErr error
+	endpointType, requestPath, protocolErr = resolveProtocolTestPath(channel, testModel, endpointType, requestPath)
+	if protocolErr != nil {
+		return testResult{localErr: protocolErr, newAPIError: types.NewError(protocolErr, types.ErrorCodeInvalidRequest)}
 	}
 	// Gemini 原生流式通过 URL action（:streamGenerateContent）表达而非请求体字段，
 	// GeminiChatRequest.IsStream 依据请求 URL 判定，合成请求路径需与生产入口保持一致。

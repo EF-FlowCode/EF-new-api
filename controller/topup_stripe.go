@@ -360,10 +360,10 @@ func buildStripeCheckoutRequest(config setting.StripeConfig, referenceId string,
 
 	// Use custom URLs if provided, otherwise use defaults
 	if successURL == "" {
-		successURL = paymentReturnPath("/console/log")
+		successURL = paymentReturnURL()
 	}
 	if cancelURL == "" {
-		cancelURL = paymentReturnPath("/console/topup")
+		cancelURL = paymentReturnURL()
 	}
 
 	params := &stripe.CheckoutSessionParams{

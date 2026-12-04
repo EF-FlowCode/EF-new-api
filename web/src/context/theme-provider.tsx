@@ -1,9 +1,12 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { getCookie, setCookie, removeCookie } from '@/lib/cookies'
-import { THEMES, type Theme } from './theme-constants'
+import {
+  DEFAULT_THEME,
+  THEME_COOKIE_NAME,
+  THEMES,
+  type Theme,
+} from './theme-constants'
 
-const DEFAULT_THEME: Theme = 'cinnabar'
-const THEME_COOKIE_NAME = 'atelier-theme'
 const THEME_COOKIE_MAX_AGE = 60 * 60 * 24 * 365
 
 const isTheme = (v: unknown): v is Theme =>

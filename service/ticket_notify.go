@@ -95,12 +95,22 @@ func buildTicketIntro(ticket *model.Ticket, message *model.TicketMessage, isAdmi
 	return "这是你工单的最新进展。"
 }
 
-func ticketLink(serverAddress string) string {
+// ticketLink 生成邮件里按钮的地址，与前端路由保持一致：
+// 发给用户的指向 /tickets/{id}，发给客服、管理员的指向 /admin-tickets/{id}。
+// 工单编号无效时退回对应的列表页。
+func ticketLink(serverAddress string, ticketId int, isAdmin bool) string {
 	base := strings.TrimRight(serverAddress, "/")
 	if base == "" {
 		return ""
 	}
-	return fmt.Sprintf("%s/ticket", base)
+	section := "tickets"
+	if isAdmin {
+		section = "admin-tickets"
+	}
+	if ticketId <= 0 {
+		return fmt.Sprintf("%s/%s", base, section)
+	}
+	return fmt.Sprintf("%s/%s/%d", base, section, ticketId)
 }
 
 // buildTicketVars 准备工单邮件的所有占位变量。所有 value 都已转义为安全 HTML。
@@ -158,7 +168,7 @@ func buildTicketVars(ticket *model.Ticket, message *model.TicketMessage, isAdmin
 		"info_table":            common.RenderInfoTableHTML(rows),
 		"content_preview":       previewHTML,
 		"content_preview_block": common.RenderPreviewBlockHTML("内容预览", previewHTML),
-		"action_url":            html.EscapeString(ticketLink(serverAddress)),
+		"action_url":            html.EscapeString(ticketLink(serverAddress, ticket.Id, isAdmin)),
 		"action_label":          html.EscapeString(actionLabel),
 	}
 }

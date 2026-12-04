@@ -3,7 +3,6 @@ import * as z from 'zod'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useTranslation } from 'react-i18next'
-import { Button } from '@/components/ui/button'
 import {
   Form,
   FormControl,
@@ -15,6 +14,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOptions } from '../hooks/use-update-option'
 
@@ -31,6 +31,11 @@ const OPTION_KEYS = {
     'runtime_limit_setting.response_header_timeout_seconds',
   nonStreamResponseHeaderTimeoutSeconds:
     'runtime_limit_setting.non_stream_response_header_timeout_seconds',
+  upstreamUsageGraceSeconds:
+    'runtime_limit_setting.upstream_usage_grace_seconds',
+  downloadTimeoutSeconds: 'runtime_limit_setting.download_timeout_seconds',
+  preConsumeDefaultOutputTokens:
+    'runtime_limit_setting.pre_consume_default_output_tokens',
 } as const
 
 const runtimeLimitsSchema = z.object({
@@ -46,6 +51,9 @@ const runtimeLimitsSchema = z.object({
     .int()
     .min(0)
     .max(7200),
+  upstreamUsageGraceSeconds: z.coerce.number().int().min(0).max(60),
+  downloadTimeoutSeconds: z.coerce.number().int().min(0).max(3600),
+  preConsumeDefaultOutputTokens: z.coerce.number().int().min(0).max(1000000),
 })
 
 type RuntimeLimitsFormValues = z.output<typeof runtimeLimitsSchema>
@@ -118,6 +126,33 @@ export function RuntimeLimitsSection({
       ),
       min: 0,
       max: 7200,
+    },
+    {
+      name: 'upstreamUsageGraceSeconds',
+      label: t('Usage grace after disconnect (seconds)'),
+      description: t(
+        'After a client disconnects, keep the upstream request open this long so a response that is about to finish still reports its real usage for billing. Output produced in this time is billed. Blue-green draining also waits up to this long. 0 cancels the upstream immediately.'
+      ),
+      min: 0,
+      max: 60,
+    },
+    {
+      name: 'preConsumeDefaultOutputTokens',
+      label: t('Default output tokens for pre-consume'),
+      description: t(
+        'When a text generation request sets no max_tokens, pre-consume reserves this many output tokens so concurrent requests stay within the balance. The final charge still follows actual usage. 0 reserves input only.'
+      ),
+      min: 0,
+      max: 1000000,
+    },
+    {
+      name: 'downloadTimeoutSeconds',
+      label: t('File download timeout (seconds)'),
+      description: t(
+        'Total time allowed to fetch a file from a URL in a request, such as an image or document, from sending the request to reading the whole body. 0 disables the limit.'
+      ),
+      min: 0,
+      max: 3600,
     },
     {
       name: 'taskTimeoutMinutes',
@@ -223,11 +258,7 @@ export function RuntimeLimitsSection({
             />
           ))}
 
-          <Button type='submit' disabled={updateOptions.isPending}>
-            {updateOptions.isPending
-              ? t('Saving...')
-              : t('Save runtime limits')}
-          </Button>
+          <SettingsSaveButton isSaving={updateOptions.isPending} />
         </form>
       </Form>
     </SettingsSection>

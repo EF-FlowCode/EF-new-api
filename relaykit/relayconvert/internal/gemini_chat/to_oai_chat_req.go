@@ -1,6 +1,7 @@
 package geminichat
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -113,7 +114,8 @@ func GeminiGenerateContentRequestToOpenAIChat(geminiRequest *dto.GeminiChatReque
 
 		if len(toolCalls) > 0 {
 			message.SetToolCalls(toolCalls)
-		} else if len(mediaContents) == 1 && mediaContents[0].Type == "text" {
+		}
+		if len(mediaContents) == 1 && mediaContents[0].Type == "text" {
 			message.Content = mediaContents[0].Text
 		} else if len(mediaContents) > 0 {
 			message.SetMediaContent(mediaContents)
@@ -147,13 +149,12 @@ func GeminiGenerateContentRequestToOpenAIChat(geminiRequest *dto.GeminiChatReque
 
 	if len(geminiRequest.GetTools()) > 0 {
 		var tools []dto.ToolCallRequest
-		for _, tool := range geminiRequest.GetTools() {
-			if tool.FunctionDeclarations == nil {
-				continue
-			}
-			functionDeclarations, err := kitutil.Any2Type[[]dto.FunctionRequest](tool.FunctionDeclarations)
-			if err != nil {
-				kitutil.LogSystemError(fmt.Sprintf("failed to parse gemini function declarations: %v (type=%T)", err, tool.FunctionDeclarations))
+		for _, declarations := range geminiRawFunctionDeclarations(geminiRequest.Tools) {
+			// Decoded from the client's bytes, so parameters keep their
+			// schema property order.
+			var functionDeclarations []dto.FunctionRequest
+			if err := kitutil.Unmarshal(declarations, &functionDeclarations); err != nil {
+				kitutil.LogSystemError(fmt.Sprintf("failed to parse gemini function declarations: %v", err))
 				continue
 			}
 			for _, function := range functionDeclarations {
@@ -205,4 +206,37 @@ func extractTextFromGeminiParts(parts []dto.GeminiPart) string {
 		}
 	}
 	return strings.Join(texts, "\n")
+}
+
+// geminiRawFunctionDeclarations returns each tool's functionDeclarations as
+// the client wrote them, reading a tools array or a single tool object as
+// GetTools does. dto.GeminiChatTool decodes them into maps, which would sort
+// the schema properties when encoded again.
+func geminiRawFunctionDeclarations(raw json.RawMessage) []json.RawMessage {
+	type rawTool struct {
+		FunctionDeclarations json.RawMessage `json:"functionDeclarations"`
+	}
+	var tools []rawTool
+	switch kitutil.GetJsonType(raw) {
+	case "array":
+		if err := kitutil.Unmarshal(raw, &tools); err != nil {
+			return nil
+		}
+	case "object":
+		var tool rawTool
+		if err := kitutil.Unmarshal(raw, &tool); err != nil {
+			return nil
+		}
+		tools = []rawTool{tool}
+	default:
+		return nil
+	}
+	declarations := make([]json.RawMessage, 0, len(tools))
+	for _, tool := range tools {
+		if len(tool.FunctionDeclarations) == 0 || kitutil.GetJsonType(tool.FunctionDeclarations) == "null" {
+			continue
+		}
+		declarations = append(declarations, tool.FunctionDeclarations)
+	}
+	return declarations
 }

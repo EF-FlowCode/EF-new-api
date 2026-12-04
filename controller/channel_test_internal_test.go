@@ -261,3 +261,28 @@ func TestValidateChannelAppliesDefaultGroupOnAdd(t *testing.T) {
 	require.NoError(t, validateChannel(channel, true))
 	require.Equal(t, "default", channel.Group)
 }
+
+func TestValidateChannelVertexAPIVersion(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		valid   bool
+	}{{"", true}, {"v1", true}, {"v1beta1", true}, {"v2", false}} {
+		settings, err := common.Marshal(dto.ChannelOtherSettings{VertexAPIVersion: tc.version})
+		require.NoError(t, err)
+		channel := &model.Channel{
+			Type:          constant.ChannelTypeVertexAi,
+			Name:          "vertex",
+			Key:           "secret",
+			Models:        "gemini-test",
+			Group:         "default",
+			Other:         `{"default":"global"}`,
+			OtherSettings: string(settings),
+		}
+		err = validateChannel(channel, true)
+		if tc.valid {
+			require.NoError(t, err, tc.version)
+		} else {
+			require.ErrorContains(t, err, "v1beta1", tc.version)
+		}
+	}
+}

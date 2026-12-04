@@ -23,6 +23,10 @@ interface MobileCardListProps<TData> {
   emptyDescription?: string
   getRowKey?: (row: Row<TData>) => string | number
   getRowClassName?: (row: Row<TData>) => string | undefined
+  /** eflow: 自定义整行内容，替代按列 meta 生成的默认布局；骨架屏与空状态不变。 */
+  renderRow?: (row: Row<TData>) => React.ReactNode
+  /** eflow: 点击整行（如打开详情）。行内按钮需自行 stopPropagation。 */
+  onRowClick?: (row: Row<TData>) => void
 }
 
 interface MobileColumnMeta {
@@ -241,6 +245,8 @@ export function MobileCardList<TData>(props: MobileCardListProps<TData>) {
     emptyDescription,
     getRowKey,
     getRowClassName,
+    renderRow,
+    onRowClick,
   } = props
   const { t } = useTranslation()
 
@@ -283,9 +289,14 @@ export function MobileCardList<TData>(props: MobileCardListProps<TData>) {
         return (
           <div
             key={key}
-            className={cn('bg-card px-3 py-2.5', getRowClassName?.(row))}
+            className={cn(
+              'bg-card px-3 py-2.5',
+              onRowClick && 'cursor-pointer',
+              getRowClassName?.(row)
+            )}
+            onClick={onRowClick ? () => onRowClick(row) : undefined}
           >
-            <RowComponent row={row} />
+            {renderRow ? renderRow(row) : <RowComponent row={row} />}
           </div>
         )
       })}

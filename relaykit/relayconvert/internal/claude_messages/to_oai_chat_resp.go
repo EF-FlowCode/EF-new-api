@@ -194,14 +194,13 @@ func cacheCreationTokensForOpenAIUsage(usage *dto.Usage) int {
 	if usage == nil {
 		return 0
 	}
-	splitCacheCreationTokens := usage.ClaudeCacheCreation5mTokens + usage.ClaudeCacheCreation1hTokens
-	if splitCacheCreationTokens == 0 {
+	// eflow: the reported total is authoritative; a split above it is clamped
+	// (see NormalizeCacheCreationSplit), so only a missing total falls back to
+	// the split sum.
+	if usage.PromptTokensDetails.CachedCreationTokens > 0 {
 		return usage.PromptTokensDetails.CachedCreationTokens
 	}
-	if usage.PromptTokensDetails.CachedCreationTokens > splitCacheCreationTokens {
-		return usage.PromptTokensDetails.CachedCreationTokens
-	}
-	return splitCacheCreationTokens
+	return usage.ClaudeCacheCreation5mTokens + usage.ClaudeCacheCreation1hTokens
 }
 
 func buildOpenAIStyleUsageFromClaudeUsage(usage *dto.Usage) dto.Usage {
@@ -373,10 +372,11 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 			if claudeResponse.Usage.CacheCreationInputTokens > 0 {
 				claudeInfo.Usage.PromptTokensDetails.CachedCreationTokens = claudeResponse.Usage.CacheCreationInputTokens
 			}
-			if cacheCreation5m := claudeResponse.Usage.GetCacheCreation5mTokens(); cacheCreation5m > 0 {
+			// eflow: the 5m/1h split is replaced as a unit. Merging field by
+			// field kept message_start's 5m next to message_delta's 1h when an
+			// upstream relabelled the same writes, billing them twice.
+			if cacheCreation5m, cacheCreation1h := claudeResponse.Usage.GetCacheCreation5mTokens(), claudeResponse.Usage.GetCacheCreation1hTokens(); cacheCreation5m > 0 || cacheCreation1h > 0 {
 				claudeInfo.Usage.ClaudeCacheCreation5mTokens = cacheCreation5m
-			}
-			if cacheCreation1h := claudeResponse.Usage.GetCacheCreation1hTokens(); cacheCreation1h > 0 {
 				claudeInfo.Usage.ClaudeCacheCreation1hTokens = cacheCreation1h
 			}
 			if claudeResponse.Usage.OutputTokens > 0 {

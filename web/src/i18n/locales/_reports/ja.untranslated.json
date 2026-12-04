@@ -637,7 +637,6 @@
   "Select a customer tier": "Select a customer tier",
   "Select a customer tier to manage its benefits.": "Select a customer tier to manage its benefits.",
   "Select a customer tier to manage its rules.": "Select a customer tier to manage its rules.",
-  "Select a time range to export (for reimbursement). Other filters in the bar still apply.": "选择要导出的时间段（报账用）。筛选栏里的模型/分组/Token/类型等条件仍然生效。",
   "Select a token group": "Select a token group",
   "Select expiry (leave empty for never)": "Select expiry (leave empty for never)",
   "Select groups to monitor": "Select groups to monitor",

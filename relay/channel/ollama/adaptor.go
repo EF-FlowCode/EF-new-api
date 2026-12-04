@@ -32,8 +32,23 @@ func (a *Adaptor) ConvertClaudeRequest(c *gin.Context, info *relaycommon.RelayIn
 	openaiRequest.(*dto.GeneralOpenAIRequest).StreamOptions = &dto.StreamOptions{
 		IncludeUsage: true,
 	}
+	if useOpenAIChat(info) {
+		// Claude -> OpenAI, sent as-is to the OpenAI-compatible chat endpoint.
+		return openaiRequest, nil
+	}
 	// map to ollama chat request (Claude -> OpenAI -> Ollama chat)
 	return openAIChatToOllamaChat(c, openaiRequest.(*dto.GeneralOpenAIRequest))
+}
+
+func isGenerateRequest(info *relaycommon.RelayInfo) bool {
+	return strings.Contains(info.RequestURLPath, "/v1/completions") || info.RelayMode == relayconstant.RelayModeCompletions
+}
+
+// useOpenAIChat reports whether chat completions go to Ollama's
+// OpenAI-compatible /v1/chat/completions instead of the native /api/chat.
+// /api/generate always keeps the native protocol.
+func useOpenAIChat(info *relaycommon.RelayInfo) bool {
+	return info.ChannelOtherSettings.OllamaOpenAIChat && !isGenerateRequest(info)
 }
 
 func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.AudioRequest) (io.Reader, error) {
@@ -45,6 +60,9 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 }
 
 func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
+	// OpenAI-compatible chat responses are handled by the OpenAI adaptor, which
+	// relies on the thinking-to-content state initialized here.
+	(&openai.Adaptor{}).Init(info)
 }
 
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
@@ -57,8 +75,11 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact {
 		return "", errors.New("responses compact is not supported by Ollama")
 	}
-	if strings.Contains(info.RequestURLPath, "/v1/completions") || info.RelayMode == relayconstant.RelayModeCompletions {
+	if isGenerateRequest(info) {
 		return info.ChannelBaseUrl + "/api/generate", nil
+	}
+	if useOpenAIChat(info) {
+		return info.ChannelBaseUrl + "/v1/chat/completions", nil
 	}
 	return info.ChannelBaseUrl + "/api/chat", nil
 }
@@ -74,8 +95,11 @@ func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayIn
 		return nil, errors.New("request is nil")
 	}
 	// decide generate or chat
-	if strings.Contains(info.RequestURLPath, "/v1/completions") || info.RelayMode == relayconstant.RelayModeCompletions {
+	if isGenerateRequest(info) {
 		return openAIToGenerate(c, request)
+	}
+	if useOpenAIChat(info) {
+		return (&openai.Adaptor{}).ConvertOpenAIRequest(c, info, request)
 	}
 	return openAIChatToOllamaChat(c, request)
 }
@@ -105,6 +129,10 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		adaptor := openai.Adaptor{}
 		return adaptor.DoResponse(c, resp, info)
 	default:
+		if useOpenAIChat(info) {
+			adaptor := openai.Adaptor{}
+			return adaptor.DoResponse(c, resp, info)
+		}
 		if info.IsStream {
 			return ollamaStreamHandler(c, info, resp)
 		}

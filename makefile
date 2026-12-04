@@ -1,24 +1,39 @@
-FRONTEND_DIR = ./web
-BACKEND_DIR = .
+POWERSHELL ?= pwsh
+BASH ?= bash
 
-.PHONY: all build-frontend start-backend dev dev-api dev-web
+.DEFAULT_GOAL := help
+.PHONY: all help dev dev-api start-backend build check go-test fmt sync build-frontend dev-web
 
-all: build-frontend start-backend
+all: help
 
-build-frontend:
-	@echo "Building frontend..."
-	@cd $(FRONTEND_DIR) && bun install && DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$(cat ../VERSION) bun run build
+help:
+	@echo "make dev            通过 scripts/dev.ps1 启动开发环境"
+	@echo "make dev-api        使用现有镜像启动 Docker 后端"
+	@echo "make build          通过 scripts/local.ps1 构建开发镜像"
+	@echo "make check          执行 Docker 全量检查（重型验证，需授权）"
+	@echo "make go-test ARGS='...'  在 Docker 内执行指定 Go 测试"
+	@echo "make fmt / sync     格式化改动文件 / 同步 Linux 源码卷"
+	@echo "PowerShell 5.1 请设置 POWERSHELL=powershell；BASH 请指向 Git Bash"
 
-start-backend:
-	@echo "Starting backend dev server..."
-	@cd $(BACKEND_DIR) && go run main.go &
+dev:
+	"$(POWERSHELL)" -NoProfile -File scripts/dev.ps1
 
-dev-api:
-	@echo "Starting backend services (docker)..."
-	@docker compose -f docker-compose.dev.yml up -d
+dev-api start-backend:
+	"$(POWERSHELL)" -NoProfile -File scripts/dev.ps1 -BackendOnly -NoBuild
 
-dev-web:
-	@echo "Starting frontend dev server..."
-	@cd $(FRONTEND_DIR) && bun install && bun run dev
+build:
+	"$(POWERSHELL)" -NoProfile -File scripts/local.ps1 build
 
-dev: dev-api dev-web
+check:
+	"$(BASH)" scripts/docker-check.sh
+
+go-test:
+	"$(BASH)" scripts/docker-check.sh go-test $(ARGS)
+
+fmt sync:
+	"$(BASH)" scripts/docker-check.sh $@
+
+# 旧目标绕过统一流程并在宿主机执行工具链，显式提示改用现行入口。
+build-frontend dev-web:
+	@echo "此旧目标已弃用，请使用 make build 或 make dev。"
+	@exit 2

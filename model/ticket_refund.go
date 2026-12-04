@@ -390,20 +390,10 @@ func UpdateRefundStatus(params UpdateRefundStatusParams) (*TicketRefund, *Ticket
 					return nil, nil, 0, err
 				}
 			}
-			// 读此时余额作为快照，再覆盖。
-			if err := DB.Model(&User{}).Where("id = ?", userId).
-				Select("quota").Find(&oldQuotaForOverride).Error; err != nil {
-				// 已退还，但快照失败：回滚退还，保证账户总额守恒。
-				if rErr := DecreaseUserQuota(userId, originalQuota, true); rErr != nil {
-					common.SysError(fmt.Sprintf(
-						"refund override snapshot failed and compensation decrease also failed: user=%d, quota=%d, err=%v",
-						userId, originalQuota, rErr))
-				}
-				return nil, nil, 0, err
-			}
-			if err := DB.Model(&User{}).Where("id = ?", userId).
-				Update("quota", params.ActualRefundQuota).Error; err != nil {
-				// 覆盖失败：回滚退还。
+			// 快照与覆盖在同一行锁事务内完成，快照就是被覆盖掉的那个值；提交后清除余额缓存。
+			previous, applied, err := SetUserQuota(userId, params.ActualRefundQuota)
+			if !applied {
+				// 已退还，但覆盖未写入：回滚退还，保证账户总额守恒。
 				if rErr := DecreaseUserQuota(userId, originalQuota, true); rErr != nil {
 					common.SysError(fmt.Sprintf(
 						"refund override write failed and compensation decrease also failed: user=%d, quota=%d, err=%v",
@@ -411,7 +401,11 @@ func UpdateRefundStatus(params UpdateRefundStatusParams) (*TicketRefund, *Ticket
 				}
 				return nil, nil, 0, err
 			}
-			_ = InvalidateUserCache(userId)
+			if err != nil {
+				// 余额已覆盖，只是缓存未清；工单提交后还会再清一次，这里不中断流程。
+				common.SysError(fmt.Sprintf("refund override: user=%d, %v", userId, err))
+			}
+			oldQuotaForOverride = previous
 			finalQuotaForOverride = params.ActualRefundQuota
 		}
 	case RefundStatusRejected:
@@ -477,7 +471,10 @@ func UpdateRefundStatus(params UpdateRefundStatusParams) (*TicketRefund, *Ticket
 		return nil, nil, 0, txErr
 	}
 
-	_ = InvalidateUserCache(userId)
+	if err := InvalidateUserCache(userId); err != nil {
+		// 数据库已是权威值；缓存未清只记录，管理员可据日志排查。
+		common.SysError(fmt.Sprintf("refund processed but user cache invalidation failed: user=%d, ticket=%d, err=%v", userId, ticket.Id, err))
+	}
 
 	// 4) 写审计日志（账户变更 + 工单动作）。
 	adminInfo := map[string]any{"admin_id": params.AdminId}
@@ -542,11 +539,11 @@ func compensateAccountChange(
 			return nil
 		case RefundQuotaModeOverride:
 			// 把余额改回 oldQuotaForOverride（"已退还 + 未覆盖"那一刻），再扣回 originalQuota。
-			if err := DB.Model(&User{}).Where("id = ?", userId).
-				Update("quota", oldQuotaForOverride).Error; err != nil {
+			if _, applied, err := SetUserQuota(userId, oldQuotaForOverride); !applied {
 				return err
+			} else if err != nil {
+				common.SysError(fmt.Sprintf("refund override compensation: user=%d, %v", userId, err))
 			}
-			_ = InvalidateUserCache(userId)
 			if originalQuota > 0 {
 				return DecreaseUserQuota(userId, originalQuota, true)
 			}

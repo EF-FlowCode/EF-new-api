@@ -2,7 +2,6 @@ import * as z from 'zod'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useTranslation } from 'react-i18next'
-import { Button } from '@/components/ui/button'
 import {
   Form,
   FormControl,
@@ -14,6 +13,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
 import { useUpdateOptions } from '../hooks/use-update-option'
@@ -157,9 +157,7 @@ export function SystemBehaviorSection({
             )}
           />
 
-          <Button type='submit' disabled={updateOptions.isPending}>
-            {updateOptions.isPending ? t('Saving...') : t('Save Changes')}
-          </Button>
+          <SettingsSaveButton isSaving={updateOptions.isPending} />
         </form>
       </Form>
     </SettingsSection>

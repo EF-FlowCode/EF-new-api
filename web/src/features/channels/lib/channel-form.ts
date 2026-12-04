@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   BASE_URL_REQUIRED_TYPES,
   CHANNEL_STATUS,
+  CHANNEL_TYPE_OLLAMA,
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   ERROR_MESSAGES,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
@@ -24,7 +25,10 @@ import {
   type ErrorFilterRule,
   type RiskControlHeaderRule,
 } from './channel-extra-rules'
-import { supportsEndpointOverride } from './endpoint-support'
+import {
+  normalizeEndpointOverride,
+  supportsEndpointOverride,
+} from './endpoint-support'
 
 // ============================================================================
 // Form Validation Schema
@@ -131,6 +135,7 @@ export const channelFormSchema = z
     is_enterprise_account: z.boolean().optional(), // OpenRouter specific
     vertex_key_type: z.enum(['json', 'api_key']).optional(), // Vertex AI specific
     vertex_project_id: z.string().optional(), // Vertex AI specific (api_key mode only)
+    vertex_api_version: z.enum(['v1', 'v1beta1']).optional(), // Vertex AI Google model (Gemini, Imagen) path version
     aws_key_type: z.enum(['ak_sk', 'api_key']).optional(), // AWS specific
     aws_api_type: z.enum(['invoke_model', 'mantle']).optional(), // AWS interface
     azure_responses_version: z.string().optional(), // Azure specific
@@ -142,6 +147,7 @@ export const channelFormSchema = z
     allow_inference_geo: z.boolean().optional(), // OpenAI/Anthropic: inference geography
     allow_speed: z.boolean().optional(), // Anthropic: speed mode control
     claude_beta_query: z.boolean().optional(), // Anthropic: beta query passthrough
+    ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
     // Advanced route configuration is stored in channel `settings`. In eflow
     // it is currently available through the legacy Custom channel (type 8).
     advanced_custom: z.string().optional(),
@@ -228,6 +234,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   is_enterprise_account: false,
   vertex_key_type: 'json',
   vertex_project_id: '',
+  vertex_api_version: 'v1',
   aws_key_type: 'ak_sk',
   aws_api_type: 'invoke_model',
   azure_responses_version: '',
@@ -239,6 +246,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   allow_inference_geo: false,
   allow_speed: false,
   claude_beta_query: false,
+  ollama_openai_chat: false,
   advanced_custom: '',
   upstream_model_update_check_enabled: false,
   upstream_model_update_auto_sync_enabled: false,
@@ -322,6 +330,7 @@ export function transformChannelToFormDefaults(
   // Parse type-specific settings from settings field
   let vertexKeyType: 'json' | 'api_key' = 'json'
   let vertexProjectId = ''
+  let vertexApiVersion: 'v1' | 'v1beta1' = 'v1'
   let supportedEndpointTypes: string[] = []
   let azureResponsesVersion = ''
   let isEnterpriseAccount = false
@@ -334,6 +343,7 @@ export function transformChannelToFormDefaults(
   let allowInferenceGeo = false
   let allowSpeed = false
   let claudeBetaQuery = false
+  let ollamaOpenAIChat = false
   let advancedCustom = ''
   let upstreamModelUpdateCheckEnabled = false
   let upstreamModelUpdateAutoSyncEnabled = false
@@ -346,6 +356,8 @@ export function transformChannelToFormDefaults(
       const parsed = JSON.parse(channel.settings)
       vertexKeyType = parsed.vertex_key_type || 'json'
       vertexProjectId = parsed.vertex_project_id || ''
+      vertexApiVersion =
+        parsed.vertex_api_version === 'v1beta1' ? 'v1beta1' : 'v1'
       supportedEndpointTypes = Array.isArray(parsed.supported_endpoint_types)
         ? parsed.supported_endpoint_types.filter(
             (value: unknown): value is string => typeof value === 'string'
@@ -362,6 +374,7 @@ export function transformChannelToFormDefaults(
       allowInferenceGeo = parsed.allow_inference_geo === true
       allowSpeed = parsed.allow_speed === true
       claudeBetaQuery = parsed.claude_beta_query === true
+      ollamaOpenAIChat = parsed.ollama_openai_chat === true
       if (parsed.advanced_custom) {
         const config = parseAdvancedCustomConfig(
           JSON.stringify(parsed.advanced_custom)
@@ -420,6 +433,7 @@ export function transformChannelToFormDefaults(
     is_enterprise_account: isEnterpriseAccount,
     vertex_key_type: vertexKeyType,
     vertex_project_id: vertexProjectId,
+    vertex_api_version: vertexApiVersion,
     azure_responses_version: azureResponsesVersion,
     aws_key_type: awsKeyType,
     aws_api_type: awsApiType,
@@ -429,6 +443,7 @@ export function transformChannelToFormDefaults(
     allow_inference_geo: allowInferenceGeo,
     allow_speed: allowSpeed,
     claude_beta_query: claudeBetaQuery,
+    ollama_openai_chat: ollamaOpenAIChat,
     advanced_custom: advancedCustom,
     allow_safety_identifier: allowSafetyIdentifier,
     upstream_model_update_check_enabled: upstreamModelUpdateCheckEnabled,
@@ -505,13 +520,15 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
   }
 
   // Advanced Custom and legacy Custom channels ignore the override server-side.
-  if (
-    supportsEndpointOverride(formData.type) &&
-    formData.supported_endpoint_types?.length
-  ) {
-    settingsObj.supported_endpoint_types = Array.from(
-      new Set(formData.supported_endpoint_types)
-    )
+  // On OpenAI / Anthropic channels it only limits the non-governed endpoints.
+  const endpointOverride = supportsEndpointOverride(formData.type)
+    ? normalizeEndpointOverride(
+        formData.type,
+        formData.supported_endpoint_types
+      )
+    : []
+  if (endpointOverride.length > 0) {
+    settingsObj.supported_endpoint_types = endpointOverride
   } else {
     delete settingsObj.supported_endpoint_types
   }
@@ -525,9 +542,16 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     } else {
       delete settingsObj.vertex_project_id
     }
+    // v1 is the backend default, so only the opt-in version is stored.
+    if (formData.vertex_api_version === 'v1beta1') {
+      settingsObj.vertex_api_version = 'v1beta1'
+    } else {
+      delete settingsObj.vertex_api_version
+    }
   } else {
     delete settingsObj.vertex_key_type
     delete settingsObj.vertex_project_id
+    delete settingsObj.vertex_api_version
   }
 
   // Add azure_responses_version for Azure channels (type 3)
@@ -591,6 +615,13 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
   } else {
     if ('allow_speed' in settingsObj) delete settingsObj.allow_speed
     if ('claude_beta_query' in settingsObj) delete settingsObj.claude_beta_query
+  }
+
+  // Only the Ollama adaptor can switch chat completions to the OpenAI-compatible endpoint.
+  if (formData.type === CHANNEL_TYPE_OLLAMA && formData.ollama_openai_chat) {
+    settingsObj.ollama_openai_chat = true
+  } else if ('ollama_openai_chat' in settingsObj) {
+    delete settingsObj.ollama_openai_chat
   }
 
   if (formData.type === 8 && formData.advanced_custom?.trim()) {

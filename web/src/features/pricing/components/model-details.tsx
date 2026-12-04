@@ -2,7 +2,8 @@ import { useMemo } from 'react'
 import { useParams, useNavigate, useSearch } from '@tanstack/react-router'
 import { ArrowLeft } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { getLobeIcon } from '@/lib/lobe-icon'
+import { ModelIcon } from '@/lib/model-icon'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Markdown } from '@/components/ui/markdown'
 import {
@@ -48,7 +49,7 @@ import {
   formatContextWindow,
   replaceModelInPath,
   resolveModelEndpointOverride,
-  resolveModelIcon,
+  resolveModelIcons,
   isTokenBasedModel,
 } from '../lib/model-helpers'
 import {
@@ -56,6 +57,11 @@ import {
   formatFixedPrice,
   formatAudioSecondPrice,
 } from '../lib/price'
+import {
+  getTaskPriceRows,
+  isTaskPricedModel,
+  isTaskUnitPriced,
+} from '../lib/task-price'
 import type {
   PricingEndpointOverride,
   PricingModel,
@@ -76,9 +82,11 @@ function SectionTitle(props: { children: React.ReactNode }) {
 function ModelHeader(props: { model: PricingModel }) {
   const { t } = useTranslation()
   const model = props.model
-  const modelIconKey = resolveModelIcon(model)
-  const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 20) : null
-  const description = model.description || model.vendor_description || null
+  const modelIcons = resolveModelIcons(model)
+  const modelIcon = <ModelIcon candidates={modelIcons} size={20} />
+  const description = model.icon_candidates
+    ? model.description || null
+    : model.description || model.vendor_description || null
   const tags = parseTags(model.tags)
   const contextWindow = formatContextWindow(model.context_window)
   const isFlatPrice = isFlatTokenPriceModel(model)
@@ -109,13 +117,17 @@ function ModelHeader(props: { model: PricingModel }) {
         )}
         <span className='text-muted-foreground/30'>·</span>
         <span className='text-muted-foreground/50'>
-          {isDimensionalPricing
+          {isTaskUnitPriced(model)
             ? t('Per second by resolution')
-            : isFlatPrice
-              ? t('Fixed token price')
-              : model.quota_type === QUOTA_TYPE_VALUES.TOKEN
-                ? t('Token-based')
-                : t('Per Request')}
+            : isTaskPricedModel(model)
+              ? t('Per task')
+              : isDimensionalPricing
+                ? t('Per second by resolution')
+                : isFlatPrice
+                  ? t('Fixed token price')
+                  : model.quota_type === QUOTA_TYPE_VALUES.TOKEN
+                    ? t('Token-based')
+                    : t('Per Request')}
         </span>
         {contextWindow && (
           <>
@@ -139,6 +151,37 @@ function ModelHeader(props: { model: PricingModel }) {
       {description && (
         <div className='text-muted-foreground mt-2 text-sm leading-relaxed'>
           <Markdown>{description}</Markdown>
+        </div>
+      )}
+      {model.specifications && (
+        <div className='mt-3 space-y-2 rounded-md border p-3 text-xs'>
+          <dl className='flex flex-wrap gap-4'>
+            {model.specifications.input ? (
+              <div>
+                <dt className='text-muted-foreground'>
+                  {t('Maximum input tokens')}
+                </dt>
+                <dd>{model.specifications.input.toLocaleString()}</dd>
+              </div>
+            ) : null}
+            {model.specifications.output ? (
+              <div>
+                <dt className='text-muted-foreground'>
+                  {t('Maximum output tokens')}
+                </dt>
+                <dd>{model.specifications.output.toLocaleString()}</dd>
+              </div>
+            ) : null}
+          </dl>
+          <p>{model.specifications.basis}</p>
+          <a
+            className='underline'
+            href={model.specifications.source_url}
+            target='_blank'
+            rel='noreferrer'
+          >
+            {t('Source')} · {model.specifications.checked_at}
+          </a>
         </div>
       )}
       {tags.length > 0 && (
@@ -238,6 +281,50 @@ function PriceSection(props: {
         model.audio_ratio != null && model.audio_completion_ratio != null,
     },
   ]
+
+  // eflow: task-plugin rule prices replace the token fallback.
+  const taskPriceRows = getTaskPriceRows(model, {
+    showRechargePrice,
+    priceRate,
+    usdExchangeRate,
+    groupRatioMultiplier: 1,
+  })
+  if (taskPriceRows.length > 0) {
+    const perSecond = taskPriceRows.some((row) => row.unit === 'second')
+    return (
+      <section className='border-b py-4'>
+        <SectionTitle>{t('Base Price')}</SectionTitle>
+        <div className='overflow-hidden rounded-lg border'>
+          {taskPriceRows.map((row, index) => (
+            <div
+              key={row.key}
+              className={cn(
+                'flex items-baseline justify-between gap-3 px-3 py-2.5',
+                index > 0 && 'border-t'
+              )}
+            >
+              <span className='text-sm font-medium'>{row.label}</span>
+              <span className='font-mono text-sm font-semibold tabular-nums'>
+                {row.formatted}
+                <span className='text-muted-foreground ml-1 text-xs font-normal'>
+                  {row.unit === 'second' ? '/ ' + t('Second') : t('per task')}
+                </span>
+              </span>
+            </div>
+          ))}
+        </div>
+        <p className='text-muted-foreground mt-2 text-xs'>
+          {perSecond
+            ? t(
+                'Charged by requested seconds × the per-second price of the resolution.'
+              )
+            : t(
+                'Charged per task by the requested usage; each line is an example request.'
+              )}
+        </p>
+      </section>
+    )
+  }
 
   if (dimensionalSummary) {
     return (
@@ -746,6 +833,65 @@ function GroupPricingSection(props: {
 
   const thClass =
     'text-muted-foreground py-2 text-[10px] font-medium tracking-wider uppercase'
+
+  // eflow: task-plugin models list each example request's price per group.
+  if (isTaskPricedModel(model)) {
+    return (
+      <section className='py-4'>
+        <SectionTitle>{t('Pricing by Group')}</SectionTitle>
+        <AutoGroupChain model={model} autoGroups={autoGroups} />
+        <div className='space-y-3'>
+          {availableGroups.map((group) => {
+            const ratio = groupRatio[group] ?? 1
+            const rows = getTaskPriceRows(model, {
+              showRechargePrice,
+              priceRate,
+              usdExchangeRate,
+              groupRatioMultiplier: ratio,
+            })
+            return (
+              <div key={group} className='overflow-hidden rounded-lg border'>
+                <div className='bg-muted/20 flex items-center justify-between gap-3 border-b px-3 py-2'>
+                  <GroupBadge group={group} size='sm' />
+                  <span className='text-muted-foreground font-mono text-xs'>
+                    {ratio}x
+                  </span>
+                </div>
+                <Table className='text-sm'>
+                  <TableHeader>
+                    <TableRow className='hover:bg-transparent'>
+                      <TableHead className={thClass}>
+                        {isTaskUnitPriced(model)
+                          ? t('Resolution')
+                          : t('Example request')}
+                      </TableHead>
+                      <TableHead className={`${thClass} text-right`}>
+                        {isTaskUnitPriced(model)
+                          ? t('Per second')
+                          : t('Price per task')}
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {rows.map((row) => (
+                      <TableRow key={`${group}-${row.key}`}>
+                        <TableCell className='py-2.5 text-xs font-medium'>
+                          {row.label}
+                        </TableCell>
+                        <TableCell className='py-2.5 text-right font-mono tabular-nums'>
+                          {row.formatted}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )
+          })}
+        </div>
+      </section>
+    )
+  }
 
   if (isDimensionalPricing) {
     return (

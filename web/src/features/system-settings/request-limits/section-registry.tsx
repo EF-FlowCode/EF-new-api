@@ -92,6 +92,12 @@ const REQUEST_LIMITS_SECTIONS = [
             settings[
               'runtime_limit_setting.non_stream_response_header_timeout_seconds'
             ],
+          upstreamUsageGraceSeconds:
+            settings['runtime_limit_setting.upstream_usage_grace_seconds'],
+          downloadTimeoutSeconds:
+            settings['runtime_limit_setting.download_timeout_seconds'],
+          preConsumeDefaultOutputTokens:
+            settings['runtime_limit_setting.pre_consume_default_output_tokens'],
         }}
       />
     ),

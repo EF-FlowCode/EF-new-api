@@ -6,6 +6,7 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/setting/operation_setting"
+	"github.com/stretchr/testify/require"
 )
 
 func TestCountFilteredFinalErrors(t *testing.T) {
@@ -26,6 +27,53 @@ func TestCountFilteredFinalErrors(t *testing.T) {
 	if got[channelKey{Group: "vip", ChannelId: 110}] != 1 {
 		t.Fatalf("final failed request must be counted once on its last channel: %#v", got)
 	}
+}
+
+// 端到端：错误数从 logs 现算，只按错误行的 request_id 反查成功记录。
+func TestComputeFilteredErrorCountsLooksUpOnlyErrorRequestIds(t *testing.T) {
+	truncate(t)
+	const since = int64(1000)
+	require.NoError(t, model.LOG_DB.Create(&[]model.Log{
+		// 错误后重试成功：不计入
+		{Type: model.LogTypeError, Group: "vip", ChannelId: 1, RequestId: "retried", CreatedAt: 1100, Other: `{"status_code":503}`},
+		{Type: model.LogTypeConsume, Group: "vip", ChannelId: 2, RequestId: "retried", CreatedAt: 1101},
+		// 错误后未成功：两次尝试只在最后一次所在渠道计 1 次
+		{Type: model.LogTypeError, Group: "vip", ChannelId: 1, RequestId: "failed", CreatedAt: 1100, Other: `{"status_code":503}`},
+		{Type: model.LogTypeError, Group: "vip", ChannelId: 3, RequestId: "failed", CreatedAt: 1102, Other: `{"status_code":502}`},
+		// 无 request_id：逐条计入，同样没有 request_id 的成功不能把它们抵掉
+		{Type: model.LogTypeError, Group: "vip", ChannelId: 4, CreatedAt: 1100},
+		{Type: model.LogTypeError, Group: "vip", ChannelId: 4, CreatedAt: 1101},
+		{Type: model.LogTypeConsume, Group: "vip", ChannelId: 4, CreatedAt: 1102},
+		// 成功落在窗口之外：错误仍计入
+		{Type: model.LogTypeConsume, Group: "vip", ChannelId: 5, RequestId: "stale", CreatedAt: 900},
+		{Type: model.LogTypeError, Group: "vip", ChannelId: 5, RequestId: "stale", CreatedAt: 1100},
+		// 没出过错的成功请求、未监控分组的错误
+		{Type: model.LogTypeConsume, Group: "vip", ChannelId: 1, RequestId: "clean", CreatedAt: 1100},
+		{Type: model.LogTypeError, Group: "other", ChannelId: 9, RequestId: "unmonitored", CreatedAt: 1100},
+	}).Error)
+	cfg := operation_setting.GroupMonitoringSetting{}
+	monitored := map[string]struct{}{"vip": {}}
+
+	got, err := computeFilteredErrorCounts(cfg, since, monitored)
+	require.NoError(t, err)
+	require.Equal(t, map[channelKey]int64{
+		{Group: "vip", ChannelId: 3}: 1,
+		{Group: "vip", ChannelId: 4}: 2,
+		{Group: "vip", ChannelId: 5}: 1,
+	}, got)
+
+	// 与改动前的口径对照：用「窗口内全部成功 request_id」算出来的结果必须相同。
+	var allSucceeded []string
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Distinct("request_id").
+		Where("created_at >= ? AND type = ? AND request_id <> ''", since, model.LogTypeConsume).
+		Pluck("request_id", &allSucceeded).Error)
+	legacySucceeded := make(map[string]struct{}, len(allSucceeded))
+	for _, id := range allSucceeded {
+		legacySucceeded[id] = struct{}{}
+	}
+	rows, err := model.GetMonitoringErrorRows(since)
+	require.NoError(t, err)
+	require.Equal(t, countFilteredFinalErrors(cfg, rows, legacySucceeded, monitored), got)
 }
 
 func TestParseMonitoringKey_Valid(t *testing.T) {

@@ -27,10 +27,6 @@ export function GroupStatusCard({ group, onClick, ...performance }: Props) {
     group.availability_rate != null && group.availability_rate >= 0
       ? group.availability_rate
       : null
-  const cacheRate =
-    group.cache_hit_rate != null && group.cache_hit_rate >= 0
-      ? group.cache_hit_rate
-      : null
   const clock = group.updated_at
     ? new Date(group.updated_at * 1000).toLocaleTimeString([], {
         hour: '2-digit',
@@ -98,7 +94,7 @@ export function GroupStatusCard({ group, onClick, ...performance }: Props) {
           </div>
         </div>
         <div className='flex flex-wrap items-center gap-x-6 gap-y-3'>
-          <dl className='grid w-full grid-cols-3 gap-3 md:w-auto md:gap-6'>
+          <dl className='grid w-full grid-cols-2 gap-3 md:w-auto md:gap-6'>
             <div className='flex flex-col gap-1 md:flex-row md:items-baseline md:gap-2'>
               <dt className='text-muted-foreground text-xs'>
                 {t('Group availability')}
@@ -121,14 +117,6 @@ export function GroupStatusCard({ group, onClick, ...performance }: Props) {
               </dt>
               <dd className='font-mono text-sm'>
                 {formatMetricTime(group.avg_frt ?? group.first_response_time)}
-              </dd>
-            </div>
-            <div className='flex flex-col gap-1 md:flex-row md:items-baseline md:gap-2'>
-              <dt className='text-muted-foreground text-xs'>
-                {t('Cache hit')}
-              </dt>
-              <dd className='font-mono text-sm'>
-                {cacheRate == null ? '—' : `${cacheRate.toFixed(1)}%`}
               </dd>
             </div>
           </dl>

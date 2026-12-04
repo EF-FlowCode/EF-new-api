@@ -10,6 +10,7 @@ import { listDeployments } from './api'
 import { DeploymentAccessGuard } from './components/deployment-access-guard'
 import { DeploymentsTable } from './components/deployments-table'
 import { CreateDeploymentDrawer } from './components/dialogs/create-deployment-drawer'
+import { ModelCatalogManager } from './components/model-catalog-manager'
 import { ModelsDialogs } from './components/models-dialogs'
 import { ModelsPrimaryButtons } from './components/models-primary-buttons'
 import { ModelsProvider, useModels } from './components/models-provider'
@@ -24,16 +25,19 @@ import {
 
 const route = getRouteApi('/_authenticated/models/$section')
 
+// titleKey 是页内标签的文案，pageTitleKey 是切到该标签时的页标题
 const SECTION_META: Record<
   ModelsSectionId,
-  { titleKey: string; descriptionKey: string }
+  { titleKey: string; pageTitleKey: string; descriptionKey: string }
 > = {
   metadata: {
     titleKey: 'Metadata',
+    pageTitleKey: 'Model Metadata',
     descriptionKey: 'Manage model metadata and configuration',
   },
   deployments: {
     titleKey: 'Deployments',
+    pageTitleKey: 'Model Deployments',
     descriptionKey: 'Manage model deployments',
   },
 }
@@ -107,7 +111,9 @@ function ModelsContent() {
   return (
     <>
       <SectionPageLayout>
-        <SectionPageLayout.Title>{t('Model Metadata')}</SectionPageLayout.Title>
+        <SectionPageLayout.Title>
+          {t(meta.pageTitleKey)}
+        </SectionPageLayout.Title>
         <SectionPageLayout.Description>
           {t(meta.descriptionKey)}
         </SectionPageLayout.Description>
@@ -133,7 +139,10 @@ function ModelsContent() {
               </TabsList>
             </Tabs>
             {activeSection === 'metadata' ? (
-              <ModelsTable />
+              <>
+                <ModelCatalogManager />
+                <ModelsTable />
+              </>
             ) : (
               <DeploymentAccessGuard
                 loading={deploymentLoading}

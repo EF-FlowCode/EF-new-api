@@ -489,6 +489,8 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
   const cacheWrite = other.cache_creation_tokens || 0
   const cacheWrite5m = other.cache_creation_tokens_5m || 0
   const cacheWrite1h = other.cache_creation_tokens_1h || 0
+  // OpenAI 12h writes are a subset of the cache-write total shown above.
+  const cacheWrite12h = other.cache_creation_tokens_12h || 0
   const imageTokens = getImageTokenDetails(other)
   const hasTokens = promptTokens > 0 || completionTokens > 0
 
@@ -527,6 +529,13 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
     rows.push({
       label: t('Cache Write (1h)'),
       value: cacheWrite1h.toLocaleString(),
+    })
+  }
+
+  if (cacheWrite12h > 0) {
+    rows.push({
+      label: t('Cache Write (12h)'),
+      value: cacheWrite12h.toLocaleString(),
     })
   }
 

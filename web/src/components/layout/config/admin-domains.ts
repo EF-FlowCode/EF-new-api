@@ -4,7 +4,7 @@ import type { SettingsSectionNavItem } from '@/features/system-settings/componen
 // eflow: 管理员工作区「领域制」核心配置。
 // 把后端那 7 个 system-settings「区」（general/models/auth/request-limits/
 // integrations/content/maintenance）彻底打散，~40 个设置分区按**产品领域**重新归
-// 9 类。每个分区仍是独立路由（/system-settings/<area>/<section>），所以可以自由
+// 类（每个领域对应侧栏一个入口）。每个分区仍是独立路由（/system-settings/<area>/<section>），所以可以自由
 // 跨区归类。本表同时驱动：① 侧栏每个领域的「设置」入口；② 进入设置后页内的「领域 tab」
 // （跨区，替代原来按后端区的 tab）。titleKey 复用各分区已有的 i18n 键（都有中文翻译）。
 
@@ -23,6 +23,11 @@ export const ADMIN_SETTINGS_DOMAINS: AdminSettingsDomain[] = [
     ],
   },
   {
+    // 模型定价单独一个侧栏入口（网关 ▸ 模型定价），不再藏在「网关设置」的标签里。
+    id: 'model-pricing',
+    sections: [{ area: 'models', section: 'ratio', titleKey: 'Model Pricing' }],
+  },
+  {
     id: 'gateway',
     sections: [
       {
@@ -30,7 +35,6 @@ export const ADMIN_SETTINGS_DOMAINS: AdminSettingsDomain[] = [
         section: 'channel-affinity',
         titleKey: 'Channel Affinity',
       },
-      { area: 'models', section: 'ratio', titleKey: 'Pricing Ratios' },
       {
         area: 'models',
         section: 'global',
@@ -78,6 +82,14 @@ export const ADMIN_SETTINGS_DOMAINS: AdminSettingsDomain[] = [
         section: 'runtime-limits',
         titleKey: 'Runtime Limits',
       },
+      {
+        // 选项 HeaderNavModules。名字是上游的“顶部导航”，但它不只是显示开关：后端
+        // middleware/header_nav.go 按它决定公开页面（如模型广场）的接口是否启用、
+        // 是否要求登录，所以归在请求安全，不能当死配置删掉。
+        area: 'maintenance',
+        section: 'header-navigation',
+        titleKey: 'Public page access',
+      },
     ],
   },
   {
@@ -90,16 +102,6 @@ export const ADMIN_SETTINGS_DOMAINS: AdminSettingsDomain[] = [
     ],
   },
   {
-    id: 'usage-refunds',
-    sections: [
-      {
-        area: 'maintenance',
-        section: 'usage-refunds',
-        titleKey: 'Batch balance return',
-      },
-    ],
-  },
-  {
     id: 'ticket',
     sections: [
       { area: 'integrations', section: 'ticket', titleKey: 'Ticket System' },
@@ -109,17 +111,15 @@ export const ADMIN_SETTINGS_DOMAINS: AdminSettingsDomain[] = [
     id: 'site',
     sections: [
       { area: 'content', section: 'announcements', titleKey: 'Announcements' },
+      // 选项 Notice（全站横幅公告）只在这一个分区编辑，紧挨「公告」；
+      // 「系统信息」表单里不再重复放一个 Notice 字段。
+      { area: 'maintenance', section: 'notice', titleKey: 'System Notice' },
       { area: 'content', section: 'faq', titleKey: 'FAQ' },
       { area: 'content', section: 'api-info', titleKey: 'API Addresses' },
       {
         area: 'general',
         section: 'system-info',
         titleKey: 'System Information',
-      },
-      {
-        area: 'maintenance',
-        section: 'header-navigation',
-        titleKey: 'Header navigation',
       },
       {
         area: 'maintenance',
@@ -166,7 +166,6 @@ export const ADMIN_SETTINGS_DOMAINS: AdminSettingsDomain[] = [
         section: 'update-checker',
         titleKey: 'System maintenance',
       },
-      { area: 'maintenance', section: 'notice', titleKey: 'System Notice' },
       { area: 'maintenance', section: 'logs', titleKey: 'Log Maintenance' },
       { area: 'maintenance', section: 'performance', titleKey: 'Performance' },
       { area: 'content', section: 'dashboard', titleKey: 'Data Dashboard' },
@@ -216,6 +215,16 @@ export function getDomainTabItems(
 export function getDomainFirstUrl(domainId: string): string {
   const d = ADMIN_SETTINGS_DOMAINS.find((x) => x.id === domainId)
   return d ? sectionUrl(d.sections[0]) : '/system-settings'
+}
+
+/**
+ * 侧栏「系统设置」分组第一项（站点设置）对应的领域。/system-settings 的默认跳转和
+ * 头像菜单的「系统设置」都落到这个领域的第一个分区，与侧栏保持一致。
+ */
+export const SYSTEM_SETTINGS_LANDING_DOMAIN_ID = 'site'
+
+export function getSystemSettingsLandingUrl(): string {
+  return getDomainFirstUrl(SYSTEM_SETTINGS_LANDING_DOMAIN_ID)
 }
 
 /** 侧栏某领域「设置」入口的 activeUrls（该领域全部分区 URL，用于高亮） */

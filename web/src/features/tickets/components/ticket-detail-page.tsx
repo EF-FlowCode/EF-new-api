@@ -31,6 +31,7 @@ import {
   fetchTicketDetail,
   postTicketReply,
 } from '../api'
+import { useTicketStaff } from '../hooks/use-ticket-staff'
 import {
   TICKET_PRIORITY_META,
   TICKET_STATUS_META,
@@ -48,6 +49,7 @@ import {
 } from '../types'
 import { InvoiceDetailCard } from './invoice-detail-card'
 import { RefundDetailCard } from './refund-detail-card'
+import { TicketAssignActions, TicketAssigneeName } from './ticket-assignee'
 import { TicketConversation } from './ticket-conversation'
 import { TicketReplyBox } from './ticket-reply-box'
 import { TicketUserProfileSheet } from './user-profile-sheet'
@@ -67,6 +69,8 @@ export function TicketDetailPage({ ticketId, admin, backTo }: Props) {
   const [detail, setDetail] = useState<TicketDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [closeDialogOpen, setCloseDialogOpen] = useState(false)
+  // 负责人列表：管理端用来显示「指派给」和指派下拉；用户端不请求
+  const staff = useTicketStaff(admin)
 
   const loadDetail = useCallback(async () => {
     setLoading(true)
@@ -246,6 +250,14 @@ export function TicketDetailPage({ ticketId, admin, backTo }: Props) {
                   </SelectContent>
                 </Select>
               )}
+              {/* 认领（未指派时）与指派 / 转派（仅管理员）；没有可做的操作时不渲染 */}
+              {admin && (
+                <TicketAssignActions
+                  ticket={ticket}
+                  staff={staff}
+                  onChanged={loadDetail}
+                />
+              )}
               {canCloseTicket(ticket.status) && (
                 <Button
                   variant='outline'
@@ -279,6 +291,17 @@ export function TicketDetailPage({ ticketId, admin, backTo }: Props) {
               <div>
                 <dt className='font-medium'>{t('User')}</dt>
                 <dd className='mt-0.5 font-mono'>{ticket.username}</dd>
+              </div>
+            )}
+            {admin && (
+              <div>
+                <dt className='font-medium'>{t('Assigned to')}</dt>
+                <dd className='mt-0.5'>
+                  <TicketAssigneeName
+                    ticket={ticket}
+                    staffById={staff.staffById}
+                  />
+                </dd>
               </div>
             )}
           </dl>

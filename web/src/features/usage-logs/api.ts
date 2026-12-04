@@ -86,28 +86,54 @@ async function readBlobErrorMessage(
   }
 }
 
-// eflow: 管理员导出指定用户时，query 带 user_id 并改走 /api/log/export(-async)。
-function logExportPath(query: URLSearchParams, suffix: string): string {
-  const base = query.has('user_id') ? '/api/log/export' : '/api/log/self/export'
+// 并发上限挡下的导出回的是空 body 的 429，靠 X-Eflow-Concurrency-Limit 头区分是哪个上限。
+// 返回的是 i18n key，由调用方 t() 翻译。
+export function exportConcurrencyMessage(
+  status: number | undefined,
+  mark: unknown
+): string | undefined {
+  if (status !== 429 || typeof mark !== 'string') return undefined
+  if (mark === 'log-export-global') {
+    return 'Export is busy, please try again later'
+  }
+  if (mark === 'log-self-export' || mark === 'log-admin-export') {
+    return 'Export is already running, please wait for it to finish'
+  }
+  return undefined
+}
+
+// eflow: 超级管理员导出走 /api/log/export(-async)：可导出指定用户或全部用户、可按渠道筛；
+// 其他人只能走 /api/log/self/export(-async) 导出自己的。
+function logExportPath(
+  query: URLSearchParams,
+  suffix: string,
+  admin: boolean
+): string {
+  const base = admin ? '/api/log/export' : '/api/log/self/export'
   return `${base}${suffix}?${query.toString()}`
 }
 
 // eflow: 使用日志导出（报账）。后端回 ZIP，这里取 blob + 文件名；
 // 后端报错（JSON）时抛出带后端 message 的 Error，不把 JSON 当 ZIP 下载。
-// query 带 user_id 时为管理员导出指定用户。
+// admin 为 true 时为超级管理员导出。
 export async function exportUserLogs(
-  query: URLSearchParams
+  query: URLSearchParams,
+  admin = false
 ): Promise<{ blob: Blob; filename: string }> {
   let res
   try {
-    res = await api.get(logExportPath(query, ''), {
+    res = await api.get(logExportPath(query, '', admin), {
       ...CALLER_HANDLED_REQUEST_CONFIG,
       responseType: 'blob',
       disableDuplicate: true,
     } as never)
   } catch (error) {
     const message = axios.isAxiosError(error)
-      ? await readBlobErrorMessage(error.response?.data)
+      ? ((await readBlobErrorMessage(error.response?.data)) ??
+        exportConcurrencyMessage(
+          error.response?.status,
+          error.response?.headers?.['x-eflow-concurrency-limit']
+        ))
       : undefined
     throw message ? new Error(message) : error
   }
@@ -126,9 +152,10 @@ export async function exportUserLogs(
 
 // eflow: 离线导出——后台异步生成 ZIP 并发到邮箱，立即返回提示文案（非 blob）。
 export async function requestOfflineExport(
-  query: URLSearchParams
+  query: URLSearchParams,
+  admin = false
 ): Promise<{ success: boolean; message?: string }> {
-  const res = await api.get(logExportPath(query, '-async'))
+  const res = await api.get(logExportPath(query, '-async', admin))
   return res.data
 }
 

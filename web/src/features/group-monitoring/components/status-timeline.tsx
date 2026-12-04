@@ -124,7 +124,8 @@ export function StatusTimeline({
                           {t('Availability')}: {rate.toFixed(1)}%
                         </div>
                       )}
-                      {seg?.cache_hit_rate != null &&
+                      {!compact &&
+                        seg?.cache_hit_rate != null &&
                         seg.cache_hit_rate >= 0 && (
                           <div>
                             {t('Cache hit')}: {seg.cache_hit_rate.toFixed(1)}%

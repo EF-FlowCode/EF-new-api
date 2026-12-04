@@ -56,6 +56,38 @@ test('saves a trimmed Vertex project ID only in API Key mode', () => {
   assert.equal(other.vertex_project_id, undefined)
 })
 
+test('stores the Vertex v1beta1 switch only on Vertex channels', () => {
+  assert.equal(vertexSettings({}).vertex_api_version, undefined)
+  assert.equal(
+    vertexSettings({ vertex_api_version: 'v1beta1' }).vertex_api_version,
+    'v1beta1'
+  )
+  const off = vertexSettings({
+    vertex_api_version: 'v1',
+    settings: JSON.stringify({ vertex_api_version: 'v1beta1' }),
+  })
+  assert.equal(off.vertex_api_version, undefined)
+  const other = vertexSettings({
+    type: 1,
+    vertex_api_version: 'v1beta1',
+    settings: JSON.stringify({ vertex_api_version: 'v1beta1' }),
+  })
+  assert.equal(other.vertex_api_version, undefined)
+
+  const loaded = transformChannelToFormDefaults({
+    id: 1,
+    type: 41,
+    name: 'vertex',
+    key: '',
+    models: 'gemini-2.5-pro',
+    group: 'default',
+    status: 1,
+    settings: JSON.stringify({ vertex_api_version: 'v1beta1' }),
+    channel_info: { is_multi_key: false, multi_key_mode: 'random' },
+  } as unknown as Channel)
+  assert.equal(loaded.vertex_api_version, 'v1beta1')
+})
+
 test('loads the Vertex project ID from channel settings', () => {
   const values = transformChannelToFormDefaults({
     id: 1,

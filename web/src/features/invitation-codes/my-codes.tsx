@@ -1,40 +1,22 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Copy, Link2, Plus, RefreshCw, Settings2 } from 'lucide-react'
+import { Plus, RefreshCw, Settings2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { getRequestErrorMessage } from '@/lib/api'
 import { formatLocalCurrencyAmount } from '@/lib/currency'
 import { useIsStaff } from '@/hooks/use-admin'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import {
   fetchMyInvitationCodeQuota,
   fetchMyInvitationCodes,
   generateMyInvitationCode,
 } from './api'
-import {
-  INVITATION_CODE_STATUS,
-  type InvitationCode,
-  type MyInvitationCodeQuota,
-} from './types'
-
-const formatDate = (sec: number) => {
-  if (!sec) return ''
-  const d = new Date(sec * 1000)
-  return d.toLocaleString()
-}
+import { MyCodesList } from './components/my-codes-list'
+import type { InvitationCode, MyInvitationCodeQuota } from './types'
 
 // 把"无限"配额显示成 ∞，其它正常数字。
 const renderUnlimitedOr = (n: number) => (n < 0 ? '∞' : String(n))
@@ -151,19 +133,6 @@ export function MyInvitationCodes() {
   const onCopyLink = (code: string) => {
     const url = `${window.location.origin}/register?invitation_code=${encodeURIComponent(code)}`
     onCopy(url)
-  }
-
-  const renderCodeStatus = (code: InvitationCode) => {
-    const exhausted = code.max_uses > 0 && code.used_count >= code.max_uses
-    const expired =
-      code.expired_time > 0 && code.expired_time * 1000 < Date.now()
-    const isActive =
-      code.status === INVITATION_CODE_STATUS.ENABLED && !exhausted && !expired
-
-    if (isActive) return <Badge variant='default'>{t('Active')}</Badge>
-    if (exhausted) return <Badge variant='secondary'>{t('Exhausted')}</Badge>
-    if (expired) return <Badge variant='secondary'>{t('Expired')}</Badge>
-    return <Badge variant='outline'>{t('Disabled')}</Badge>
   }
 
   const renderQuotaCard = () => {
@@ -407,156 +376,12 @@ export function MyInvitationCodes() {
           </div>
         ) : null}
 
-        <div className='bg-card divide-y overflow-hidden rounded-xl border sm:hidden'>
-          {loading ? (
-            Array.from({ length: 3 }).map((_, i) => (
-              <div key={i} className='space-y-2 p-4'>
-                <Skeleton className='h-5 w-2/3' />
-                <Skeleton className='h-10 w-full' />
-              </div>
-            ))
-          ) : codes.length === 0 ? (
-            <div className='text-muted-foreground p-12 text-center text-sm'>
-              {t('No invitation codes yet')}
-            </div>
-          ) : (
-            codes.map((code) => (
-              <article key={code.id} className='space-y-3 p-4'>
-                <div className='flex items-start justify-between gap-3'>
-                  <code className='min-w-0 font-mono text-sm font-medium break-all'>
-                    {code.code}
-                  </code>
-                  <div className='shrink-0'>{renderCodeStatus(code)}</div>
-                </div>
-                <div className='grid grid-cols-2 gap-x-4 gap-y-3 text-sm'>
-                  <div>
-                    <div className='text-muted-foreground text-xs'>
-                      {t('Uses')}
-                    </div>
-                    <div className='mt-0.5 tabular-nums'>
-                      {code.max_uses > 0
-                        ? `${code.used_count} / ${code.max_uses}`
-                        : `${code.used_count} / ∞`}
-                    </div>
-                  </div>
-                  <div>
-                    <div className='text-muted-foreground text-xs'>
-                      {t('Expires')}
-                    </div>
-                    <div className='mt-0.5 text-xs'>
-                      {code.expired_time
-                        ? formatDate(code.expired_time)
-                        : t('Permanent')}
-                    </div>
-                  </div>
-                  <div className='col-span-2'>
-                    <div className='text-muted-foreground text-xs'>
-                      {t('Created')}
-                    </div>
-                    <div className='mt-0.5 text-xs'>
-                      {formatDate(code.created_time)}
-                    </div>
-                  </div>
-                </div>
-                <div className='grid grid-cols-2 gap-2'>
-                  <Button
-                    type='button'
-                    variant='outline'
-                    size='sm'
-                    onClick={() => onCopy(code.code)}
-                  >
-                    <Copy className='mr-1 h-3.5 w-3.5' />
-                    {t('Copy')}
-                  </Button>
-                  <Button
-                    type='button'
-                    variant='outline'
-                    size='sm'
-                    onClick={() => onCopyLink(code.code)}
-                  >
-                    <Link2 className='mr-1 h-3.5 w-3.5' />
-                    {t('Link')}
-                  </Button>
-                </div>
-              </article>
-            ))
-          )}
-        </div>
-
-        <div className='bg-card hidden overflow-hidden rounded-xl border sm:block'>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t('Code')}</TableHead>
-                <TableHead>{t('Status')}</TableHead>
-                <TableHead>{t('Uses')}</TableHead>
-                <TableHead>{t('Created')}</TableHead>
-                <TableHead>{t('Expires')}</TableHead>
-                <TableHead className='text-right'>{t('Actions')}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {loading ? (
-                <TableRow>
-                  <TableCell colSpan={6}>
-                    <Skeleton className='h-6 w-full' />
-                  </TableCell>
-                </TableRow>
-              ) : codes.length === 0 ? (
-                <TableRow>
-                  <TableCell
-                    colSpan={6}
-                    className='text-muted-foreground text-center text-sm'
-                  >
-                    {t('No invitation codes yet')}
-                  </TableCell>
-                </TableRow>
-              ) : (
-                codes.map((c) => {
-                  const used = c.used_count
-                  const max = c.max_uses
-                  return (
-                    <TableRow key={c.id}>
-                      <TableCell className='font-mono'>{c.code}</TableCell>
-                      <TableCell>{renderCodeStatus(c)}</TableCell>
-                      <TableCell className='tabular-nums'>
-                        {max > 0 ? `${used} / ${max}` : `${used} / ∞`}
-                      </TableCell>
-                      <TableCell className='text-muted-foreground text-xs'>
-                        {formatDate(c.created_time)}
-                      </TableCell>
-                      <TableCell className='text-muted-foreground text-xs'>
-                        {c.expired_time
-                          ? formatDate(c.expired_time)
-                          : t('Permanent')}
-                      </TableCell>
-                      <TableCell className='text-right'>
-                        <Button
-                          type='button'
-                          variant='ghost'
-                          size='sm'
-                          onClick={() => onCopy(c.code)}
-                        >
-                          <Copy className='mr-1 h-3.5 w-3.5' />
-                          {t('Copy')}
-                        </Button>
-                        <Button
-                          type='button'
-                          variant='ghost'
-                          size='sm'
-                          onClick={() => onCopyLink(c.code)}
-                        >
-                          <Link2 className='mr-1 h-3.5 w-3.5' />
-                          {t('Link')}
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  )
-                })
-              )}
-            </TableBody>
-          </Table>
-        </div>
+        <MyCodesList
+          codes={codes}
+          loading={loading}
+          onCopy={onCopy}
+          onCopyLink={onCopyLink}
+        />
       </div>
     </div>
   )

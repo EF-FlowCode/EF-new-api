@@ -10,7 +10,10 @@ import (
 	"testing"
 
 	"eflow.local/new-api/common"
+	"eflow.local/new-api/internal/testdb"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 func TestAuditOtherRoundTripKeepsLargeIntegers(t *testing.T) {
@@ -179,4 +182,70 @@ func referencesAuditLog(expr ast.Expr) bool {
 		return !found
 	})
 	return found
+}
+
+// 已有 audit_logs 表升级时，迁移只增量创建 (created_at, event_id) 排序索引：
+// 原有索引与记录保持不变，列表仍按 created_at DESC, event_id DESC 分页。
+func TestAuditLogSortIndexMigratesIncrementally(t *testing.T) {
+	db := useModelIntegrationTestDB(t, &AuditLog{})
+	require.True(t, db.Migrator().HasIndex(&AuditLog{}, "idx_audit_time_event"))
+	require.NoError(t, db.Migrator().DropIndex(&AuditLog{}, "idx_audit_time_event"))
+	require.False(t, db.Migrator().HasIndex(&AuditLog{}, "idx_audit_time_event"))
+
+	entries := []AuditLog{
+		{EventId: "event-older", CreatedAt: 100, UserId: 1, ActorRole: common.RoleCommonUser},
+		{EventId: "event-a", CreatedAt: 200, UserId: 1, ActorRole: common.RoleCommonUser},
+		{EventId: "event-z", CreatedAt: 200, UserId: 1, ActorRole: common.RoleCommonUser},
+	}
+	require.NoError(t, db.Create(&entries).Error)
+	originalIndexes, err := db.Migrator().GetIndexes(&AuditLog{})
+	require.NoError(t, err)
+
+	for range 2 {
+		require.NoError(t, migrateLOGDB())
+	}
+
+	indexes, err := db.Migrator().GetIndexes(&AuditLog{})
+	require.NoError(t, err)
+	byName := make(map[string][]string, len(indexes))
+	for _, index := range indexes {
+		byName[index.Name()] = index.Columns()
+	}
+	require.Equal(t, []string{"created_at", "event_id"}, byName["idx_audit_time_event"])
+	for _, original := range originalIndexes {
+		require.Equal(t, original.Columns(), byName[original.Name()], original.Name())
+	}
+	require.Len(t, indexes, len(originalIndexes)+1)
+
+	var stored []AuditLog
+	require.NoError(t, db.Order("id").Find(&stored).Error)
+	require.Len(t, stored, len(entries))
+	for i := range entries {
+		require.Equal(t, entries[i].EventId, stored[i].EventId)
+		require.Equal(t, entries[i].CreatedAt, stored[i].CreatedAt)
+	}
+
+	logs, total, err := GetAuditLogs(AuditLogFilter{}, 0, 2, common.RoleRootUser)
+	require.NoError(t, err)
+	require.EqualValues(t, 3, total)
+	require.Equal(t, []string{"event-z", "event-a"}, []string{logs[0].EventId, logs[1].EventId})
+	logs, _, err = GetAuditLogs(AuditLogFilter{}, 2, 2, common.RoleRootUser)
+	require.NoError(t, err)
+	require.Len(t, logs, 1)
+	require.Equal(t, "event-older", logs[0].EventId)
+}
+
+// 线上可在发布前手动在线建索引；手动 DDL 与模型定义一致时，AutoMigrate 不再发出 DDL。
+func TestAuditLogSortIndexManualDDLLeavesAutoMigrateNoOp(t *testing.T) {
+	db := testdb.OpenMySQL8(t, &AuditLog{})
+	require.NoError(t, db.Exec("ALTER TABLE audit_logs DROP INDEX idx_audit_time_event").Error)
+	require.NoError(t, db.Exec("ALTER TABLE audit_logs ADD INDEX idx_audit_time_event (created_at, event_id), ALGORITHM=INPLACE, LOCK=NONE").Error)
+
+	recorder := &ddlRecorder{Interface: logger.Discard}
+	require.NoError(t, db.Session(&gorm.Session{Logger: recorder}).AutoMigrate(&AuditLog{}))
+	for _, statement := range recorder.statements {
+		upper := strings.ToUpper(strings.TrimSpace(statement))
+		require.False(t, strings.HasPrefix(upper, "ALTER") || strings.HasPrefix(upper, "CREATE"),
+			"AutoMigrate issued DDL after the manual index: %s", statement)
+	}
 }

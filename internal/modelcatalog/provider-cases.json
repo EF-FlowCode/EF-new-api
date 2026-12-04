@@ -1,0 +1,686 @@
+[
+  {
+    "model": "perplexity/sonar-pro",
+    "provider": "Perplexity"
+  },
+  {
+    "model": "llama-3.1-sonar-small-128k-online",
+    "provider": "Perplexity"
+  },
+  {
+    "model": "nvidia/llama-3.1-nemotron-70b-instruct",
+    "provider": "NVIDIA"
+  },
+  {
+    "model": "nvidia.nemotron",
+    "provider": "NVIDIA"
+  },
+  {
+    "model": "nemotron-mini",
+    "provider": "NVIDIA"
+  },
+  {
+    "model": "nv-embed-v2",
+    "provider": "NVIDIA"
+  },
+  {
+    "model": "nvidia/nv-rerankqa-mistral-4b-v3",
+    "provider": "NVIDIA"
+  },
+  {
+    "model": "riva-asr",
+    "provider": "NVIDIA"
+  },
+  {
+    "model": "parakeet-ctc-1.1b",
+    "provider": "NVIDIA"
+  },
+  {
+    "model": "canary-1b",
+    "provider": "NVIDIA"
+  },
+  {
+    "model": "nemoretriever-parse",
+    "provider": "NVIDIA"
+  },
+  {
+    "model": "clef-1",
+    "provider": "Cloudflare"
+  },
+  {
+    "model": "codex-auto-review",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "codex-mini-latest",
+    "provider": "OpenAI"
+  },
+  {
+    "model": " CODEX-AUTO-REVIEW ",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "openai/codex-auto-review",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "openai.custom",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "gpt-5-codex",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "chatgpt-4o-latest",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "dall-e",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "whisper",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "omni-moderation",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "text-moderation-latest",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "text-embedding-custom",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "text-embedding-ada-002",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "text-embedding-3-large",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "text-ada-001",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "text-babbage-001",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "text-curie-001",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "davinci-002",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "babbage-002",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "computer-use-preview",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "sora-2",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "tts-1",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "vendor-tts-1",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "o1",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "o3-mini",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "o4-mini",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "openai/o3:latest",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "o3.preview",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "vendor-o3",
+    "provider": "OpenAI"
+  },
+  {
+    "model": "claude-sonnet-4",
+    "provider": "Anthropic"
+  },
+  {
+    "model": "anthropic/claude",
+    "provider": "Anthropic"
+  },
+  {
+    "model": "claude",
+    "provider": "Anthropic"
+  },
+  {
+    "model": "gemini-2.5-pro",
+    "provider": "Gemini"
+  },
+  {
+    "model": "gemma-3",
+    "provider": "Gemini"
+  },
+  {
+    "model": "learnlm-2",
+    "provider": "Gemini"
+  },
+  {
+    "model": "imagen-4",
+    "provider": "Gemini"
+  },
+  {
+    "model": "veo-3",
+    "provider": "Gemini"
+  },
+  {
+    "model": "nano-banana",
+    "provider": "Gemini"
+  },
+  {
+    "model": "palm-2",
+    "provider": "Gemini"
+  },
+  {
+    "model": "google/aqa",
+    "provider": "Gemini"
+  },
+  {
+    "model": "grok-4",
+    "provider": "xAI"
+  },
+  {
+    "model": "x-ai/custom",
+    "provider": "xAI"
+  },
+  {
+    "model": "xai/custom",
+    "provider": "xAI"
+  },
+  {
+    "model": "xai-custom",
+    "provider": "xAI"
+  },
+  {
+    "model": "grok",
+    "provider": "xAI"
+  },
+  {
+    "model": "deepseek-chat",
+    "provider": "DeepSeek"
+  },
+  {
+    "model": "deepseek",
+    "provider": "DeepSeek"
+  },
+  {
+    "model": "qwen3",
+    "provider": "Qwen"
+  },
+  {
+    "model": "qwq-32b",
+    "provider": "Qwen"
+  },
+  {
+    "model": "qvq-max",
+    "provider": "Qwen"
+  },
+  {
+    "model": "tongyi-intent-detect",
+    "provider": "Qwen"
+  },
+  {
+    "model": "gte-Qwen2",
+    "provider": "Qwen"
+  },
+  {
+    "model": "text-embedding-v3",
+    "provider": "Qwen"
+  },
+  {
+    "model": "gui-plus",
+    "provider": "Qwen"
+  },
+  {
+    "model": "z-image-turbo",
+    "provider": "Qwen"
+  },
+  {
+    "model": "wan2.2-t2v",
+    "provider": "Wan"
+  },
+  {
+    "model": "wanx2.1-t2v",
+    "provider": "Wan"
+  },
+  {
+    "model": "wan-2.1",
+    "provider": "Wan"
+  },
+  {
+    "model": "wan_2.1",
+    "provider": "Wan"
+  },
+  {
+    "model": "Wan-AI/Wan2.2-T2V-A14B",
+    "provider": "Wan"
+  },
+  {
+    "model": "alibaba/wan-2.6",
+    "provider": "Wan"
+  },
+  {
+    "model": "moonshot-v1",
+    "provider": "Moonshot"
+  },
+  {
+    "model": "moonshot",
+    "provider": "Moonshot"
+  },
+  {
+    "model": "kimi-k2",
+    "provider": "Moonshot"
+  },
+  {
+    "model": "minimax-m2",
+    "provider": "MiniMax"
+  },
+  {
+    "model": "abab6.5",
+    "provider": "MiniMax"
+  },
+  {
+    "model": "hailuo-02",
+    "provider": "MiniMax"
+  },
+  {
+    "model": "t2v-01",
+    "provider": "MiniMax"
+  },
+  {
+    "model": "i2v-01-live",
+    "provider": "MiniMax"
+  },
+  {
+    "model": "s2v-01",
+    "provider": "MiniMax"
+  },
+  {
+    "model": "doubao-pro",
+    "provider": "Doubao"
+  },
+  {
+    "model": "doubao",
+    "provider": "Doubao"
+  },
+  {
+    "model": "volcengine/custom",
+    "provider": "Doubao"
+  },
+  {
+    "model": "seedance-1",
+    "provider": "Doubao"
+  },
+  {
+    "model": "seedream-4",
+    "provider": "Doubao"
+  },
+  {
+    "model": "seed-1-6",
+    "provider": "Doubao"
+  },
+  {
+    "model": "glm-4",
+    "provider": "Zhipu"
+  },
+  {
+    "model": "zhipu/custom",
+    "provider": "Zhipu"
+  },
+  {
+    "model": "zai-org/GLM-4.5",
+    "provider": "Zhipu"
+  },
+  {
+    "model": "thudm/chatglm3",
+    "provider": "Zhipu"
+  },
+  {
+    "model": "chatglm",
+    "provider": "Zhipu"
+  },
+  {
+    "model": "cogview-4",
+    "provider": "Zhipu"
+  },
+  {
+    "model": "cogvideo",
+    "provider": "Zhipu"
+  },
+  {
+    "model": "glm_4",
+    "provider": "Zhipu"
+  },
+  {
+    "model": "glm",
+    "provider": "Zhipu"
+  },
+  {
+    "model": "ernie-4",
+    "provider": "Baidu"
+  },
+  {
+    "model": "baidu/custom",
+    "provider": "Baidu"
+  },
+  {
+    "model": "wenxin",
+    "provider": "Baidu"
+  },
+  {
+    "model": "yi-large",
+    "provider": "Yi"
+  },
+  {
+    "model": "01-ai/yi-34b",
+    "provider": "Yi"
+  },
+  {
+    "model": "yi_34b",
+    "provider": "Yi"
+  },
+  {
+    "model": "yi",
+    "provider": "Yi"
+  },
+  {
+    "model": "vendor-yi-large",
+    "provider": "Yi"
+  },
+  {
+    "model": "spark",
+    "provider": "iFlytek"
+  },
+  {
+    "model": "spark-max",
+    "provider": "iFlytek"
+  },
+  {
+    "model": "sparkdesk-v3",
+    "provider": "iFlytek"
+  },
+  {
+    "model": "iflytek/custom",
+    "provider": "iFlytek"
+  },
+  {
+    "model": "hunyuan-pro",
+    "provider": "Tencent"
+  },
+  {
+    "model": "tencent/custom",
+    "provider": "Tencent"
+  },
+  {
+    "model": "hy3-preview",
+    "provider": "Tencent"
+  },
+  {
+    "model": "hy",
+    "provider": "Tencent"
+  },
+  {
+    "model": "baichuan2",
+    "provider": "Baichuan"
+  },
+  {
+    "model": "internlm3",
+    "provider": "InternLM"
+  },
+  {
+    "model": "step-3",
+    "provider": "StepFun"
+  },
+  {
+    "model": "step-tts-mini",
+    "provider": "StepFun"
+  },
+  {
+    "model": "stepfun/custom",
+    "provider": "StepFun"
+  },
+  {
+    "model": "mimo-v2",
+    "provider": "MiMo"
+  },
+  {
+    "model": "xiaomi/custom",
+    "provider": "MiMo"
+  },
+  {
+    "model": "mistral-large",
+    "provider": "Mistral"
+  },
+  {
+    "model": "mixtral-8x7b",
+    "provider": "Mistral"
+  },
+  {
+    "model": "codestral-latest",
+    "provider": "Mistral"
+  },
+  {
+    "model": "ministral-8b",
+    "provider": "Mistral"
+  },
+  {
+    "model": "pixtral-12b",
+    "provider": "Mistral"
+  },
+  {
+    "model": "magistral-medium",
+    "provider": "Mistral"
+  },
+  {
+    "model": "llama-3",
+    "provider": "Meta"
+  },
+  {
+    "model": "meta-llama/llama-3",
+    "provider": "Meta"
+  },
+  {
+    "model": "llama2",
+    "provider": "Meta"
+  },
+  {
+    "model": "llama3",
+    "provider": "Meta"
+  },
+  {
+    "model": "meta-custom",
+    "provider": "Meta"
+  },
+  {
+    "model": "meta/muse-spark-1.3-contributor",
+    "provider": "Meta"
+  },
+  {
+    "model": "muse-spark-1.3",
+    "provider": "Meta"
+  },
+  {
+    "model": "meta/muse-spark-1.2",
+    "provider": "Meta"
+  },
+  {
+    "model": "command-r",
+    "provider": "Cohere"
+  },
+  {
+    "model": "cohere/command",
+    "provider": "Cohere"
+  },
+  {
+    "model": "c4ai-aya-expanse",
+    "provider": "Cohere"
+  },
+  {
+    "model": "aya-23",
+    "provider": "Cohere"
+  },
+  {
+    "model": "command",
+    "provider": "Cohere"
+  },
+  {
+    "model": "jinaai/custom",
+    "provider": "Jina"
+  },
+  {
+    "model": "jina-embeddings-v3",
+    "provider": "Jina"
+  },
+  {
+    "model": "baai/bge-m3",
+    "provider": "BAAI"
+  },
+  {
+    "model": "bge-large",
+    "provider": "BAAI"
+  },
+  {
+    "model": "black-forest-labs/flux.1-dev",
+    "provider": "Black Forest Labs"
+  },
+  {
+    "model": "flux.1-pro",
+    "provider": "Black Forest Labs"
+  },
+  {
+    "model": "microsoft/phi-4",
+    "provider": "Microsoft"
+  },
+  {
+    "model": "phi-4",
+    "provider": "Microsoft"
+  },
+  {
+    "model": "phi_3",
+    "provider": "Microsoft"
+  },
+  {
+    "model": "phi",
+    "provider": "Microsoft"
+  },
+  {
+    "model": "amazon/nova",
+    "provider": "Amazon"
+  },
+  {
+    "model": "amazon.titan",
+    "provider": "Amazon"
+  },
+  {
+    "model": "nova-pro",
+    "provider": "Amazon"
+  },
+  {
+    "model": "titan-embed",
+    "provider": "Amazon"
+  },
+  {
+    "model": "ai21/jamba",
+    "provider": "AI21 Labs"
+  },
+  {
+    "model": "jamba-large",
+    "provider": "AI21 Labs"
+  },
+  {
+    "model": "stabilityai/custom",
+    "provider": "Stability AI"
+  },
+  {
+    "model": "stable-diffusion-xl",
+    "provider": "Stability AI"
+  },
+  {
+    "model": "stable-image-ultra",
+    "provider": "Stability AI"
+  },
+  {
+    "model": "sdxl-turbo",
+    "provider": "Stability AI"
+  },
+  {
+    "model": "nousresearch/hermes-3",
+    "provider": "Nous Research"
+  },
+  {
+    "model": "hermes-3",
+    "provider": "Nous Research"
+  },
+  {
+    "model": "360gpt-pro",
+    "provider": "360 AI"
+  },
+  {
+    "model": "360zhinao",
+    "provider": "360 AI"
+  },
+  {
+    "model": "midjourney",
+    "provider": "Midjourney"
+  },
+  {
+    "model": "mj_imagine",
+    "provider": "Midjourney"
+  },
+  {
+    "model": "mj-blend",
+    "provider": "Midjourney"
+  },
+  {
+    "model": "swap_face",
+    "provider": "Midjourney"
+  },
+  {
+    "model": "kling-v2",
+    "provider": "Kling"
+  },
+  {
+    "model": "vidu-q2",
+    "provider": "Vidu"
+  },
+  {
+    "model": "suno-v4",
+    "provider": "Suno"
+  },
+  {
+    "model": "jimeng-v3",
+    "provider": "Jimeng"
+  }
+]

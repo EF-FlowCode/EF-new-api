@@ -34,7 +34,12 @@ type PriceData struct {
 	TaskModelRatioConfigured bool `json:"-"` // Capture lookup success with the price, including explicit zero.
 	Quota                    int  // 按次计费的最终额度（MJ / Task）
 	QuotaToPreConsume        int  // 按量计费的预消耗额度
-	GroupRatioInfo           GroupRatioInfo
+	// eflow: the pre-consume amount a request needs to be accepted. It is
+	// lower than QuotaToPreConsume only when that one carries the default
+	// output estimate (PRE_CONSUME_DEFAULT_OUTPUT_TOKENS); a balance between
+	// the two reserves what is available instead of rejecting.
+	QuotaToPreConsumeFloor int
+	GroupRatioInfo         GroupRatioInfo
 }
 
 func (p *PriceData) AddOtherRatio(key string, ratio float64) {

@@ -76,6 +76,16 @@ func (p *ProductionPrepared) Execute(ctx context.Context, executor host.Executor
 	return executor.Execute(ctx, p.Handle, base, p.Descriptor, files)
 }
 
+// Preflight applies the executor's local URL policy to the prepared request
+// before the send claim (eflow), so a policy rejection can release the
+// reservation as unsent instead of waiting for a Root review.
+func (p *ProductionPrepared) Preflight(executor host.Executor, base string) error {
+	if p == nil || p.Handle == nil {
+		return ErrTaskQueryHook
+	}
+	return executor.Preflight(p.Handle, base, p.Descriptor)
+}
+
 func (m *Manager) PrepareProductionSubmit(ctx context.Context, channelID int, input map[string]any) (*ProductionPrepared, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -104,9 +114,15 @@ func (m *Manager) PrepareProductionSubmit(ctx context.Context, channelID int, in
 	if !ok || current != binding {
 		return nil, model.ErrTaskPluginDisabled
 	}
-	name, declared, targetErr := declaredPricingTarget(handle, stringValue(input["upstreamModel"]), nil)
+	upstream := stringValue(input["upstreamModel"])
+	name, declared, targetErr := declaredPricingTarget(handle, upstream, nil)
 	if targetErr != nil {
 		return nil, targetErr
+	}
+	// The route was resolved from the advertised name; its task rule may be
+	// keyed by that client name rather than the mapped upstream name.
+	if meta := handle.Meta(); !declared && anyModelTarget(meta.Models, upstream, livePriced(meta.Key), stringValue(input["model"])) {
+		name, declared = upstream, true
 	}
 	if !declared {
 		return nil, errors.New("model is not declared by the bound plugin")

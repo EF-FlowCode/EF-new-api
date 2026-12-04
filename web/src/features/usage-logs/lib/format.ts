@@ -269,7 +269,8 @@ export function hasAnyCacheTokens(
     (other.cache_tokens || 0) > 0 ||
     (other.cache_creation_tokens || 0) > 0 ||
     (other.cache_creation_tokens_5m || 0) > 0 ||
-    (other.cache_creation_tokens_1h || 0) > 0
+    (other.cache_creation_tokens_1h || 0) > 0 ||
+    (other.cache_creation_tokens_12h || 0) > 0
   )
 }
 
@@ -343,7 +344,7 @@ export function formatDuration(
  * One term of the cost formula, e.g. `cr × $0.6/M`.
  *
  * varName is the symbol used in the expression (p / c / cr / cc / cc1h /
- * img / img_o / ai / ao). pricePerMillionUSD is the unit price in USD per
+ * cc12h / img / img_o / ai / ao). pricePerMillionUSD is the unit price in USD per
  * 1,000,000 tokens. productUSD is `tokens * pricePerMillionUSD / 1e6`.
  */
 export interface BillingFormulaTerm {
@@ -410,6 +411,19 @@ export function getImageTokenDetails(other: LogOtherData): ImageTokenDetails {
 }
 
 /**
+ * Cache-write tokens billed at the 5m (cc) price, mirroring the backend's
+ * NormalizeCacheCreationSplit: cache_creation_tokens is the write total, and
+ * only the part not labelled 1h is a 5m write. Falling back to the total
+ * would show a 1h-only write as both 5m and 1h.
+ */
+function getCacheCreation5mTokens(other: LogOtherData): number {
+  const total = other.cache_creation_tokens || 0
+  const tokens5m = other.cache_creation_tokens_5m || 0
+  const tokens1h = other.cache_creation_tokens_1h || 0
+  return tokens5m + Math.max(total - tokens5m - tokens1h, 0)
+}
+
+/**
  * Per-variable token counts pulled from a log entry.
  *
  * `p` follows the same auto-exclusion rules as the backend:
@@ -428,13 +442,24 @@ function extractTokensByVar(
 } {
   const isClaude = other.claude === true
   const cacheRead = other.cache_tokens || 0
-  const cache5m =
-    other.cache_creation_tokens_5m || other.cache_creation_tokens || 0
+  const cache5m = getCacheCreation5mTokens(other)
   const cache1h = other.cache_creation_tokens_1h || 0
   const audioIn = other.audio_input || 0
   const audioOut = other.audio_output || 0
   const imageTokens = getImageTokenDetails(other)
   const isSeparatelyPriced = (key: string) => (pricesByVar[key] ?? 0) > 0
+  // OpenAI 12h cache writes are a subset of cache_creation_tokens. They leave
+  // cc only when the expression prices cc12h, mirroring the backend.
+  const cache12h =
+    !isClaude && isSeparatelyPriced('cc12h')
+      ? other.cache_creation_tokens_12h || 0
+      : 0
+  const cacheShort = Math.max(cache5m - cache12h, 0)
+  // Cached image tokens leave both cr and img when img_cr is priced.
+  const imageCache =
+    !isClaude && isSeparatelyPriced('img_cr')
+      ? Math.min(other.image_cache_tokens || 0, cacheRead)
+      : 0
   const promptDeductions: BillingTokenDeduction[] = []
   const completionDeductions: BillingTokenDeduction[] = []
 
@@ -453,10 +478,12 @@ function extractTokensByVar(
       c -= tokens
       completionDeductions.push({ varName, tokens })
     }
-    deductPrompt('cr', cacheRead)
-    deductPrompt('cc', cache5m)
+    deductPrompt('cr', cacheRead - imageCache)
+    deductPrompt('cc', cacheShort)
     deductPrompt('cc1h', cache1h)
-    deductPrompt('img', imageTokens.input)
+    deductPrompt('cc12h', cache12h)
+    deductPrompt('img', imageTokens.input - imageCache)
+    deductPrompt('img_cr', imageCache)
     deductPrompt('ai', audioIn)
     deductCompletion('img_o', imageTokens.output)
     deductCompletion('ao', audioOut)
@@ -486,10 +513,12 @@ function extractTokensByVar(
     tokensByVar: {
       p,
       c,
-      cr: cacheRead,
-      cc: cache5m,
+      cr: cacheRead - imageCache,
+      cc: cacheShort,
       cc1h: cache1h,
-      img: imageTokens.input,
+      cc12h: cache12h,
+      img: imageTokens.input - imageCache,
+      img_cr: imageCache,
       img_o: imageTokens.output,
       ai: audioIn,
       ao: audioOut,
@@ -661,8 +690,7 @@ export function buildBillingFormula(
   // Keep the historical cache-hit denominator independent of which rows are
   // separately priced in the displayed formula.
   const crTokens = other.cache_tokens || 0
-  const ccTokens =
-    other.cache_creation_tokens_5m || other.cache_creation_tokens || 0
+  const ccTokens = getCacheCreation5mTokens(other)
   const cc1hTokens = other.cache_creation_tokens_1h || 0
   const audioInputTokens = other.audio_input || 0
   const pTokens =

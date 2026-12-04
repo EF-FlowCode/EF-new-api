@@ -11,13 +11,30 @@ import (
 
 func TestVertexAPIKeyRequestURLUsesProjectID(t *testing.T) {
 	tests := []struct {
-		name      string
-		model     string
-		projectID string
-		region    string
-		stream    bool
-		want      string
+		name       string
+		model      string
+		projectID  string
+		region     string
+		apiVersion string
+		stream     bool
+		want       string
 	}{
+		{
+			name:       "v1beta1 switch applies to Google models",
+			model:      "gemini-4-argon",
+			projectID:  "my-project",
+			region:     `{"default":"global"}`,
+			apiVersion: "v1beta1",
+			want:       "https://aiplatform.googleapis.com/v1beta1/projects/my-project/locations/global/publishers/google/models/gemini-4-argon:generateContent?key=test-key",
+		},
+		{
+			name:       "v1beta1 switch leaves the anthropic publisher on v1",
+			model:      "claude-sonnet-4-5",
+			projectID:  "my-project",
+			region:     `{"default":"us-east5"}`,
+			apiVersion: "v1beta1",
+			want:       "https://us-east5-aiplatform.googleapis.com/v1/projects/my-project/locations/us-east5/publishers/anthropic/models/claude-sonnet-4-5:rawPredict?key=test-key",
+		},
 		{
 			name:      "project ID keeps the global region",
 			model:     "gemini-4-argon",
@@ -57,8 +74,9 @@ func TestVertexAPIKeyRequestURLUsesProjectID(t *testing.T) {
 					ApiKey:            "test-key",
 					UpstreamModelName: tt.model,
 					ChannelOtherSettings: dto.ChannelOtherSettings{
-						VertexKeyType:   dto.VertexKeyTypeAPIKey,
-						VertexProjectID: tt.projectID,
+						VertexKeyType:    dto.VertexKeyTypeAPIKey,
+						VertexProjectID:  tt.projectID,
+						VertexAPIVersion: tt.apiVersion,
 					},
 				},
 			}

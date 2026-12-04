@@ -43,7 +43,8 @@
 - Passkey 多域名：设置的 RP ID 可填多个逗号分隔域名，请求取与访问域名匹配的那个；`passkey_credentials.rp_id` 记录注册域名，凭证只能在原域名使用；移除仍有凭证的域名会被拒绝。
 - Telegram：设置 Client ID/Secret 后走 OpenID Connect + PKCE（`/api/oauth/state?provider=telegram` 返回授权地址，回调 `/oauth/telegram`），旧登录小部件接口返回 `TELEGRAM_LEGACY_RETIRED`；未配置时旧小部件照常。
 - 换绑邮箱：已有邮箱且没有 2FA/Passkey 时还要填当前邮箱确认码（`POST /api/oauth/email/bind/old_code`）。不允许解绑账号唯一的登录方式。
+- 管理员修改邮箱与注册、本人换绑复用规范化邮箱锁，在同一数据库事务内完成占用检查和写入，避免并发绑定到同一邮箱。并发冲突可能使一方失败，失败方不会写入重复绑定。仅编辑其他资料时，已有的历史重复邮箱不被重新绑定或自动修复。
 
 ## 内部脚本
 
-`cmd/usage-refund` 接受 `nap_` 令牌（需 `usage_refund:read/write`，可省略 `NEW_API_ADMIN_ID`）。release-ui / task-pricing-preflight / billing-integration 在有 `user_access_tokens` 表时插入 2 小时有效的临时 Root PAT（权限取 `scripts/release-pat-scopes.json`，由 Go 测试与 Root 目录保持一致），结束删除。
+`cmd/usage-refund` 接受 `nap_` 令牌（需 `usage_refund:read/write`，可省略 `NEW_API_ADMIN_ID`）。release-ui / task-pricing-preflight / billing-integration 在有 `user_access_tokens` 表时插入 2 小时有效的临时 Root PAT（权限取 `scripts/checks/ui/release-pat-scopes.json`，由 Go 测试与 Root 目录保持一致），结束删除。

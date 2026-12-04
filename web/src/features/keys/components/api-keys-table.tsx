@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import {
   type SortingState,
+  type RowSelectionState,
   type VisibilityState,
   flexRender,
   getCoreRowModel,
@@ -52,6 +53,7 @@ import {
   API_KEY_STATUSES,
   ERROR_MESSAGES,
 } from '../constants'
+import { buildTokenSearchKeyword } from '../lib/search-keyword'
 import { type ApiKey } from '../types'
 import { ApiKeyCell, UnlimitedQuotaBadge } from './api-keys-cells'
 import { useApiKeysColumns } from './api-keys-columns'
@@ -188,9 +190,9 @@ export function ApiKeysTable() {
   const { refreshTrigger } = useApiKeys()
   const columns = useApiKeysColumns()
   const isMobile = useMediaQuery('(max-width: 640px)')
-  const [rowSelection, setRowSelection] = useState({})
   const [sorting, setSorting] = useState<SortingState>([])
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
+  const routeSearch = route.useSearch()
 
   const {
     globalFilter,
@@ -201,7 +203,7 @@ export function ApiKeysTable() {
     onPaginationChange,
     ensurePageInRange,
   } = useTableUrlState({
-    search: route.useSearch(),
+    search: routeSearch,
     navigate: route.useNavigate(),
     pagination: { defaultPage: 1, defaultPageSize: 20 },
     globalFilter: { enabled: true, key: 'filter' },
@@ -216,9 +218,29 @@ export function ApiKeysTable() {
       : 'asc'
     : undefined
 
+  // Selection belongs to the current page and query, including browser back /
+  // forward navigation. Clear during render so an old selection is never
+  // actionable for a frame, and does not return when revisiting a previous page.
+  const selectionScope = JSON.stringify([
+    routeSearch,
+    pagination,
+    globalFilter,
+    columnFilters,
+    sorting,
+    refreshTrigger,
+  ])
+  const [selection, setSelection] = useState<{
+    scope: string
+    rows: RowSelectionState
+  }>({ scope: selectionScope, rows: {} })
+  if (selection.scope !== selectionScope) {
+    setSelection({ scope: selectionScope, rows: {} })
+  }
+  const rowSelection = selection.scope === selectionScope ? selection.rows : {}
+
   // Fetch data with React Query
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
-  const { data, isLoading, isFetching } = useQuery({
+  const { data, isLoading, isFetching, isPlaceholderData, isError } = useQuery({
     queryKey: [
       'keys',
       pagination.pageIndex + 1,
@@ -230,21 +252,34 @@ export function ApiKeysTable() {
     ],
     queryFn: async () => {
       // If there's a global filter, use search
-      const hasFilter = globalFilter?.trim()
+      const search = buildTokenSearchKeyword(globalFilter ?? '')
 
-      if (hasFilter) {
-        const result = await searchApiKeys({
-          keyword: globalFilter,
+      if (search.keyword) {
+        const searchParams = {
+          p: pagination.pageIndex + 1,
+          size: pagination.pageSize,
           sort_by: sortBy,
           sort_order: sortOrder,
+        }
+        let result = await searchApiKeys({
+          ...searchParams,
+          keyword: search.keyword,
         })
+        // 后端对令牌数超过上限的用户禁止带 % 的模糊搜索；前端自己包的通配符被拒绝时，
+        // 退回后端默认的按名称全等匹配，而不是让这类用户完全搜不了。
+        if (!result.success && search.wrapped) {
+          result = await searchApiKeys({
+            ...searchParams,
+            keyword: search.exact,
+          })
+        }
         if (!result.success) {
           toast.error(result.message || t(ERROR_MESSAGES.SEARCH_FAILED))
           return { items: [], total: 0 }
         }
         return {
-          items: result.data || [],
-          total: result.data?.length || 0,
+          items: result.data?.items || [],
+          total: result.data?.total || 0,
         }
       }
 
@@ -270,6 +305,7 @@ export function ApiKeysTable() {
   })
 
   const apiKeys = data?.items || []
+  const selectionDisabled = isFetching || isPlaceholderData || isError
 
   const table = useReactTable({
     data: apiKeys,
@@ -282,17 +318,23 @@ export function ApiKeysTable() {
       globalFilter,
       pagination,
     },
-    enableRowSelection: true,
-    onRowSelectionChange: setRowSelection,
+    getRowId: (row) => String(row.id),
+    enableRowSelection: !selectionDisabled,
+    onRowSelectionChange: (updater) => {
+      setSelection((previous) => {
+        const rows = previous.scope === selectionScope ? previous.rows : {}
+        const next = typeof updater === 'function' ? updater(rows) : updater
+        // Clearing never targets a key, so it stays available while the page
+        // is stale; any other change waits for the current data.
+        if (selectionDisabled && Object.keys(next).length > 0) return previous
+        return { scope: selectionScope, rows: next }
+      })
+    },
     onSortingChange: setSorting,
     onColumnVisibilityChange: setColumnVisibility,
-    globalFilterFn: (row, _columnId, filterValue) => {
-      const name = String(row.getValue('name')).toLowerCase()
-      const key = String(row.original.key).toLowerCase()
-      const searchValue = String(filterValue).toLowerCase()
-
-      return name.includes(searchValue) || key.includes(searchValue)
-    },
+    // 关键词已经由搜索接口在服务端匹配并分页，这里不再对当前页做二次过滤（否则手写
+    // 通配符的结果会被前端的字面包含判断滤掉）。
+    globalFilterFn: () => true,
     getCoreRowModel: getCoreRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
@@ -301,11 +343,9 @@ export function ApiKeysTable() {
     onPaginationChange,
     onGlobalFilterChange,
     onColumnFiltersChange,
-    manualPagination: !globalFilter,
+    manualPagination: true,
     manualSorting: true,
-    pageCount: globalFilter
-      ? Math.ceil((data?.total || 0) / pagination.pageSize)
-      : Math.ceil((data?.total || 0) / pagination.pageSize),
+    pageCount: Math.ceil((data?.total || 0) / pagination.pageSize),
   })
 
   const pageCount = table.getPageCount()
@@ -334,9 +374,13 @@ export function ApiKeysTable() {
           </div>
         </div>
         {isMobile ? (
-          <ApiKeysMobileList table={table} isLoading={isLoading} />
+          <div inert={selectionDisabled || undefined} aria-busy={isFetching}>
+            <ApiKeysMobileList table={table} isLoading={isLoading} />
+          </div>
         ) : (
           <div
+            inert={selectionDisabled || undefined}
+            aria-busy={isFetching}
             className={cn(
               'overflow-hidden rounded-md border transition-opacity duration-150',
               isFetching && !isLoading && 'pointer-events-none opacity-50'
@@ -395,7 +439,9 @@ export function ApiKeysTable() {
             </Table>
           </div>
         )}
-        {!isMobile && <DataTableBulkActions table={table} />}
+        {!isMobile && (
+          <DataTableBulkActions table={table} disabled={selectionDisabled} />
+        )}
       </div>
       <PageFooterPortal>
         <DataTablePagination table={table} />

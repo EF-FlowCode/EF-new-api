@@ -17,6 +17,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { JsonCodeEditor } from '@/components/json-code-editor'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOptions } from '../hooks/use-update-option'
 import { ModelRPMVisualEditor } from './model-rpm-visual-editor'
@@ -351,9 +352,7 @@ export function RateLimitSection({
             )}
           />
 
-          <Button type='submit' disabled={updateOptions.isPending}>
-            {updateOptions.isPending ? t('Saving...') : t('Save rate limits')}
-          </Button>
+          <SettingsSaveButton isSaving={updateOptions.isPending} />
         </form>
       </Form>
     </SettingsSection>

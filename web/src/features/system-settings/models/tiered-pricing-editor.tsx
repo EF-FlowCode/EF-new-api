@@ -556,6 +556,9 @@ function VisualTierCard({
       cache_mode: mode,
       cache_create_1h_unit_cost:
         mode === CACHE_MODE_TIMED ? (tier.cache_create_1h_unit_cost ?? 0) : 0,
+      // The 12h write is OpenAI's long-lived cache; Claude timed mode has none.
+      cache_create_12h_unit_cost:
+        mode === CACHE_MODE_TIMED ? 0 : (tier.cache_create_12h_unit_cost ?? 0),
     })
   }
 
@@ -663,6 +666,9 @@ function VisualTierCard({
         <div className='grid grid-cols-1 gap-3 md:grid-cols-2'>
           {BILLING_EXTRA_VARS.map((variable) => {
             if (variable.key === 'cc1h' && cacheMode !== CACHE_MODE_TIMED) {
+              return null
+            }
+            if (variable.key === 'cc12h' && cacheMode === CACHE_MODE_TIMED) {
               return null
             }
             const fieldKey = variable.tierField as keyof VisualTier
@@ -808,8 +814,8 @@ function RawExprEditor({ exprString, onChange }: RawExprEditorProps) {
           <div>
             {t('Variables')}: <code>len</code>, <code>p</code>, <code>c</code>,{' '}
             <code>cr</code>, <code>cc</code>, <code>cc1h</code>,{' '}
-            <code>img</code>, <code>img_o</code>, <code>ai</code>,{' '}
-            <code>ao</code>
+            <code>cc12h</code>, <code>img</code>, <code>img_cr</code>,{' '}
+            <code>img_o</code>, <code>ai</code>, <code>ao</code>
           </div>
           <div>
             {t('Functions')}: <code>tier(name, value)</code>, <code>max</code>,{' '}
@@ -1209,7 +1215,9 @@ function CostEstimator({ effectiveExpr }: EstimatorProps) {
     cacheReadTokens: 0,
     cacheCreateTokens: 0,
     cacheCreate1hTokens: 0,
+    cacheCreate12hTokens: 0,
     imageTokens: 0,
+    imageCacheReadTokens: 0,
     imageOutputTokens: 0,
     audioInputTokens: 0,
     audioOutputTokens: 0,
@@ -1334,9 +1342,11 @@ Input side:
 - p — input token count (for pricing). Automatically excludes sub-categories priced separately (e.g., if cr is used, cache tokens are deducted from p)
 - len — total input context length (for condition checks). Not affected by auto-exclusion; always reflects the full input length. Use in tier conditions
 - cr — cache-hit (read) token count
-- cc — cache-create token count (5-min TTL)
+- cc — cache-create token count (Claude 5-min TTL, OpenAI 30-min TTL)
 - cc1h — cache-create token count (1-hour TTL, Claude-specific)
+- cc12h — cache-create token count (12-hour TTL, OpenAI-specific). Only split out of cc when the expression prices cc12h
 - img — image input token count
+- img_cr — cached image input token count. Only split out of cr and img when the expression prices img_cr and the upstream reports the cache breakdown
 - ai — audio input token count
 
 Output side:

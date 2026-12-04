@@ -20,6 +20,7 @@ import {
 } from '../api'
 import { CHANNEL_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import type { CopyChannelParams } from '../types'
+import { isClaudeCodeProbeBusy } from './test-queue'
 
 // ============================================================================
 // Query Keys
@@ -27,6 +28,8 @@ import type { CopyChannelParams } from '../types'
 
 export const channelsQueryKeys = {
   all: ['channels'] as const,
+  defaultBaseURLs: () =>
+    [...channelsQueryKeys.all, 'default_base_urls'] as const,
   lists: () => [...channelsQueryKeys.all, 'list'] as const,
   list: (params: Record<string, unknown>) =>
     [...channelsQueryKeys.lists(), params] as const,
@@ -214,9 +217,18 @@ export async function handleTestChannel(
     const response = await testChannel(id, payload)
     if (response.success) {
       toast.success(i18next.t(SUCCESS_MESSAGES.TESTED))
-      onTestComplete?.(true, response.data?.response_time)
+      // eflow: the backend replies with a top-level `time` in seconds, while
+      // callers format the value as milliseconds.
+      onTestComplete?.(
+        true,
+        typeof response.time === 'number'
+          ? Math.round(response.time * 1000)
+          : undefined
+      )
     } else {
-      toast.error(response.message || i18next.t(ERROR_MESSAGES.TEST_FAILED))
+      if (!isClaudeCodeProbeBusy(response.message)) {
+        toast.error(response.message || i18next.t(ERROR_MESSAGES.TEST_FAILED))
+      }
       onTestComplete?.(false, undefined, response.message, response.error_code)
     }
   } catch (_error: unknown) {

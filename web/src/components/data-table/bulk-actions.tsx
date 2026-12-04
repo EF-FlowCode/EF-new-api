@@ -16,6 +16,11 @@ type DataTableBulkActionsProps<TData> = {
   table: Table<TData>
   entityName: string
   children: React.ReactNode
+  /**
+   * eflow: 已选数量。服务端分页的列表翻页后仍保留别页的选择，行模型里只有当前页，
+   * 这时由页面传入全部已选行数（rowSelection 的 key 数）；不传则按行模型统计。
+   */
+  selectedCount?: number
 }
 
 /**
@@ -32,17 +37,23 @@ export function DataTableBulkActions<TData>({
   table,
   entityName,
   children,
+  selectedCount: selectedCountOverride,
 }: DataTableBulkActionsProps<TData>): React.ReactNode | null {
   const { t } = useTranslation()
   const selectedRows = table.getFilteredSelectedRowModel().rows
-  const selectedCount = selectedRows.length
+  const selectedCount = selectedCountOverride ?? selectedRows.length
+  // eflow: 英文复数的 s 只接在以拉丁字母结尾的名称后面，翻译成中文等语言的名称不加
+  const entityLabel =
+    selectedCount > 1 && /[a-z]$/i.test(entityName)
+      ? `${entityName}s`
+      : entityName
   const toolbarRef = useRef<HTMLDivElement>(null)
   const [announcement, setAnnouncement] = useState('')
 
   // Announce selection changes to screen readers
   useEffect(() => {
     if (selectedCount > 0) {
-      const message = `${selectedCount} ${entityName}${selectedCount > 1 ? 's' : ''} selected. Bulk actions toolbar is available.`
+      const message = `${selectedCount} ${entityLabel} selected. Bulk actions toolbar is available.`
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setAnnouncement(message)
 
@@ -50,7 +61,7 @@ export function DataTableBulkActions<TData>({
       const timer = setTimeout(() => setAnnouncement(''), 3000)
       return () => clearTimeout(timer)
     }
-  }, [selectedCount, entityName])
+  }, [selectedCount, entityLabel])
 
   const handleClearSelection = () => {
     table.resetRowSelection()
@@ -137,7 +148,7 @@ export function DataTableBulkActions<TData>({
       <div
         ref={toolbarRef}
         role='toolbar'
-        aria-label={`Bulk actions for ${selectedCount} selected ${entityName}${selectedCount > 1 ? 's' : ''}`}
+        aria-label={`Bulk actions for ${selectedCount} selected ${entityLabel}`}
         aria-describedby='bulk-actions-description'
         tabIndex={-1}
         onKeyDown={handleKeyDown}
@@ -191,10 +202,7 @@ export function DataTableBulkActions<TData>({
             >
               {selectedCount}
             </Badge>{' '}
-            <span className='hidden sm:inline'>
-              {entityName}
-              {selectedCount > 1 ? 's' : ''}
-            </span>{' '}
+            <span className='hidden sm:inline'>{entityLabel}</span>{' '}
             {t('selected')}
           </div>
 

@@ -23,6 +23,7 @@ import {
   resolveMonitoringGroups,
   unmatchedPatternRules,
 } from '@/features/group-monitoring/lib/monitoring-rules'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
 import { useUpdateOptions } from '../hooks/use-update-option'
@@ -515,9 +516,7 @@ export function GroupMonitoringSettingsSection({
           />
 
           <div className='flex flex-wrap items-center gap-2'>
-            <Button type='submit' disabled={updateOptions.isPending}>
-              {t('Save monitoring settings')}
-            </Button>
+            <SettingsSaveButton isSaving={updateOptions.isPending} />
             <Button
               type='button'
               variant='outline'

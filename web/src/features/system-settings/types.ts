@@ -27,7 +27,6 @@ export type UpdateOptionResponse = {
 }
 
 export type GeneralSettings = {
-  Notice: string
   SystemName: string
   Logo: string
   Footer: string
@@ -328,6 +327,9 @@ export type RequestLimitsSettings = {
   'runtime_limit_setting.notify_limit_duration_minutes': number
   'runtime_limit_setting.response_header_timeout_seconds': number
   'runtime_limit_setting.non_stream_response_header_timeout_seconds': number
+  'runtime_limit_setting.upstream_usage_grace_seconds': number
+  'runtime_limit_setting.download_timeout_seconds': number
+  'runtime_limit_setting.pre_consume_default_output_tokens': number
 }
 
 export type UpstreamChannel = {

@@ -103,6 +103,10 @@ const (
 	advancedCustomConverterOpenAIResponsesToGemini     = "openai_responses_to_gemini_generate_content"
 	advancedCustomConverterGeminiContentToOpenAIChat   = "gemini_generate_content_to_openai_chat_completions"
 	advancedCustomConverterOpenAIChatToGeminiContent   = "openai_chat_completions_to_gemini_generate_content"
+	// AdvancedCustomConverterSGLangRerank forwards a Jina rerank request body
+	// unchanged and converts SGLang's sorted result array back into the Jina
+	// rerank response envelope.
+	AdvancedCustomConverterSGLangRerank = "jina_rerank_to_sglang"
 )
 
 const (
@@ -128,6 +132,10 @@ type AdvancedCustomRoute struct {
 func (r AdvancedCustomRoute) SupportsPassThroughBody() bool {
 	switch strings.TrimSpace(r.Converter) {
 	case "", advancedCustomConverterNone:
+		return true
+	case AdvancedCustomConverterSGLangRerank:
+		// Only the response is converted; the request body is already in the
+		// format SGLang accepts.
 		return true
 	default:
 		return false
@@ -390,7 +398,8 @@ func IsAdvancedCustomConverterAllowed(converter string) bool {
 		advancedCustomConverterOpenAIResponsesToOpenAIChat,
 		advancedCustomConverterOpenAIResponsesToGemini,
 		advancedCustomConverterGeminiContentToOpenAIChat,
-		advancedCustomConverterOpenAIChatToGeminiContent:
+		advancedCustomConverterOpenAIChatToGeminiContent,
+		AdvancedCustomConverterSGLangRerank:
 		return true
 	default:
 		return false
@@ -602,6 +611,10 @@ func validateAdvancedCustomConverterPath(index int, incomingPath string, convert
 		}
 	case advancedCustomConverterGeminiContentToOpenAIChat:
 		if strings.Contains(incomingPath, ":generateContent") || strings.Contains(incomingPath, ":streamGenerateContent") {
+			return nil
+		}
+	case AdvancedCustomConverterSGLangRerank:
+		if incomingPath == advancedCustomEndpointPathJinaRerank || incomingPath == "/rerank" {
 			return nil
 		}
 	}

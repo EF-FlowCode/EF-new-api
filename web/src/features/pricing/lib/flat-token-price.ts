@@ -7,6 +7,7 @@ import {
 } from './dynamic-price'
 import { toAmountExpression } from './expression-units'
 import { getEffectivePricingGroup } from './price'
+import { isTaskPricedModel } from './task-price'
 
 export type FlatTokenPrices = {
   inputPrice: string
@@ -14,6 +15,7 @@ export type FlatTokenPrices = {
   cacheReadPrice: string
   cacheCreatePrice: string
   cacheCreate1hPrice: string
+  cacheCreate12hPrice?: string
   imageInputPrice?: string
   imageOutputPrice?: string
   audioInputPrice?: string
@@ -27,6 +29,7 @@ export const EMPTY_FLAT_TOKEN_PRICES: FlatTokenPrices = {
   cacheReadPrice: '',
   cacheCreatePrice: '',
   cacheCreate1hPrice: '',
+  cacheCreate12hPrice: '',
   imageInputPrice: '',
   imageOutputPrice: '',
   audioInputPrice: '',
@@ -40,6 +43,7 @@ const FLAT_PRICE_FIELDS = [
   ['cr', 'cacheReadPrice', false],
   ['cc', 'cacheCreatePrice', false],
   ['cc1h', 'cacheCreate1hPrice', false],
+  ['cc12h', 'cacheCreate12hPrice', false],
   ['img', 'imageInputPrice', false],
   ['img_o', 'imageOutputPrice', false],
   ['ai', 'audioInputPrice', false],
@@ -89,6 +93,9 @@ export function parseFlatTokenPriceExpr(
 }
 
 export function isFlatTokenPriceModel(model: PricingModel): boolean {
+  // eflow: a task-plugin model's ratio is only a fallback; its price is the
+  // task rule (see task-price.ts), never a per-token price.
+  if (isTaskPricedModel(model)) return false
   if (
     model.quota_type === 0 &&
     (!model.billing_mode || model.billing_mode === 'ratio')

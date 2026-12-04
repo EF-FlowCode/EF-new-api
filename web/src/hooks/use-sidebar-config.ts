@@ -15,6 +15,13 @@ type SidebarModulesAdminConfig = Record<string, SidebarSectionConfig>
 type SidebarModulesUserConfig = SidebarModulesAdminConfig | null
 
 /**
+ * eflow: 老配置里的“管理员区域”段。管理工作区的菜单可见性现在只由 minRole 决定，
+ * 这一段已经没有开关能改它；库里可能还存着，读取时直接丢弃，避免历史上关掉的项
+ * 继续把管理端入口藏起来而又无处恢复。
+ */
+const LEGACY_ADMIN_SIDEBAR_SECTION = 'admin'
+
+/**
  * Default sidebar modules configuration
  */
 const DEFAULT_SIDEBAR_MODULES: SidebarModulesAdminConfig = {
@@ -37,21 +44,13 @@ const DEFAULT_SIDEBAR_MODULES: SidebarModulesAdminConfig = {
     personal: true,
     'my-invitation': true,
   },
-  admin: {
-    enabled: true,
-    channel: true,
-    models: true,
-    redemption: true,
-    user: true,
-    setting: true,
-    monitoring: true,
-  },
 }
 
 const mergeWithDefaultSidebarModules = (
   config: SidebarModulesAdminConfig
 ): SidebarModulesAdminConfig => {
   const merged: SidebarModulesAdminConfig = { ...config }
+  delete merged[LEGACY_ADMIN_SIDEBAR_SECTION]
 
   Object.entries(DEFAULT_SIDEBAR_MODULES).forEach(
     ([sectionKey, defaultSection]) => {
@@ -75,6 +74,9 @@ const mergeWithDefaultSidebarModules = (
 
 /**
  * Mapping from URL to configuration keys
+ *
+ * 只映射用户工作区的页面。管理工作区的菜单不经过这套开关（只按 minRole 过滤），
+ * 所以这里没有渠道 / 模型 / 用户 / 系统设置等管理端路径。
  */
 const URL_TO_CONFIG_MAP: Record<string, { section: string; module: string }> = {
   '/playground': { section: 'chat', module: 'playground' },
@@ -90,20 +92,12 @@ const URL_TO_CONFIG_MAP: Record<string, { section: string; module: string }> = {
   '/wallet': { section: 'personal', module: 'topup' },
   '/my-invitation-codes': { section: 'personal', module: 'my-invitation' },
   '/profile': { section: 'personal', module: 'personal' },
-  '/channels': { section: 'admin', module: 'channel' },
-  '/models': { section: 'admin', module: 'models' },
-  '/models/metadata': { section: 'admin', module: 'models' },
-  '/models/deployments': { section: 'admin', module: 'models' },
-  '/users': { section: 'admin', module: 'user' },
-  '/redemption-codes': { section: 'admin', module: 'redemption' },
-  '/system-settings': { section: 'admin', module: 'setting' },
-  '/system-settings/general': { section: 'admin', module: 'setting' },
 }
 
 /**
  * Parse backend SidebarModulesAdmin configuration
  */
-function parseSidebarConfig(
+export function parseSidebarConfig(
   value: string | null | undefined
 ): SidebarModulesAdminConfig {
   // If empty string, null, or undefined, use default config
@@ -147,6 +141,18 @@ function parseUserSidebarConfig(
  * is a second narrower layer: it can only further hide what admin allowed.
  * A null user config means "do not narrow" (legacy/empty users).
  */
+/** 管理员层是否放行某个模块（侧栏与个人设置的侧栏开关共用这一条规则）。 */
+export function isSidebarModuleAllowedByAdmin(
+  adminConfig: SidebarModulesAdminConfig,
+  section: string,
+  module: string
+): boolean {
+  const adminSection = adminConfig[section]
+  return Boolean(
+    adminSection && adminSection.enabled && adminSection[module] === true
+  )
+}
+
 function isModuleEnabled(
   url: string,
   adminConfig: SidebarModulesAdminConfig,
@@ -159,11 +165,7 @@ function isModuleEnabled(
   }
 
   const { section, module } = mapping
-  const adminSection = adminConfig[section]
-  const adminAllowed = Boolean(
-    adminSection && adminSection.enabled && adminSection[module] === true
-  )
-  if (!adminAllowed) return false
+  if (!isSidebarModuleAllowedByAdmin(adminConfig, section, module)) return false
 
   if (!userConfig) return true
 
@@ -279,15 +281,23 @@ export function useSidebarConfig(navGroups: NavGroup[]): NavGroup[] {
   }, [auth?.user?.permissions?.sidebar_settings, auth?.user?.sidebar_modules])
 
   const filteredNavGroups = useMemo(
-    () =>
-      navGroups
-        .map((group) => ({
-          ...group,
-          items: filterNavItems(group.items, adminConfig, userConfig),
-        }))
-        .filter((group) => group.items.length > 0), // Only show navigation groups with visible items
+    () => filterNavGroupsBySidebarConfig(navGroups, adminConfig, userConfig),
     [navGroups, adminConfig, userConfig]
   )
 
   return filteredNavGroups
+}
+
+/** 按站长开关 × 个人开关过滤导航分组（纯函数，供 useSidebarConfig 和单测使用）。 */
+export function filterNavGroupsBySidebarConfig(
+  navGroups: NavGroup[],
+  adminConfig: SidebarModulesAdminConfig,
+  userConfig: SidebarModulesUserConfig = null
+): NavGroup[] {
+  return navGroups
+    .map((group) => ({
+      ...group,
+      items: filterNavItems(group.items, adminConfig, userConfig),
+    }))
+    .filter((group) => group.items.length > 0) // Only show navigation groups with visible items
 }

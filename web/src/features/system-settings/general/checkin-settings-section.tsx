@@ -3,7 +3,6 @@ import { useForm, type Resolver } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { Button } from '@/components/ui/button'
 import {
   Form,
   FormControl,
@@ -15,6 +14,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOptions } from '../hooks/use-update-option'
 
@@ -47,7 +47,7 @@ export function CheckinSettingsSection({
     },
   })
 
-  const { isDirty, isSubmitting } = form.formState
+  const { isSubmitting } = form.formState
   const enabled = form.watch('enabled')
 
   async function onSubmit(values: Values) {
@@ -169,14 +169,9 @@ export function CheckinSettingsSection({
             </div>
           )}
 
-          <Button
-            type='submit'
-            disabled={!isDirty || updateOptions.isPending || isSubmitting}
-          >
-            {updateOptions.isPending || isSubmitting
-              ? t('Saving...')
-              : t('Save check-in settings')}
-          </Button>
+          <SettingsSaveButton
+            isSaving={updateOptions.isPending || isSubmitting}
+          />
         </form>
       </Form>
     </SettingsSection>

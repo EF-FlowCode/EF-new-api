@@ -104,12 +104,15 @@ export interface UpstreamProtocolProbeResult {
 export interface ChannelOtherSettings {
   supported_endpoint_types?: string[]
   upstream_protocols?: UpstreamProtocol[]
+  /** Governed protocols set to "not served"; only with upstream_protocols. */
+  rejected_protocols?: UpstreamProtocol[]
   upstream_protocols_confirmed_at?: number
   upstream_protocols_confirmed_by?: number
   upstream_protocol_probe?: UpstreamProtocolProbeResult
   azure_responses_version?: string
   vertex_key_type?: 'json' | 'api_key'
   vertex_project_id?: string
+  vertex_api_version?: 'v1' | 'v1beta1'
   openrouter_enterprise?: boolean
   aws_key_type?: 'ak_sk' | 'api_key'
   aws_api_type?: 'invoke_model' | 'mantle'
@@ -120,6 +123,7 @@ export interface ChannelOtherSettings {
   allow_inference_geo?: boolean
   allow_speed?: boolean
   claude_beta_query?: boolean
+  ollama_openai_chat?: boolean
   upstream_model_update_check_enabled?: boolean
   upstream_model_update_auto_sync_enabled?: boolean
   upstream_model_update_ignored_models?: string[]
@@ -176,6 +180,8 @@ export interface ChannelTestResponse {
   success: boolean
   message?: string
   error_code?: string
+  /** Elapsed time of the test in seconds (top-level field of the backend reply). */
+  time?: number
   data?: {
     response_time?: number
     error?: string

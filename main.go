@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -160,9 +161,11 @@ func main() {
 		model.InitBatchUpdater()
 	}
 
+	// HOST 留空时监听所有网卡，与原先的 ":"+port / "0.0.0.0:8005" 相同。
+	host := os.Getenv("HOST")
 	if os.Getenv("ENABLE_PPROF") == "true" {
 		gopool.Go(func() {
-			log.Println(http.ListenAndServe("0.0.0.0:8005", nil))
+			log.Println(http.ListenAndServe(net.JoinHostPort(host, "8005"), nil))
 		})
 		go common.Monitor()
 		common.SysLog("pprof enabled")
@@ -191,7 +194,7 @@ func main() {
 	// proxies (Nginx / Cloudflare) see real client IPs via X-Forwarded-For out of
 	// the box. Admins who need stricter IP trust can enable "Trusted IP Header"
 	// in risk-control settings — GetClientIP will then only honor that header.
-	server.Use(gin.CustomRecovery(recoverFromPanic))
+	server.Use(middleware.PanicRecover())
 	// This will cause SSE not to work!!!
 	//server.Use(gzip.Gzip(gzip.DefaultCompression))
 	server.Use(middleware.RequestId())
@@ -222,9 +225,9 @@ func main() {
 	}
 
 	// Log startup success message
-	common.LogStartupSuccess(startTime, port)
+	common.LogStartupSuccess(startTime, host, port)
 
-	srv := &http.Server{Addr: ":" + port, Handler: server}
+	srv := &http.Server{Addr: net.JoinHostPort(host, port), Handler: server}
 	if lifecycle != nil {
 		srv.Handler = lifecycle.Wrap(server)
 	}
@@ -428,21 +431,4 @@ func InitResources() error {
 	}
 
 	return nil
-}
-
-// recoverFromPanic answers a recovered panic without echoing its details to the
-// client. Once a response has started (for example an SSE stream) nothing can be
-// appended safely, so the request is only logged and aborted.
-func recoverFromPanic(c *gin.Context, err any) {
-	common.SysLog(fmt.Sprintf("panic detected: %v", err))
-	if c.Writer.Written() {
-		c.Abort()
-		return
-	}
-	c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
-		"error": gin.H{
-			"message": "Internal server error",
-			"type":    "new_api_panic",
-		},
-	})
 }

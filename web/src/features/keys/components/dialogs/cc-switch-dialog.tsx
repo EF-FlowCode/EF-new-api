@@ -134,7 +134,8 @@ export function CCSwitchDialog(props: Props) {
 
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent className='sm:max-w-md'>
+      {/* 内联下拉（ComboboxInput）需要溢出弹窗显示，不用弹窗默认的内部滚动。 */}
+      <DialogContent className='overflow-visible sm:max-w-md'>
         <DialogHeader>
           <DialogTitle>{t('Import to CC Switch')}</DialogTitle>
         </DialogHeader>

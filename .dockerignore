@@ -6,7 +6,7 @@
 .playwright-cli
 .rolling
 .releases
-scripts/__pycache__
+scripts/**/__pycache__
 new-api-eflow-release-*.tar*
 output
 *.md

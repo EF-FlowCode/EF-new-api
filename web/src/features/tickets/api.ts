@@ -5,6 +5,7 @@ import {
   type ApiResult,
   unwrapApiResult,
 } from '@/lib/api'
+import type { TicketScopeParam } from './lib/ticket-scope'
 import type {
   CreateInvoiceTicketPayload,
   CreateRefundTicketPayload,
@@ -14,6 +15,7 @@ import type {
   Ticket,
   TicketDetail,
   TicketListResponse,
+  TicketStaffUser,
   TicketStatus,
   UpdateRefundStatusPayload,
 } from './types'
@@ -35,6 +37,10 @@ export type TicketListParams = {
   orderBy?: TicketSortField
   order?: 'asc' | 'desc'
   companyName?: string
+  /** 仅管理端：按工单号（纯数字时精确匹配）、主题、提交用户名模糊搜索 */
+  keyword?: string
+  /** 仅管理端：范围视图。不传时后端按角色走默认（管理员全部，客服 / 财务只看指派给自己的） */
+  scope?: TicketScopeParam
 }
 
 function buildQuery(params: TicketListParams): string {
@@ -48,6 +54,10 @@ function buildQuery(params: TicketListParams): string {
   if (params.admin && params.companyName?.trim()) {
     search.set('company_name', params.companyName.trim())
   }
+  if (params.admin && params.keyword?.trim()) {
+    search.set('keyword', params.keyword.trim())
+  }
+  if (params.admin && params.scope) search.set('scope', params.scope)
   if (params.orderBy) {
     search.set('order_by', params.orderBy)
     search.set('order', params.order === 'asc' ? 'asc' : 'desc')
@@ -206,6 +216,36 @@ export async function batchAdminUpdateTicketStatus(
     CALLER_HANDLED_REQUEST_CONFIG
   )
   return unwrapApiResult(res.data, 'Failed to update ticket status')
+}
+
+/** 可指派的负责人列表（客服 / 财务 / 管理员 / 超管，仅启用状态）。 */
+export async function fetchTicketStaff(
+  signal?: AbortSignal
+): Promise<TicketStaffUser[]> {
+  const res = await api.get<ApiResult<TicketStaffUser[] | null>>(
+    '/api/ticket/admin/staff',
+    { ...CALLER_HANDLED_REQUEST_CONFIG, signal }
+  )
+  return unwrapApiResult(res.data, 'Failed to load support staff') ?? []
+}
+
+/**
+ * 指派 / 转派 / 认领 / 取消指派一张工单。
+ * - assigneeId：新负责人的用户 ID；0 表示取消指派、放回待认领（后端只允许管理员）。
+ * - expectedAssigneeId：页面上看到的当前负责人（未指派为 0）。后端用它做并发校验，
+ *   别人已经抢先改过时会拒绝；客服 / 财务不带这个字段会直接被拒绝，所以一律带上。
+ */
+export async function assignTicket(
+  ticketId: number,
+  assigneeId: number,
+  expectedAssigneeId: number
+): Promise<Ticket | null> {
+  const res = await api.put<ApiResult<{ ticket?: Ticket } | null>>(
+    `/api/ticket/admin/${ticketId}/assign`,
+    { assignee_id: assigneeId, expected_assignee_id: expectedAssigneeId },
+    CALLER_HANDLED_REQUEST_CONFIG
+  )
+  return unwrapApiResult(res.data, 'Failed to assign ticket')?.ticket ?? null
 }
 
 export async function createTicket(

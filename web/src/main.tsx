@@ -10,17 +10,17 @@ import { RouterProvider, createRouter } from '@tanstack/react-router'
 import i18next from 'i18next'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
-import { getStatus } from '@/lib/api'
 import '@/lib/dayjs'
 import { applyFaviconToDom } from '@/lib/dom-utils'
 import { handleServerError } from '@/lib/handle-server-error'
 import { isMaintenanceError } from '@/lib/maintenance'
 import { applyPwaManifest } from '@/lib/pwa-manifest'
+import { statusQueryOptions } from '@/lib/status-query'
 import { MaintenanceNotice } from '@/components/maintenance-notice'
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
-import './i18n/config'
+import { i18nReady } from './i18n/config'
 // Generated Routes
 import { routeTree } from './routeTree.gen'
 // Styles
@@ -118,17 +118,11 @@ const rootElement = document.getElementById('root')!
     } catch {
       /* empty */
     }
-    // Background refresh
-    getStatus()
+    // Background refresh；与 useStatus 共用 ['status'] 查询，不重复请求。
+    queryClient
+      .fetchQuery(statusQueryOptions)
       .then((s) => {
-        if (s?.system_name) {
-          apply(s.system_name as string)
-          try {
-            localStorage.setItem('status', JSON.stringify(s))
-          } catch {
-            /* empty */
-          }
-        }
+        if (s?.system_name) apply(s.system_name as string)
         if (s?.logo) applyFaviconToDom(s.logo as string)
         applyPwaManifest(
           s?.system_name as string | undefined,
@@ -142,24 +136,28 @@ const rootElement = document.getElementById('root')!
     /* empty */
   }
 })()
-if (!rootElement.innerHTML) {
-  const root = ReactDOM.createRoot(rootElement)
-  root.render(
-    <StrictMode>
-      <QueryClientProvider client={queryClient}>
-        <ThemeProvider>
-          <FontProvider>
-            <DirectionProvider>
-              <RouterProvider router={router} />
-              <MaintenanceNotice />
-            </DirectionProvider>
-          </FontProvider>
-        </ThemeProvider>
-      </QueryClientProvider>
-    </StrictMode>
-  )
-}
-window.__newApiResourceRecovery?.ready()
+// eflow: 非英文界面的语言包是按需加载的独立 chunk，等它到位再首次渲染，避免先闪一下英文。
+// i18nReady 不会 reject，语言包取不到或超时也会放行（英文兜底），不会白屏。
+i18nReady.then(() => {
+  if (!rootElement.innerHTML) {
+    const root = ReactDOM.createRoot(rootElement)
+    root.render(
+      <StrictMode>
+        <QueryClientProvider client={queryClient}>
+          <ThemeProvider>
+            <FontProvider>
+              <DirectionProvider>
+                <RouterProvider router={router} />
+                <MaintenanceNotice />
+              </DirectionProvider>
+            </FontProvider>
+          </ThemeProvider>
+        </QueryClientProvider>
+      </StrictMode>
+    )
+  }
+  window.__newApiResourceRecovery?.ready()
+})
 
 // PWA: register the installable-only service worker (production only, so it
 // never interferes with the dev HMR socket). The SW does no caching — see

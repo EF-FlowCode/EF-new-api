@@ -148,7 +148,8 @@ export function UpdateCheckerSection({
 
           <div className='space-y-4'>
             {release?.body ? (
-              <Markdown>{release.body}</Markdown>
+              // GitHub Release 正文是第三方内容，不渲染其中的原始 HTML
+              <Markdown allowHtml={false}>{release.body}</Markdown>
             ) : (
               <p className='text-muted-foreground text-sm'>
                 {t('No release notes provided.')}

@@ -10,6 +10,7 @@ import (
 
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
+	"eflow.local/new-api/internal/modelcatalog"
 	"eflow.local/new-api/pkg/knowledge"
 	"eflow.local/new-api/setting/billing_setting"
 	"eflow.local/new-api/setting/ratio_setting"
@@ -17,31 +18,41 @@ import (
 )
 
 type Pricing struct {
-	TaskPricing            map[string][]billing_setting.TaskBillingRule `json:"task_pricing,omitempty"`
-	Knowledge              *KnowledgePricing                            `json:"knowledge,omitempty"`
-	ModelName              string                                       `json:"model_name"`
-	Description            string                                       `json:"description,omitempty"`
-	Icon                   string                                       `json:"icon,omitempty"`
-	Tags                   string                                       `json:"tags,omitempty"`
-	VendorID               int                                          `json:"vendor_id,omitempty"`
-	QuotaType              int                                          `json:"quota_type"`
-	ModelRatio             float64                                      `json:"model_ratio"`
-	ModelPrice             float64                                      `json:"model_price"`
-	OwnerBy                string                                       `json:"owner_by"`
-	CompletionRatio        float64                                      `json:"completion_ratio"`
-	CacheRatio             *float64                                     `json:"cache_ratio,omitempty"`
-	CreateCacheRatio       *float64                                     `json:"create_cache_ratio,omitempty"`
-	ImageRatio             *float64                                     `json:"image_ratio,omitempty"`
-	AudioRatio             *float64                                     `json:"audio_ratio,omitempty"`
-	AudioCompletionRatio   *float64                                     `json:"audio_completion_ratio,omitempty"`
-	EnableGroup            []string                                     `json:"enable_groups"`
-	SupportedEndpointTypes []constant.EndpointType                      `json:"supported_endpoint_types"`
-	BillingMode            string                                       `json:"billing_mode,omitempty"`
-	BillingExpr            string                                       `json:"billing_expr,omitempty"`
-	BillingUsage           *BillingUsageInfo                            `json:"billing_usage,omitempty"`
-	DimensionalPricing     *billing_setting.DimensionalPricing          `json:"dimensional_pricing,omitempty"`
-	ContextWindow          int64                                        `json:"context_window,omitempty"`
-	PricingVersion         string                                       `json:"pricing_version,omitempty"`
+	Brand          string                                       `json:"brand,omitempty"`
+	CanonicalModel string                                       `json:"canonical_model,omitempty"`
+	IconCandidates []string                                     `json:"icon_candidates"`
+	Specifications *modelcatalog.Specs                          `json:"specifications,omitempty"`
+	TaskPricing    map[string][]billing_setting.TaskBillingRule `json:"task_pricing,omitempty"`
+	// TaskPriceExamples (eflow) carries computed example prices only; it stays in
+	// PublicPricing while the rules above are stripped.
+	TaskPriceExamples map[string][]TaskPriceExample `json:"task_price_examples,omitempty"`
+	// TaskUnitPricing (eflow): per-second price per resolution when the task
+	// rule is linear in seconds; the market shows it instead of examples.
+	TaskUnitPricing        *TaskUnitPricing                    `json:"task_unit_pricing,omitempty"`
+	Knowledge              *KnowledgePricing                   `json:"knowledge,omitempty"`
+	ModelName              string                              `json:"model_name"`
+	Description            string                              `json:"description,omitempty"`
+	Icon                   string                              `json:"icon,omitempty"`
+	Tags                   string                              `json:"tags,omitempty"`
+	VendorID               int                                 `json:"vendor_id,omitempty"`
+	QuotaType              int                                 `json:"quota_type"`
+	ModelRatio             float64                             `json:"model_ratio"`
+	ModelPrice             float64                             `json:"model_price"`
+	OwnerBy                string                              `json:"owner_by"`
+	CompletionRatio        float64                             `json:"completion_ratio"`
+	CacheRatio             *float64                            `json:"cache_ratio,omitempty"`
+	CreateCacheRatio       *float64                            `json:"create_cache_ratio,omitempty"`
+	ImageRatio             *float64                            `json:"image_ratio,omitempty"`
+	AudioRatio             *float64                            `json:"audio_ratio,omitempty"`
+	AudioCompletionRatio   *float64                            `json:"audio_completion_ratio,omitempty"`
+	EnableGroup            []string                            `json:"enable_groups"`
+	SupportedEndpointTypes []constant.EndpointType             `json:"supported_endpoint_types"`
+	BillingMode            string                              `json:"billing_mode,omitempty"`
+	BillingExpr            string                              `json:"billing_expr,omitempty"`
+	BillingUsage           *BillingUsageInfo                   `json:"billing_usage,omitempty"`
+	DimensionalPricing     *billing_setting.DimensionalPricing `json:"dimensional_pricing,omitempty"`
+	ContextWindow          int64                               `json:"context_window,omitempty"`
+	PricingVersion         string                              `json:"pricing_version,omitempty"`
 }
 
 type PricingVendor struct {
@@ -221,7 +232,7 @@ func updatePricing() {
 	}
 
 	// 初始化默认供应商映射
-	initDefaultVendorMapping(metaMap, vendorMap, enableAbilities)
+	catalogDisplay := resolvePricingCatalog(allMeta, vendorMap, enableAbilities)
 
 	// 构建对前端友好的供应商列表
 	vendorsList = make([]PricingVendor, 0, len(vendorMap))
@@ -355,6 +366,8 @@ func updatePricing() {
 		if usage, ok := usageInfos[model]; ok {
 			pricing.BillingUsage = &usage
 			pricing.TaskPricing = taskPricingForUsage(model, usage)
+			pricing.TaskPriceExamples = taskPriceExamplesForUsage(usage, pricing.TaskPricing)
+			pricing.TaskUnitPricing = taskUnitPricingForUsage(usage, pricing.TaskPricing)
 		}
 		if pricing.Knowledge != nil && len(batchGroups[model]) > 0 {
 			pricing.Knowledge.BatchGroups = batchGroups[model]
@@ -370,6 +383,12 @@ func updatePricing() {
 			pricing.Icon = meta.Icon
 			pricing.Tags = meta.Tags
 			pricing.VendorID = meta.VendorID
+		}
+		if display, ok := catalogDisplay[model]; ok {
+			pricing.Description, pricing.Tags, pricing.Icon = display.Description, display.Tags, display.Icon
+			pricing.Brand, pricing.CanonicalModel = display.Brand, display.Canonical
+			pricing.VendorID, pricing.IconCandidates = display.VendorID, display.IconCandidates
+			pricing.ContextWindow, pricing.Specifications = display.ContextWindow, display.Specs
 		}
 		modelPrice, findPrice := ratio_setting.GetModelPrice(model, false)
 		if findPrice {

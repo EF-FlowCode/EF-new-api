@@ -21,7 +21,8 @@ import (
 // GetFileTypeFromUrl 获取文件类型，返回 mime type， 例如 image/jpeg, image/png, image/gif, image/bmp, image/tiff, application/pdf
 // 如果获取失败，返回 application/octet-stream
 func GetFileTypeFromUrl(c *gin.Context, url string, reason ...string) (string, error) {
-	response, err := DoDownloadRequest(url, []string{"get_mime_type", strings.Join(reason, ", ")}...)
+	// 用户给的 URL：下载跟随客户端断开，并受总超时约束。
+	response, err := DoDownloadRequestWithContext(downloadRequestContext(c), url, []string{"get_mime_type", strings.Join(reason, ", ")}...)
 	if err != nil {
 		common.SysLog(fmt.Sprintf("fail to get file type from url: %s, error: %s", url, err.Error()))
 		return "", err

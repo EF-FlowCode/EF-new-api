@@ -17,6 +17,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import {
+  formatCacheHitRate,
   formatMetricTime,
   formatMetricTps,
   modelTimelineSlots,
@@ -78,7 +79,7 @@ export function ModelPerformanceTable({
           >
             {columns.map((column, index) => (
               <div key={index} className='min-w-0'>
-                <Table className='min-w-[620px]'>
+                <Table className='min-w-[700px]'>
                   <TableHeader className='[&_th]:h-8'>
                     <TableRow>
                       <TableHead>{t('Model')}</TableHead>
@@ -90,6 +91,9 @@ export function ModelPerformanceTable({
                       </TableHead>
                       <TableHead className='text-right'>
                         {t('Throughput')}
+                      </TableHead>
+                      <TableHead className='text-right'>
+                        {t('Cache hit')}
                       </TableHead>
                       <TableHead className='text-right'>
                         {t('Success rate')}
@@ -118,6 +122,9 @@ export function ModelPerformanceTable({
                         </TableCell>
                         <TableCell className='py-1 text-right font-mono text-xs'>
                           {formatMetricTps(model.avg_tps)}
+                        </TableCell>
+                        <TableCell className='py-1 text-right font-mono text-xs'>
+                          {formatCacheHitRate(model.cache_hit_rate)}
                         </TableCell>
                         <TableCell
                           className='py-1 text-right font-mono text-xs'

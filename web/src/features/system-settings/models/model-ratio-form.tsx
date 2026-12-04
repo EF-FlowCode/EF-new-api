@@ -16,7 +16,13 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { JsonCodeEditor } from '@/components/json-code-editor'
 import { getEnabledModels } from '@/features/channels/api'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { ModelRatioVisualEditor } from './model-ratio-visual-editor'
+import {
+  buildModelPriceChanges,
+  type ModelPriceChange,
+} from './price-change-review'
+import { PriceChangeReviewDialog } from './price-change-review-dialog'
 
 type ModelFormValues = {
   ModelPrice: string
@@ -87,6 +93,28 @@ export function ModelRatioForm({
   const toggleEditMode = useCallback(() => {
     setEditMode((prev) => (prev === 'visual' ? 'json' : 'visual'))
   }, [])
+
+  // Every price change is reviewed before it is saved (upstream 72f3dc7da).
+  const [pendingSave, setPendingSave] = useState<{
+    values: ModelFormValues
+    changes: ModelPriceChange[]
+  } | null>(null)
+  const handleSave = form.handleSubmit(async (values) => {
+    const changes = buildModelPriceChanges(
+      form.formState.defaultValues ?? {},
+      values
+    )
+    if (changes.length === 0) {
+      await onSave(values)
+      return
+    }
+    setPendingSave({ values, changes })
+  })
+  const handleConfirmSave = useCallback(async () => {
+    if (!pendingSave) return
+    await onSave(pendingSave.values)
+    setPendingSave(null)
+  }, [onSave, pendingSave])
 
   return (
     <div className='space-y-6'>
@@ -177,9 +205,12 @@ export function ModelRatioForm({
             )}
 
             <div className='flex flex-wrap gap-4'>
-              <Button onClick={form.handleSubmit(onSave)} disabled={isSaving}>
-                {isSaving ? t('Saving...') : t('Save model ratios')}
-              </Button>
+              <SettingsSaveButton
+                type='button'
+                untracked
+                onClick={handleSave}
+                isSaving={isSaving}
+              />
               {!isUnsetVariant && (
                 <Button
                   type='button'
@@ -193,7 +224,7 @@ export function ModelRatioForm({
             </div>
           </div>
         ) : (
-          <form onSubmit={form.handleSubmit(onSave)} className='space-y-6'>
+          <form onSubmit={handleSave} className='space-y-6'>
             <FormField
               control={form.control}
               name='ModelPrice'
@@ -421,9 +452,7 @@ export function ModelRatioForm({
             />
 
             <div className='flex flex-wrap gap-4'>
-              <Button type='submit' disabled={isSaving}>
-                {isSaving ? t('Saving...') : t('Save model ratios')}
-              </Button>
+              <SettingsSaveButton untracked isSaving={isSaving} />
               {!isUnsetVariant && (
                 <Button
                   type='button'
@@ -438,6 +467,16 @@ export function ModelRatioForm({
           </form>
         )}
       </Form>
+      <PriceChangeReviewDialog
+        open={pendingSave !== null}
+        onOpenChange={(open) => {
+          if (!open && !isSaving) setPendingSave(null)
+        }}
+        changes={pendingSave?.changes ?? []}
+        isSaving={isSaving}
+        // A failed save keeps the review open; the mutation reports the error.
+        onConfirm={() => void handleConfirmSave().catch(() => undefined)}
+      />
     </div>
   )
 }

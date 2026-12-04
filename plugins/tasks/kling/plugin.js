@@ -7,7 +7,7 @@ export const meta = {
     en: "Kuaishou Kling video generation (text-to-video and image-to-video)",
     zh: "快手可灵视频生成（文生视频、图生视频）",
   },
-  version: "1.0.3",
+  version: "1.0.4",
   author: { name: "QuantumNous" },
   channelTypes: [50],
   models: ["kling-v1", "kling-v1-6", "kling-v2-master"],
@@ -119,9 +119,32 @@ function urlFor(baseUrl, apiKey, action) {
   return baseUrl + (isRelay(apiKey) ? "/kling" : "") + pathFor(action);
 }
 
-function aspectRatio(size) {
-  const ratios = { "1024x1024": "1:1", "512x512": "1:1", "1280x720": "16:9", "1920x1080": "16:9", "720x1280": "9:16", "1080x1920": "9:16" };
-  return ratios[size] || "1:1";
+// Kling's text-to-video aspect ratios. A host-protocol size gets the nearest
+// one; without a size Kling uses its default, 16:9.
+const KLING_ASPECT_RATIOS = ["16:9", "9:16", "1:1"];
+
+// A host-protocol size, WIDTHxHEIGHT.
+function sizeDimensions(size) {
+  const parts = trimmed(size).toLowerCase().split("x");
+  const width = Number(parts[0]);
+  const height = Number(parts[1]);
+  if (parts.length !== 2 || !(width > 0) || !(height > 0)) throw new Error("size must be WIDTHxHEIGHT, such as 1280x720");
+  return { width: width, height: height };
+}
+
+// The aspect ratio of the list nearest the size's.
+function aspectRatio(dimensions, ratios) {
+  let nearest = ratios[0];
+  let distance = Infinity;
+  for (const ratio of ratios) {
+    const sides = ratio.split(":").map(Number);
+    const ratioDistance = Math.abs(Math.log(dimensions.width / dimensions.height) - Math.log(sides[0] / sides[1]));
+    if (ratioDistance < distance) {
+      nearest = ratio;
+      distance = ratioDistance;
+    }
+  }
+  return nearest;
 }
 
 function submitModel(ctx, req) {
@@ -160,13 +183,14 @@ function validateKlingDuration(value) {
   return n;
 }
 
+// The duration Kling receives and the one billed: metadata.duration (the whole
+// body on native routes) overrides the top-level duration, which defaults to 5.
 function outboundDuration(req) {
-  const n = Number(req && req.duration);
-  if (Number.isFinite(n) && n > 0) return n;
   const metadata = (req && req.metadata) || {};
-  const fromMeta = Number(metadata.duration);
-  if (Number.isFinite(fromMeta) && fromMeta > 0) return fromMeta;
-  return 5;
+  let value = metadata.duration;
+  if (value === undefined || value === null) value = req && req.duration;
+  if (value === undefined || value === null) return 5;
+  return validateKlingDuration(value);
 }
 
 function outboundMode(req, model) {
@@ -234,20 +258,17 @@ export function buildSubmitRequest(ctx) {
   const inferredAction = req.image || metadata.image || metadata.image_tail ? "image_to_video" : "text_to_video";
   const action = ctx.action === "text_to_video" || ctx.action === "image_to_video" ? ctx.action : inferredAction;
   const model = ctx.upstreamModel || "kling-v1";
-  const body = Object.assign(
-    {
-      prompt: req.prompt,
-      image: req.image,
-      mode: outboundMode(req, model),
-      duration: String(req.duration || 5),
-      aspect_ratio: aspectRatio(req.size),
-      model_name: model,
-      model: model,
-      cfg_scale: 0.5,
-    },
-    metadata
-  );
-  body.mode = outboundMode({ mode: body.mode, metadata: metadata }, model);
+  const defaults = { prompt: req.prompt, image: req.image, model_name: model, model: model, cfg_scale: 0.5 };
+  // Image-to-video follows the image and has no aspect ratio.
+  if (action === "text_to_video" && req.size !== undefined && req.size !== null && req.size !== "")
+    defaults.aspect_ratio = aspectRatio(sizeDimensions(req.size), KLING_ASPECT_RATIOS);
+  const body = Object.assign(defaults, metadata);
+  // metadata carries the other Kling fields and cannot replace the billed
+  // model, mode and duration.
+  body.model_name = model;
+  body.model = model;
+  body.mode = outboundMode(req, model);
+  body.duration = String(outboundDuration(req));
   if (body.image) body.image = filePlaceholder(body.image);
   if (body.image_tail) body.image_tail = filePlaceholder(body.image_tail);
   if (!body.prompt) delete body.prompt;

@@ -22,6 +22,12 @@ type RuntimeLimitSetting struct {
 	// 等待上游响应头的秒数，0 表示不限制。非流式上游要等结果全部生成完才回响应头，单独设上限。
 	ResponseHeaderTimeoutSeconds          *int `json:"response_header_timeout_seconds"`
 	NonStreamResponseHeaderTimeoutSeconds *int `json:"non_stream_response_header_timeout_seconds"`
+	// 客户端断开后上游请求再保留的秒数，用来读到真实 usage 再结算；0 表示随客户端立即取消。
+	UpstreamUsageGraceSeconds *int `json:"upstream_usage_grace_seconds"`
+	// 按 URL 下载文件的总超时秒数（等响应头 + 读完响应体），0 表示不限时。
+	DownloadTimeoutSeconds *int `json:"download_timeout_seconds"`
+	// 文本生成请求没传 max_tokens 时预扣按多少输出 token 估算，0 表示不估算输出。
+	PreConsumeDefaultOutputTokens *int `json:"pre_consume_default_output_tokens"`
 }
 
 // 后台可填写的取值范围，model 层保存前按此校验。
@@ -35,6 +41,10 @@ const (
 	MinNotifyLimitDurationMinutes   = 1
 	MaxNotifyLimitDurationMinutes   = 10080
 	MaxResponseHeaderTimeoutSeconds = 7200
+	// 宽限期越长，蓝绿排空时在途请求等得越久，上限压在一分钟。
+	MaxUpstreamUsageGraceSeconds     = 60
+	MaxDownloadTimeoutSeconds        = 3600
+	MaxPreConsumeDefaultOutputTokens = 1000000
 )
 
 var runtimeLimitSetting = RuntimeLimitSetting{}
@@ -56,6 +66,9 @@ func InitRuntimeLimitSettingFromEnv() error {
 		"notify_limit_duration_minutes":              strconv.Itoa(constant.NotificationLimitDurationMinute),
 		"response_header_timeout_seconds":            strconv.Itoa(common.RelayResponseHeaderTimeout),
 		"non_stream_response_header_timeout_seconds": strconv.Itoa(common.RelayResponseHeaderTimeout),
+		"upstream_usage_grace_seconds":               strconv.Itoa(constant.UpstreamUsageGraceSeconds),
+		"download_timeout_seconds":                   strconv.Itoa(constant.DownloadTimeoutSeconds),
+		"pre_consume_default_output_tokens":          strconv.Itoa(constant.PreConsumeDefaultOutputTokens),
 	})
 	return err
 }
@@ -112,4 +125,19 @@ func ResponseHeaderTimeoutSeconds() int {
 // NonStreamResponseHeaderTimeoutSeconds 非流式转发请求等待上游响应头的秒数，0 表示不限制。
 func NonStreamResponseHeaderTimeoutSeconds() int {
 	return intOrFallback(getRuntimeLimitSetting().NonStreamResponseHeaderTimeoutSeconds, common.RelayResponseHeaderTimeout)
+}
+
+// UpstreamUsageGraceSeconds 客户端断开后上游请求再保留的秒数，<= 0 表示随客户端立即取消。
+func UpstreamUsageGraceSeconds() int {
+	return intOrFallback(getRuntimeLimitSetting().UpstreamUsageGraceSeconds, constant.UpstreamUsageGraceSeconds)
+}
+
+// DownloadTimeoutSeconds 按 URL 下载文件的总超时秒数，<= 0 表示不限时。
+func DownloadTimeoutSeconds() int {
+	return intOrFallback(getRuntimeLimitSetting().DownloadTimeoutSeconds, constant.DownloadTimeoutSeconds)
+}
+
+// PreConsumeDefaultOutputTokens 没传 max_tokens 的文本生成请求预扣时估算的输出 token 数，<= 0 表示不估算。
+func PreConsumeDefaultOutputTokens() int {
+	return intOrFallback(getRuntimeLimitSetting().PreConsumeDefaultOutputTokens, constant.PreConsumeDefaultOutputTokens)
 }

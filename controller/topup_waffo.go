@@ -271,7 +271,7 @@ func RequestWaffoPay(c *gin.Context) {
 	if waffoConfig.NotifyURL != "" {
 		notifyUrl = waffoConfig.NotifyURL
 	}
-	returnUrl := paymentReturnPath("/console/topup?show_history=true")
+	returnUrl := paymentReturnURL()
 	if waffoConfig.ReturnURL != "" {
 		returnUrl = waffoConfig.ReturnURL
 	}

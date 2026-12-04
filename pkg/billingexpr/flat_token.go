@@ -14,6 +14,7 @@ var flatTokenBillingVars = map[string]struct{}{
 	"cr":    {},
 	"cc":    {},
 	"cc1h":  {},
+	"cc12h": {},
 	"img":   {},
 	"img_o": {},
 	"ai":    {},

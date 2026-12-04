@@ -100,6 +100,7 @@ export function useApiKeysColumns(): ColumnDef<ApiKey>[] {
             (table.getIsSomePageRowsSelected() && 'indeterminate')
           }
           onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
+          disabled={!table.getRowModel().rows.some((row) => row.getCanSelect())}
           aria-label='Select all'
           className='translate-y-[2px]'
         />
@@ -107,6 +108,7 @@ export function useApiKeysColumns(): ColumnDef<ApiKey>[] {
       cell: ({ row }) => (
         <Checkbox
           checked={row.getIsSelected()}
+          disabled={!row.getCanSelect()}
           onCheckedChange={(value) => row.toggleSelected(!!value)}
           aria-label='Select row'
           className='translate-y-[2px]'

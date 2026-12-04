@@ -33,13 +33,14 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 	claudeTools := make([]any, 0, len(textRequest.Tools))
 
 	for _, tool := range textRequest.Tools {
-		if _, ok := tool.Function.Parameters.(map[string]any); !ok && tool.Type != "function" {
+		if kitutil.GetJsonType(tool.Function.Parameters) != "object" && tool.Type != "function" {
 			continue
 		}
+		inputSchema, _ := sharedclaude.FunctionParametersToInputSchema(tool.Function.Parameters)
 		claudeTools = append(claudeTools, &dto.Tool{
 			Name:        tool.Function.Name,
 			Description: tool.Function.Description,
-			InputSchema: sharedclaude.FunctionParametersToInputSchema(tool.Function.Parameters),
+			InputSchema: inputSchema,
 		})
 	}
 
@@ -132,8 +133,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		}
 		// Known models get the nearest effort level they accept.
 		claudeRequest.OutputConfig = json.RawMessage(fmt.Sprintf(`{"effort":"%s"}`, reasoning.ClaudeEffort(baseModel, effortLevel)))
-		if strings.HasPrefix(baseModel, "claude-opus-4-7") ||
-			strings.HasPrefix(baseModel, "claude-opus-4-8") {
+		if reasoning.ClaudeRejectsSampling(baseModel) {
 			claudeRequest.Thinking.Display = "summarized"
 			claudeRequest.Temperature = nil
 			claudeRequest.TopP = nil
@@ -146,8 +146,8 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		strings.HasSuffix(textRequest.Model, "-thinking") {
 
 		trimmedModel := strings.TrimSuffix(textRequest.Model, "-thinking")
-		if strings.HasPrefix(trimmedModel, "claude-opus-4-7") ||
-			strings.HasPrefix(trimmedModel, "claude-opus-4-8") {
+		// eflow: Opus 4.7 起的新一代都不收 thinking.type="enabled"/budget_tokens，统一走 adaptive。
+		if reasoning.ClaudeRejectsSampling(trimmedModel) {
 			claudeRequest.Thinking = &dto.Thinking{Type: "adaptive", Display: "summarized"}
 			claudeRequest.OutputConfig = json.RawMessage(`{"effort":"high"}`)
 			claudeRequest.Temperature = nil
@@ -170,7 +170,15 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		}
 	}
 
-	if textRequest.ReasoningEffort != "" {
+	// eflow: Opus 4.7 起的新一代 Claude 拒绝 thinking.type="enabled"/budget_tokens，
+	// reasoning_effort 与 OpenRouter reasoning 也要改走 adaptive + output_config.effort，
+	// 与 -thinking 后缀、effort 后缀两条路径一致。
+	if textRequest.ReasoningEffort != "" && reasoning.ClaudeRejectsSampling(claudeRequest.Model) {
+		switch effort := strings.ToLower(strings.TrimSpace(textRequest.ReasoningEffort)); effort {
+		case "minimal", "low", "medium", "high", "xhigh", "max":
+			setClaudeAdaptiveThinking(&claudeRequest, reasoning.ClaudeEffort(claudeRequest.Model, effort))
+		}
+	} else if textRequest.ReasoningEffort != "" {
 		switch textRequest.ReasoningEffort {
 		case "low":
 			claudeRequest.Thinking = &dto.Thinking{
@@ -197,7 +205,15 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		}
 
 		budgetTokens := reasoningConfig.MaxTokens
-		if budgetTokens > 0 {
+		if reasoning.ClaudeRejectsSampling(claudeRequest.Model) {
+			effort := ""
+			if reasoningConfig.Effort != "" {
+				effort = reasoning.ClaudeEffort(claudeRequest.Model, strings.ToLower(strings.TrimSpace(reasoningConfig.Effort)))
+			}
+			if budgetTokens > 0 || effort != "" {
+				setClaudeAdaptiveThinking(&claudeRequest, effort)
+			}
+		} else if budgetTokens > 0 {
 			claudeRequest.Thinking = &dto.Thinking{
 				Type:         "enabled",
 				BudgetTokens: &budgetTokens,
@@ -205,18 +221,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		}
 	}
 
-	if textRequest.Stop != nil {
-		switch stop := textRequest.Stop.(type) {
-		case string:
-			claudeRequest.StopSequences = []string{stop}
-		case []any:
-			stopSequences := make([]string, 0)
-			for _, item := range stop {
-				stopSequences = append(stopSequences, item.(string))
-			}
-			claudeRequest.StopSequences = stopSequences
-		}
-	}
+	claudeRequest.StopSequences = parseClaudeStopSequences(textRequest.Stop)
 
 	formatMessages := make([]dto.Message, 0)
 	lastMessage := dto.Message{
@@ -426,7 +431,9 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 
 	claudeRequest.Prompt = ""
 	claudeRequest.Messages = claudeMessages
-	if strings.HasPrefix(claudeRequest.Model, "claude-opus-4-7") {
+	// eflow: 原来只认 claude-opus-4-7，Opus 4.8 / 5.x、Sonnet 5.x、Fable 等收到 OpenAI 客户端
+	// 默认带的 temperature/top_p 会被上游 400；按代际统一剥离（也覆盖 thinking 分支补的 temperature=1）。
+	if reasoning.ClaudeRejectsSampling(claudeRequest.Model) {
 		claudeRequest.Temperature = nil
 		claudeRequest.TopP = nil
 		claudeRequest.TopK = nil
@@ -437,4 +444,35 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		return nil, sharedclaude.ErrMissingMaxTokens
 	}
 	return &claudeRequest, nil
+}
+
+// setClaudeAdaptiveThinking 给新一代 Claude 设置 adaptive 思考；effort 为空时不写
+// output_config，由上游按默认强度。这些模型拒绝非默认采样参数，一并清掉。
+func setClaudeAdaptiveThinking(claudeRequest *dto.ClaudeRequest, effort string) {
+	claudeRequest.Thinking = &dto.Thinking{Type: "adaptive", Display: "summarized"}
+	if effort != "" {
+		claudeRequest.OutputConfig = json.RawMessage(fmt.Sprintf(`{"effort":%q}`, effort))
+	}
+	claudeRequest.Temperature = nil
+	claudeRequest.TopP = nil
+	claudeRequest.TopK = nil
+}
+
+func parseClaudeStopSequences(stop any) []string {
+	switch stop := stop.(type) {
+	case string:
+		return []string{stop}
+	case []string:
+		return stop
+	case []any:
+		sequences := make([]string, 0, len(stop))
+		for _, item := range stop {
+			if sequence, ok := item.(string); ok {
+				sequences = append(sequences, sequence)
+			}
+		}
+		return sequences
+	default:
+		return nil
+	}
 }

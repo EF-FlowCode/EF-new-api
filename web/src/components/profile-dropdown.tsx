@@ -16,6 +16,7 @@ import {
   SheetTrigger,
   SheetClose,
 } from '@/components/ui/sheet'
+import { getSystemSettingsLandingUrl } from '@/components/layout/config/admin-domains'
 import { SignOutDialog } from '@/components/sign-out-dialog'
 
 export function ProfileDropdown() {
@@ -97,12 +98,11 @@ export function ProfileDropdown() {
               </Link>
             </SheetClose>
 
-            {/* System Settings - only for super admin */}
+            {/* System Settings - only for super admin。落点与侧栏「系统设置」分组第一项一致 */}
             {isSuperAdmin && (
               <SheetClose asChild>
                 <Link
-                  to='/system-settings/general'
-                  search={{ section: 'system-info' }}
+                  to={getSystemSettingsLandingUrl()}
                   className='text-primary/60 hover:text-primary/80 flex items-center gap-2.5 border-b p-2.5 transition-colors'
                 >
                   <Settings className='size-4' />

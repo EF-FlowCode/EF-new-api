@@ -56,6 +56,15 @@ func TestMonitoringModelsEmptyAllowlist(t *testing.T) {
 	}
 }
 
+func TestMonitoringModelsCacheHitRateDefaultsToNoData(t *testing.T) {
+	result := buildMonitoringModels([]string{"vip"}, 0, 7200, map[bucketKey]counters{
+		{model: "a", group: "vip", bucketTs: 60}: {requestCount: 1, successCount: 1},
+	})
+	if got := result.Groups["vip"][0].CacheHitRate; got != -1 {
+		t.Fatalf("cache hit rate must default to -1 until filled from Redis, got %v", got)
+	}
+}
+
 func TestMonitoringModelsPreservesMissingHoursAndFailures(t *testing.T) {
 	result := buildMonitoringModels([]string{"vip"}, 0, 10800, map[bucketKey]counters{
 		{model: "a", group: "vip", bucketTs: 60}:   {requestCount: 1, successCount: 1},

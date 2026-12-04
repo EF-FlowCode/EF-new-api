@@ -18,6 +18,10 @@ type SSRFProtection struct {
 	IpList                 []string // CIDR or single IP
 	AllowedPorts           []int    // 允许的端口范围
 	ApplyIPFilterForDomain bool     // 对域名启用IP过滤
+	// AllowedHostPorts (eflow) lists exact "host:port" targets whose port is
+	// accepted outside AllowedPorts, e.g. an admin-configured task channel base
+	// URL. IP, private-network and domain checks still apply to them.
+	AllowedHostPorts []string
 }
 
 // DefaultSSRFProtection 默认SSRF防护配置
@@ -201,6 +205,15 @@ func (p *SSRFProtection) isAllowedPort(port int) bool {
 	return slices.Contains(p.AllowedPorts, port)
 }
 
+// SSRFHostPort is the canonical AllowedHostPorts key for a host and port.
+func SSRFHostPort(host string, port int) string {
+	return net.JoinHostPort(strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]")), strconv.Itoa(port))
+}
+
+func (p *SSRFProtection) isAllowedHostPort(host string, port int) bool {
+	return len(p.AllowedHostPorts) > 0 && slices.Contains(p.AllowedHostPorts, SSRFHostPort(host, port))
+}
+
 // isDomainWhitelisted 检查域名是否在白名单中
 func isDomainListed(domain string, list []string) bool {
 	if len(list) == 0 {
@@ -291,7 +304,7 @@ func (p *SSRFProtection) ValidateNetworkTarget(host string, port int) error {
 	if port < 1 || port > 65535 {
 		return fmt.Errorf("invalid port: %d", port)
 	}
-	if !p.isAllowedPort(port) {
+	if !p.isAllowedPort(port) && !p.isAllowedHostPort(host, port) {
 		return fmt.Errorf("port %d is not allowed", port)
 	}
 

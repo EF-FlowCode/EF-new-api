@@ -113,6 +113,9 @@ type TaskPrivateData struct {
 	// 计费上下文：用于异步退款/差额结算（轮询阶段读取）
 	TokenId        int                 `json:"token_id,omitempty"`        // 令牌 ID，用于令牌额度退款
 	BillingContext *TaskBillingContext `json:"billing_context,omitempty"` // 计费参数快照（用于轮询阶段重新计算）
+	// PollFailures 记录连续轮询失败次数（上游 429/5xx/401/403、网络错误、插件无法识别的响应）。
+	// 解析到正常的非终态即归零；达到 TASK_POLL_MAX_FAILURES 时任务失败并退款。
+	PollFailures int `json:"poll_failures,omitempty"`
 }
 
 // PluginContext retains protocol state and validated observations separately
@@ -421,8 +424,9 @@ type taskSnapshot struct {
 	StartTime  int64
 	FinishTime int64
 	FailReason string
-	ResultURL  string
-	Data       json.RawMessage
+	ResultURL    string
+	Data         json.RawMessage
+	PollFailures int
 }
 
 func (s taskSnapshot) Equal(other taskSnapshot) bool {
@@ -432,18 +436,20 @@ func (s taskSnapshot) Equal(other taskSnapshot) bool {
 		s.FinishTime == other.FinishTime &&
 		s.FailReason == other.FailReason &&
 		s.ResultURL == other.ResultURL &&
-		bytes.Equal(s.Data, other.Data)
+		bytes.Equal(s.Data, other.Data) &&
+		s.PollFailures == other.PollFailures
 }
 
 func (t *Task) Snapshot() taskSnapshot {
 	return taskSnapshot{
-		Status:     t.Status,
-		Progress:   t.Progress,
-		StartTime:  t.StartTime,
-		FinishTime: t.FinishTime,
-		FailReason: t.FailReason,
-		ResultURL:  t.PrivateData.ResultURL,
-		Data:       t.Data,
+		Status:       t.Status,
+		Progress:     t.Progress,
+		StartTime:    t.StartTime,
+		FinishTime:   t.FinishTime,
+		FailReason:   t.FailReason,
+		ResultURL:    t.PrivateData.ResultURL,
+		Data:         t.Data,
+		PollFailures: t.PrivateData.PollFailures,
 	}
 }
 

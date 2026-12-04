@@ -29,10 +29,11 @@ export async function getApiKeys(
   return res.data
 }
 
-// Search API keys by keyword or token (with pagination)
+// Search API keys by keyword or token (with pagination).
+// The backend answers with the same page object as the list endpoint.
 export async function searchApiKeys(
   params: SearchApiKeysParams
-): Promise<{ success: boolean; message?: string; data?: ApiKey[] }> {
+): Promise<GetApiKeysResponse> {
   const { keyword = '', token = '', p, size, sort_by, sort_order } = params
   const queryParams = new URLSearchParams()
   if (keyword) queryParams.set('keyword', keyword)

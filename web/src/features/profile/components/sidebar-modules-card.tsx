@@ -4,6 +4,11 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
 import { api, CALLER_HANDLED_REQUEST_CONFIG } from '@/lib/api'
+import {
+  isSidebarModuleAllowedByAdmin,
+  parseSidebarConfig,
+} from '@/hooks/use-sidebar-config'
+import { useStatus } from '@/hooks/use-status'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -30,6 +35,7 @@ type SectionDef = {
 
 export function SidebarModulesCard() {
   const { t } = useTranslation()
+  const { status } = useStatus()
   const [loading, setLoading] = useState(false)
   const [config, setConfig] = useState<SidebarModulesConfig>({})
   const currentUser = useAuthStore((s) => s.auth.user)
@@ -104,6 +110,20 @@ export function SidebarModulesCard() {
     },
   ]
 
+  // eflow: 按上游 37d23dcc8，管理员在系统设置里关掉的区域/模块不再出现在个人侧栏开关里；
+  // 状态未加载前不渲染，免得先闪出全部开关。
+  const adminConfig = parseSidebarConfig(
+    status?.SidebarModulesAdmin as string | null | undefined
+  )
+  const visibleSectionDefs = status
+    ? sectionDefs.flatMap((section) => {
+        const modules = section.modules.filter((module) =>
+          isSidebarModuleAllowedByAdmin(adminConfig, section.key, module.key)
+        )
+        return modules.length ? [{ ...section, modules }] : []
+      })
+    : []
+
   const loadConfig = useCallback(async () => {
     try {
       const res = await api.get('/api/user/self', CALLER_HANDLED_REQUEST_CONFIG)
@@ -112,17 +132,12 @@ export function SidebarModulesCard() {
         const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
         setConfig(parsed)
       } else {
-        const defaults: SidebarModulesConfig = {}
-        for (const sec of sectionDefs) {
-          defaults[sec.key] = { enabled: true }
-          for (const mod of sec.modules) defaults[sec.key][mod.key] = true
-        }
-        setConfig(defaults)
+        // 未设置过等于不收窄，开关按 !== false 显示为开启。
+        setConfig({})
       }
     } catch {
       /* ignore */
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
@@ -177,13 +192,15 @@ export function SidebarModulesCard() {
 
   const handleReset = () => {
     const defaults: SidebarModulesConfig = {}
-    for (const sec of sectionDefs) {
+    for (const sec of visibleSectionDefs) {
       defaults[sec.key] = { enabled: true }
       for (const mod of sec.modules) defaults[sec.key][mod.key] = true
     }
     setConfig(defaults)
     toast.success(t('Reset to default configuration'))
   }
+
+  if (!status || visibleSectionDefs.length === 0) return null
 
   return (
     <Card className='gap-0 overflow-hidden py-0'>
@@ -203,7 +220,7 @@ export function SidebarModulesCard() {
         </div>
       </CardHeader>
       <CardContent className='space-y-4 p-3 sm:space-y-5 sm:p-5'>
-        {sectionDefs.map((section) => {
+        {visibleSectionDefs.map((section) => {
           const sectionEnabled = config[section.key]?.enabled !== false
           return (
             <div

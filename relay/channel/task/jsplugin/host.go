@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"eflow.local/new-api/logger"
 	runtime "eflow.local/new-api/pkg/jsplugin"
 )
 
@@ -84,6 +85,11 @@ func (h *Handle) Protocol(ctx context.Context, protocol, hook string, args ...an
 func (h *Handle) invoke(ctx context.Context, path []string, hook string, args ...any) (any, error) {
 	if len(args) > 16 {
 		return nil, errors.New("too many hook arguments")
+	}
+	if path != nil || !fetchHooks[hook] {
+		// Only the hooks wired to a channel fetcher may read upstream data;
+		// every other hook throws even when the caller's context has one.
+		ctx = runtime.WithFetcher(ctx, nil)
 	}
 	raw, err := json.Marshal(args)
 	limit := MaxPayloadBytes
@@ -167,19 +173,11 @@ func (h *Handle) ValidateDescriptor(d Descriptor, base string) error {
 	if err != nil {
 		return errors.New("invalid channel base URL")
 	}
-	allowed := strings.EqualFold(u.Host, b.Host) && u.Scheme == b.Scheme
-	if d.Credentialless {
-		if len(d.Headers) != 0 {
-			return errors.New("credentialless content cannot contain headers")
-		}
-		allowed = true // The executor still applies the host SSRF policy.
-	}
-	for _, host := range h.plugin.Meta.AllowedHosts {
-		name := strings.ToLower(u.Hostname())
-		host = strings.ToLower(host)
-		if name == host || (strings.HasPrefix(host, "*.") && strings.HasSuffix(name, host[1:]) && name != host[2:]) {
-			allowed = true
-		}
+	// Credentialless content may come from any host; the executor still
+	// applies the host SSRF policy.
+	allowed := d.Credentialless || h.originAllowed(u, b)
+	if d.Credentialless && len(d.Headers) != 0 {
+		return errors.New("credentialless content cannot contain headers")
 	}
 	if !allowed {
 		return errors.New("plugin request origin is not allowed")
@@ -206,6 +204,23 @@ func (h *Handle) ValidateDescriptor(d Descriptor, base string) error {
 	}
 	return nil
 }
+
+// originAllowed reports whether a credentialed plugin request may address u:
+// the channel base origin, or a host the plugin declares in allowedHosts.
+func (h *Handle) originAllowed(u, base *url.URL) bool {
+	if strings.EqualFold(u.Host, base.Host) && u.Scheme == base.Scheme {
+		return true
+	}
+	name := strings.ToLower(u.Hostname())
+	for _, host := range h.plugin.Meta.AllowedHosts {
+		host = strings.ToLower(host)
+		if name == host || (strings.HasPrefix(host, "*.") && strings.HasSuffix(name, host[1:]) && name != host[2:]) {
+			return true
+		}
+	}
+	return false
+}
+
 func headerName(s string) bool {
 	if s == "" {
 		return false
@@ -501,19 +516,25 @@ func (e Executor) Execute(ctx context.Context, h *Handle, base string, d Descrip
 	return decodeResponseLimit(resp.StatusCode, resp.Header, body, limit)
 }
 
+// Preflight runs the local policy checks Open performs before any network I/O
+// (eflow). A request it rejects is known not to have been sent.
+func (e Executor) Preflight(h *Handle, base string, d Descriptor) error {
+	if e.Client == nil || e.ValidateURL == nil {
+		return errors.New("HTTP policy is required")
+	}
+	if d.ResponseType == "sse" {
+		return errors.New("SSE transport requires a streaming host")
+	}
+	if err := h.ValidateDescriptor(d, base); err != nil {
+		return err
+	}
+	return e.ValidateURL(d.URL)
+}
+
 // Open streams authenticated content without treating binary data as JSON.
 // The caller owns the response body and supplies the request deadline.
 func (e Executor) Open(ctx context.Context, h *Handle, base string, d Descriptor, files map[string]File) (*http.Response, error) {
-	if e.Client == nil || e.ValidateURL == nil {
-		return nil, errors.New("HTTP policy is required")
-	}
-	if d.ResponseType == "sse" {
-		return nil, errors.New("SSE transport requires a streaming host")
-	}
-	if err := h.ValidateDescriptor(d, base); err != nil {
-		return nil, err
-	}
-	if err := e.ValidateURL(d.URL); err != nil {
+	if err := e.Preflight(h, base, d); err != nil {
 		return nil, err
 	}
 	req, err := d.Request(ctx, files)
@@ -531,6 +552,71 @@ func (e Executor) Open(ctx context.Context, h *Handle, base string, d Descriptor
 		return nil, errors.New("plugin redirects are disabled")
 	}
 	return resp, nil
+}
+
+// fetchHooks are the hooks whose callers attach a channel fetcher with
+// WithHookFetch. buildContentRequest runs per download, after channel
+// selection; a failed fetch only fails that download.
+var fetchHooks = map[string]bool{"buildContentRequest": true}
+
+// WithHookFetch makes utils.fetch available to the fetch-enabled hook called
+// with the returned context. Requests go to the hosts a credentialed request
+// descriptor may address (the channel base origin and the plugin's
+// allowedHosts), through this executor's client and URL policy, the same
+// transport and channel proxy used for polling. Redirects are returned to the
+// plugin, not followed.
+func (e Executor) WithHookFetch(ctx context.Context, h *Handle, base string) context.Context {
+	return runtime.WithFetcher(ctx, func(ctx context.Context, request runtime.FetchRequest) (runtime.FetchResponse, error) {
+		if e.Client == nil || e.ValidateURL == nil {
+			return runtime.FetchResponse{}, errors.New("HTTP policy is required")
+		}
+		u, err := parseURL(request.URL)
+		if err != nil {
+			return runtime.FetchResponse{}, err
+		}
+		b, err := parseURL(base)
+		if err != nil {
+			return runtime.FetchResponse{}, errors.New("invalid channel base URL")
+		}
+		if !h.originAllowed(u, b) {
+			return runtime.FetchResponse{}, fmt.Errorf("plugin request host %q is not allowed", u.Host)
+		}
+		// The policy error may describe resolved addresses; the plugin and
+		// API callers only learn that the request was refused.
+		if e.ValidateURL(request.URL) != nil {
+			return runtime.FetchResponse{}, errors.New("request refused by the outbound URL policy")
+		}
+		req, err := http.NewRequestWithContext(ctx, request.Method, request.URL, nil)
+		if err != nil {
+			return runtime.FetchResponse{}, err
+		}
+		for name, value := range request.Headers {
+			req.Header.Set(name, value)
+		}
+		client := *e.Client
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		started := time.Now()
+		resp, err := client.Do(req)
+		if err != nil {
+			logger.LogDebug(ctx, "task_plugin subsystem=fetch event=failed plugin=%q hook=%q method=%q host=%q reason=transport_error elapsed_ms=%d",
+				h.identity.Key, request.Hook, request.Method, u.Host, time.Since(started).Milliseconds())
+			return runtime.FetchResponse{}, err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, runtime.MaxFetchBodyBytes+1))
+		if err != nil {
+			return runtime.FetchResponse{}, err
+		}
+		headers := make(map[string]string, len(resp.Header))
+		for name, values := range resp.Header {
+			if len(values) > 0 {
+				headers[name] = values[0]
+			}
+		}
+		logger.LogDebug(ctx, "task_plugin subsystem=fetch event=done plugin=%q hook=%q method=%q host=%q status=%d bytes=%d elapsed_ms=%d",
+			h.identity.Key, request.Hook, request.Method, u.Host, resp.StatusCode, len(body), time.Since(started).Milliseconds())
+		return runtime.FetchResponse{Status: resp.StatusCode, Headers: headers, Body: body}, nil
+	})
 }
 
 // Usage returns validated facts, never prices or quota changes.

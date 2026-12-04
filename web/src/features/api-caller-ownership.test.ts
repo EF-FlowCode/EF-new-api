@@ -2,7 +2,12 @@ import { AxiosError, AxiosHeaders, type AxiosAdapter } from 'axios'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'node:test'
 import { api, type ApiRequestConfig } from '@/lib/api'
-import { getOAuthState, login2fa, wechatLoginByCode } from '@/features/auth/api'
+import {
+  acknowledgeRiskWarning,
+  getOAuthState,
+  login2fa,
+  wechatLoginByCode,
+} from '@/features/auth/api'
 import {
   beginPasskeyLogin,
   beginPasskeyRegistration,
@@ -87,7 +92,12 @@ import {
   updateUserSettings,
 } from '@/features/profile/api'
 import { getRedemption } from '@/features/redemption-codes/api'
-import { updateRiskConfig } from '@/features/risk-center/api'
+import {
+  resetEnforcementCounter,
+  unbanEnforcementUser,
+  unblockRiskSubject,
+  updateRiskConfig,
+} from '@/features/risk-center/api'
 import { createCustomOAuthProvider } from '@/features/system-settings/auth/custom-oauth/api'
 import { clearGroupCache } from '@/features/system-settings/general/channel-affinity/api'
 import { createTicket, fetchUserQuota } from '@/features/tickets/api'
@@ -162,6 +172,34 @@ test('risk API leaves business and HTTP error presentation to its callers', asyn
 
   await assert.rejects(updateRiskConfig({} as never), /Risk update denied/)
   assertCallerHandled(configs[0])
+})
+
+test('risk unblock, unban, and counter reset reject for their confirm dialogs', async () => {
+  const configs: ApiRequestConfig[] = []
+  api.defaults.adapter = resultAdapter(
+    { success: false, message: 'Risk action denied' },
+    configs
+  )
+
+  await assert.rejects(
+    unblockRiskSubject('token', 12, 'vip'),
+    /Risk action denied/
+  )
+  await assert.rejects(unbanEnforcementUser(7), /Risk action denied/)
+  await assert.rejects(resetEnforcementCounter(7), /Risk action denied/)
+
+  assert.equal(configs.length, 3)
+  configs.forEach(assertCallerHandled)
+  assert.deepEqual(
+    configs.map((config) => [config.method, config.url]),
+    [
+      ['post', '/api/risk/subjects/token/12/unblock'],
+      ['post', '/api/risk/enforcement/users/7/unban'],
+      ['post', '/api/risk/enforcement/users/7/reset_counter'],
+    ]
+  )
+  // 封禁按分组记录，后端要求分组走 query 参数
+  assert.deepEqual(configs[0]?.params, { group: 'vip' })
 })
 
 test('ticket API unwraps business failures under caller-owned notification', async () => {
@@ -355,6 +393,21 @@ test('authentication continuations with local feedback are caller-owned', async 
 
   assert.equal(configs.length, 3)
   configs.forEach(assertCallerHandled)
+})
+
+test('risk warning acknowledgement rejects so the dialog stays open', async () => {
+  const configs: ApiRequestConfig[] = []
+  api.defaults.adapter = resultAdapter(
+    { success: false, message: 'Acknowledgement denied' },
+    configs
+  )
+
+  await assert.rejects(acknowledgeRiskWarning(), /Acknowledgement denied/)
+
+  assert.equal(configs.length, 1)
+  assertCallerHandled(configs[0])
+  assert.equal(configs[0]?.method, 'post')
+  assert.equal(configs[0]?.url, '/api/user/risk_warning/ack')
 })
 
 test('profile commands and silent probes use caller-owned notifications', async () => {

@@ -16,15 +16,15 @@ const (
 
 // UpstreamProtocolProbeAttempt is one probe request against the upstream.
 type UpstreamProtocolProbeAttempt struct {
-	Stream           bool   `json:"stream"`
-	StatusCode       int    `json:"status_code"`
-	DurationMs       int64  `json:"duration_ms"`
-	OK               bool   `json:"ok"`
-	ClientRestricted bool   `json:"client_restricted,omitempty"`
+	Stream           bool  `json:"stream"`
+	StatusCode       int   `json:"status_code"`
+	DurationMs       int64 `json:"duration_ms"`
+	OK               bool  `json:"ok"`
+	ClientRestricted bool  `json:"client_restricted,omitempty"`
 	// AnswerOK reports whether the reply solved the random question. A wrong
 	// answer with a valid structure suggests a canned upstream reply.
-	AnswerOK bool `json:"answer_ok"`
-	Error            string `json:"error,omitempty"`
+	AnswerOK bool   `json:"answer_ok"`
+	Error    string `json:"error,omitempty"`
 }
 
 // UpstreamProtocolProbeItem is the verdict for one protocol.
@@ -69,6 +69,44 @@ func NormalizeUpstreamProtocols(values []string) []string {
 // protocol set for the channel.
 func (s *ChannelOtherSettings) DeclaresUpstreamProtocols() bool {
 	return s != nil && len(NormalizeUpstreamProtocols(s.UpstreamProtocols)) > 0
+}
+
+// NormalizeRejectedProtocols normalizes the rejected list against the
+// confirmed native set: a native protocol cannot also be rejected, and without
+// any native protocol nothing is rejected (the channel is undeclared).
+func NormalizeRejectedProtocols(native []string, rejected []string) []string {
+	native = NormalizeUpstreamProtocols(native)
+	if len(native) == 0 {
+		return []string{}
+	}
+	result := make([]string, 0, len(rejected))
+	for _, protocol := range NormalizeUpstreamProtocols(rejected) {
+		isNative := false
+		for _, declared := range native {
+			if declared == protocol {
+				isNative = true
+				break
+			}
+		}
+		if !isNative {
+			result = append(result, protocol)
+		}
+	}
+	return result
+}
+
+// RejectsUpstreamProtocol reports whether the administrator set the governed
+// protocol to "not served" on a declared channel.
+func (s *ChannelOtherSettings) RejectsUpstreamProtocol(protocol string) bool {
+	if s == nil {
+		return false
+	}
+	for _, rejected := range NormalizeRejectedProtocols(s.UpstreamProtocols, s.RejectedProtocols) {
+		if rejected == protocol {
+			return true
+		}
+	}
+	return false
 }
 
 // AllowsUpstreamProtocol reports whether protocol is in the confirmed set.

@@ -17,7 +17,11 @@ import {
   getEndpointTypeLabels,
   getQuotaTypeLabels,
 } from '../constants'
-import { countModelsByEndpointType, parseTags } from '../lib/filters'
+import {
+  countModelsByEndpointType,
+  getModelQuotaType,
+  parseTags,
+} from '../lib/filters'
 import type {
   PricingEndpointOverride,
   PricingModel,
@@ -180,12 +184,18 @@ export function PricingSidebar(props: PricingSidebarProps) {
     {
       value: QUOTA_TYPES.TOKEN,
       label: quotaTypeLabels[QUOTA_TYPES.TOKEN],
-      count: countBy(props.models, (model) => model.quota_type === 0),
+      count: countBy(
+        props.models,
+        (model) => getModelQuotaType(model) === QUOTA_TYPES.TOKEN
+      ),
     },
     {
       value: QUOTA_TYPES.REQUEST,
       label: quotaTypeLabels[QUOTA_TYPES.REQUEST],
-      count: countBy(props.models, (model) => model.quota_type === 1),
+      count: countBy(
+        props.models,
+        (model) => getModelQuotaType(model) === QUOTA_TYPES.REQUEST
+      ),
     },
   ]
 

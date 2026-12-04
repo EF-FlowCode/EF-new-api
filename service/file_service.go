@@ -161,7 +161,8 @@ func loadFromURL(c *gin.Context, url string, reason ...string) (*types.CachedFil
 	if common.DebugEnabled {
 		logger.LogDebug(c, "loadFromURL: initiating download")
 	}
-	resp, err := DoDownloadRequest(url, reason...)
+	// 用户给的 URL：下载跟随客户端断开，并受总超时约束。
+	resp, err := DoDownloadRequestWithContext(downloadRequestContext(c), url, reason...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to download file from %s: %w", url, err)
 	}

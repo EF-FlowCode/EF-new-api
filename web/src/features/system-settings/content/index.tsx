@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { useParams } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { getDomainTabItems } from '@/components/layout/config/admin-domains'
+import { SettingsLoadFallback } from '../components/settings-load-fallback'
 import { SettingsWorkbench } from '../components/settings-workbench'
 import { getOptionValue, useSystemOptions } from '../hooks/use-system-options'
 import type { ContentSettings } from '../types'
@@ -33,7 +34,7 @@ const defaultContentSettings: ContentSettings = {
 
 export function ContentSettings() {
   const { t } = useTranslation()
-  const { data, isLoading } = useSystemOptions()
+  const { data, isError, refetch } = useSystemOptions()
   const params = useParams({
     from: '/_authenticated/system-settings/content/$section',
   })
@@ -84,13 +85,12 @@ export function ContentSettings() {
     return resolved
   }, [data?.data])
 
-  if (isLoading) {
+  if (!data?.data) {
     return (
-      <div className='flex items-center justify-center py-12'>
-        <div className='text-muted-foreground'>
-          {t('Loading content settings...')}
-        </div>
-      </div>
+      <SettingsLoadFallback
+        failed={isError || Boolean(data)}
+        onRetry={() => void refetch()}
+      />
     )
   }
 

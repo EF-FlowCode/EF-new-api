@@ -15,7 +15,6 @@ const GENERAL_SECTIONS = [
     build: (settings: GeneralSettings) => (
       <SystemInfoSection
         defaultValues={{
-          Notice: settings.Notice,
           SystemName: settings.SystemName,
           Logo: settings.Logo,
           Footer: settings.Footer,

@@ -1,7 +1,7 @@
 import { Fragment, memo } from 'react'
 import { ChevronRight, Clock3, Copy } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { getLobeIcon } from '@/lib/lobe-icon'
+import { ModelIcon } from '@/lib/model-icon'
 import { cn } from '@/lib/utils'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { Badge } from '@/components/ui/badge'
@@ -30,7 +30,7 @@ import {
   formatContextWindow,
   isTokenBasedModel,
   resolveModelEndpointOverride,
-  resolveModelIcon,
+  resolveModelIcons,
 } from '../lib/model-helpers'
 import {
   formatPrice,
@@ -38,6 +38,7 @@ import {
   formatAudioSecondPrice,
   getEffectivePricingGroup,
 } from '../lib/price'
+import { getTaskPriceRows } from '../lib/task-price'
 import type { PricingEndpointOverride, PricingModel, TokenUnit } from '../types'
 import { ModelPerfBadge, type ModelPerfBadgeData } from './model-perf-badge'
 
@@ -80,8 +81,8 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
       ? endpoints
       : [DEFAULT_PRICING_ENDPOINT.path]
   const contextLabel = formatContextWindow(props.model.context_window)
-  const modelIconKey = resolveModelIcon(props.model)
-  const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 28) : null
+  const modelIcons = resolveModelIcons(props.model)
+  const modelIcon = <ModelIcon candidates={modelIcons} size={28} />
   const initial = props.model.model_name?.charAt(0).toUpperCase() || '?'
   const isDynamicPricing = isDynamicPricingModel(props.model)
   const isDimensionalPricing = isDimensionalPricingModel(props.model)
@@ -162,102 +163,67 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
       selectedGroup
     ),
   })
-  const priceItems = dynamicSummary
-    ? dynamicSummary.entries.length > 0
-      ? dynamicSummary.entries.map((entry) => ({
-          key: entry.key,
-          label: t(entry.shortLabel),
-          value:
-            effectiveEntryMap.get(entry.field)?.formatted ?? entry.formatted,
-          baseValue: showBaseDynamicPrice ? entry.formatted : undefined,
-          unit: `/${tokenUnitLabel}`,
-        }))
-      : dynamicSummary.tiers.length > 0
-        ? dynamicSummary.tiers.map((tier, index) => ({
-            key: `tier-${index}`,
-            label: tier.label || t('Default'),
-            value: '',
-            baseValue: undefined,
-            unit: '',
+  // eflow: task-plugin rule prices take precedence over the token fallback.
+  const taskPriceRows = getTaskPriceRows(props.model, {
+    showRechargePrice,
+    priceRate,
+    usdExchangeRate,
+    groupRatioMultiplier: getDynamicDisplayGroupRatio(
+      props.model,
+      selectedGroup
+    ),
+  })
+  const isTaskPriced = taskPriceRows.length > 0
+  const isTaskPerSecond = taskPriceRows.some((row) => row.unit === 'second')
+  const priceItems = isTaskPriced
+    ? taskPriceRows.slice(0, 4).map((row) => ({
+        key: row.key,
+        label: row.label,
+        value: row.formatted,
+        baseValue: undefined,
+        unit: row.unit === 'second' ? '/' + t('Second') : '',
+      }))
+    : dynamicSummary
+      ? dynamicSummary.entries.length > 0
+        ? dynamicSummary.entries.map((entry) => ({
+            key: entry.key,
+            label: t(entry.shortLabel),
+            value:
+              effectiveEntryMap.get(entry.field)?.formatted ?? entry.formatted,
+            baseValue: showBaseDynamicPrice ? entry.formatted : undefined,
+            unit: `/${tokenUnitLabel}`,
           }))
-        : [
-            {
-              key: 'dynamic',
-              label: t('Dynamic Pricing'),
-              value: t('Details'),
+        : dynamicSummary.tiers.length > 0
+          ? dynamicSummary.tiers.map((tier, index) => ({
+              key: `tier-${index}`,
+              label: tier.label || t('Default'),
+              value: '',
               baseValue: undefined,
               unit: '',
-            },
-          ]
-    : flatPriceEntries.length > 0
-      ? flatPriceEntries.map((entry) => ({
-          key: entry.key,
-          label: t(entry.shortLabel),
-          value: entry.formatted,
-          baseValue: undefined,
-          unit: `/${tokenUnitLabel}`,
-        }))
-      : isAudioSeconds
-        ? [
-            {
-              key: 'audio-seconds',
-              label: `${t('Audio')} / s`,
-              value: formatAudioSecondPrice(
-                props.model,
-                showRechargePrice,
-                priceRate,
-                usdExchangeRate,
-                selectedGroup
-              ),
-              baseValue: undefined,
-              unit: '',
-            },
-            {
-              key: 'audio-output',
-              label: t('Output'),
-              value: '—',
-              baseValue: undefined,
-              unit: '',
-            },
-          ]
-        : isTokenBased
-          ? [
-              { key: 'input', label: t('Input'), type: 'input' as const },
-              { key: 'output', label: t('Output'), type: 'output' as const },
-              {
-                key: 'cache',
-                label: t('Cached'),
-                type: 'cache' as const,
-                unavailable: !hasCachedPrice,
-              },
-              {
-                key: 'create-cache',
-                label: t('Cache write'),
-                type: 'create_cache' as const,
-                unavailable: !hasCreateCachePrice,
-              },
-            ].map((item) => ({
-              key: item.key,
-              label: item.label,
-              value: item.unavailable
-                ? '—'
-                : formatPrice(
-                    props.model,
-                    item.type,
-                    tokenUnit,
-                    showRechargePrice,
-                    priceRate,
-                    usdExchangeRate,
-                    selectedGroup
-                  ),
-              baseValue: undefined,
-              unit: `/${tokenUnitLabel}`,
             }))
           : [
               {
-                key: 'request',
-                label: t('Per Request'),
-                value: formatRequestPrice(
+                key: 'dynamic',
+                label: t('Dynamic Pricing'),
+                value: t('Details'),
+                baseValue: undefined,
+                unit: '',
+              },
+            ]
+      : flatPriceEntries.length > 0
+        ? flatPriceEntries.map((entry) => ({
+            key: entry.key,
+            label: t(entry.shortLabel),
+            value: entry.formatted,
+            baseValue: undefined,
+            unit: `/${tokenUnitLabel}`,
+          }))
+        : isAudioSeconds
+          ? [
+              {
+                key: 'audio-seconds',
+                label: `${t('Audio')} / s`,
+                value: formatAudioSecondPrice(
                   props.model,
                   showRechargePrice,
                   priceRate,
@@ -267,22 +233,81 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
                 baseValue: undefined,
                 unit: '',
               },
+              {
+                key: 'audio-output',
+                label: t('Output'),
+                value: '—',
+                baseValue: undefined,
+                unit: '',
+              },
             ]
+          : isTokenBased
+            ? [
+                { key: 'input', label: t('Input'), type: 'input' as const },
+                { key: 'output', label: t('Output'), type: 'output' as const },
+                {
+                  key: 'cache',
+                  label: t('Cached'),
+                  type: 'cache' as const,
+                  unavailable: !hasCachedPrice,
+                },
+                {
+                  key: 'create-cache',
+                  label: t('Cache write'),
+                  type: 'create_cache' as const,
+                  unavailable: !hasCreateCachePrice,
+                },
+              ].map((item) => ({
+                key: item.key,
+                label: item.label,
+                value: item.unavailable
+                  ? '—'
+                  : formatPrice(
+                      props.model,
+                      item.type,
+                      tokenUnit,
+                      showRechargePrice,
+                      priceRate,
+                      usdExchangeRate,
+                      selectedGroup
+                    ),
+                baseValue: undefined,
+                unit: `/${tokenUnitLabel}`,
+              }))
+            : [
+                {
+                  key: 'request',
+                  label: t('Per Request'),
+                  value: formatRequestPrice(
+                    props.model,
+                    showRechargePrice,
+                    priceRate,
+                    usdExchangeRate,
+                    selectedGroup
+                  ),
+                  baseValue: undefined,
+                  unit: '',
+                },
+              ]
 
   const compactPriceItems = priceItems
   const hiddenCount = hiddenMetadataCount
 
-  const billingTypeLabel = isDimensionalPricing
+  const billingTypeLabel = isTaskPerSecond
     ? t('Per second by resolution')
-    : isAudioSeconds
-      ? `${t('Audio')} / s`
-      : isDynamicPricing
-        ? t('Dynamic Pricing')
-        : isFlatTokenPriceModel(props.model)
-          ? t('Fixed token price')
-          : isTokenBased
-            ? t('Token-based')
-            : t('Per Request')
+    : isTaskPriced
+      ? t('Per task')
+      : isDimensionalPricing
+        ? t('Per second by resolution')
+        : isAudioSeconds
+          ? `${t('Audio')} / s`
+          : isDynamicPricing
+            ? t('Dynamic Pricing')
+            : isFlatTokenPriceModel(props.model)
+              ? t('Fixed token price')
+              : isTokenBased
+                ? t('Token-based')
+                : t('Per Request')
 
   const handleCopy = (e: React.MouseEvent) => {
     e.stopPropagation()

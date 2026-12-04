@@ -46,12 +46,15 @@ export function formatCurrency(amount: number | string): string {
 /**
  * Get discount label for display (e.g., "20% OFF")
  */
-export function getDiscountLabel(discount: number): string {
+export function getDiscountLabel(
+  discount: number,
+  t: (key: string, options?: Record<string, unknown>) => string
+): string {
   if (discount >= DEFAULT_DISCOUNT_RATE) {
     return ''
   }
   const off = Math.round((1 - discount) * 100)
-  return `${off}% OFF`
+  return t('{{percent}}% OFF', { percent: off })
 }
 
 /**

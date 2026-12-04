@@ -46,3 +46,22 @@ func TestMergeResponsesUsageUsesPromptCacheHitFallback(t *testing.T) {
 	mergeResponsesUsage(dst, &dto.Usage{InputTokens: 10, OutputTokens: 1, PromptCacheHitTokens: 6})
 	require.Equal(t, 6, dst.PromptTokensDetails.CachedTokens)
 }
+
+func TestMergeResponsesUsageKeepsCacheWriteLifetimeSplit(t *testing.T) {
+	dst := &dto.Usage{}
+	src := &dto.Usage{
+		InputTokens:  1000,
+		OutputTokens: 10,
+		InputTokensDetails: &dto.InputTokenDetails{
+			CacheWriteTokens:        300,
+			CacheWriteTokensDetails: &dto.CacheWriteTokenDetails{TTL30mTokens: 200, TTL12hTokens: 100},
+		},
+	}
+
+	mergeResponsesUsage(dst, src)
+
+	require.Equal(t, 300, dst.PromptTokensDetails.CacheWriteTokens)
+	require.Equal(t, 100, dst.PromptTokensDetails.CacheWrite12hTokens())
+	require.NotSame(t, src.InputTokensDetails.CacheWriteTokensDetails, dst.PromptTokensDetails.CacheWriteTokensDetails)
+	require.NotSame(t, src.InputTokensDetails.CacheWriteTokensDetails, dst.InputTokensDetails.CacheWriteTokensDetails)
+}

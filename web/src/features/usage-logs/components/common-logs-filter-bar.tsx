@@ -29,14 +29,14 @@ import {
 import { CompactDateTimeRangePicker } from '@/components/compact-date-time-range-picker'
 import { exportUserLogs, requestOfflineExport } from '../api'
 import { LOG_TYPES } from '../constants'
+import { buildLogExportParams } from '../lib/export-params'
 import { buildSearchParams } from '../lib/filter'
-import {
-  buildApiParams,
-  buildQueryParams,
-  getDefaultTimeRange,
-} from '../lib/utils'
+import { buildQueryParams, getDefaultTimeRange } from '../lib/utils'
 import type { CommonLogFilters } from '../types'
-import { ExportLogsDialog } from './dialogs/export-logs-dialog'
+import {
+  ExportLogsDialog,
+  type ExportLogsSelection,
+} from './dialogs/export-logs-dialog'
 import { LogGroupFilter } from './log-group-filter'
 import { useUsageLogsContext } from './usage-logs-provider'
 
@@ -159,31 +159,22 @@ export function CommonLogsFilterBar({
     queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
   }, [navigate, queryClient])
 
-  // eflow: 普通用户自助报账明细导出。点「导出」先弹对话框选时间段（见
-  // ExportLogsDialog），确认后用所选区间 + 筛选栏当前其余筛选（模型/分组/
-  // Token/类型）导出，后端回 ZIP（明细 + 汇总）。
+  // eflow: 普通用户自助报账明细导出。点「导出」先弹对话框选时间段与分组（见
+  // ExportLogsDialog），确认后再带上筛选栏当前的模型/Token/类型导出，后端回 ZIP（明细 + 汇总）。
+  // 超级管理员走 /api/log/export：用户留空导出全部用户，可按渠道筛。
   const handleExportConfirm = useCallback(
-    async (start: Date, end: Date, userId: number | null) => {
+    async (selection: ExportLogsSelection) => {
       setExporting(true)
       try {
-        const liveSearchParams = {
-          ...buildSearchParams(filters, 'common'),
-          ...(logType ? { type: [logType] } : {}),
-          startTime: start.getTime(),
-          endTime: end.getTime(),
-        }
-        const params = buildApiParams({
-          page: 1,
-          pageSize: 0,
-          searchParams: liveSearchParams,
-          columnFilters: [],
-          isAdmin: false,
-        }) as Record<string, unknown>
-        delete params.p
-        delete params.page_size
-        if (userId) params.user_id = userId
+        const params = buildLogExportParams(
+          filters,
+          logType,
+          selection,
+          isSuperAdmin
+        )
         const { blob, filename } = await exportUserLogs(
-          buildQueryParams(params)
+          buildQueryParams(params),
+          isSuperAdmin
         )
         const url = URL.createObjectURL(blob)
         const a = document.createElement('a')
@@ -201,33 +192,26 @@ export function CommonLogsFilterBar({
         setExporting(false)
       }
     },
-    [filters, logType, t]
+    [filters, logType, isSuperAdmin, t]
   )
 
   // eflow: 离线导出——同款筛选 + 区间，但后端后台异步生成 ZIP 并发到邮箱（email 为空
   // 则发到绑定邮箱）。适合大区间，避免同步导出长时间占请求/卡死。
   const handleOfflineExportConfirm = useCallback(
-    async (start: Date, end: Date, email: string, userId: number | null) => {
+    async (selection: ExportLogsSelection, email: string) => {
       setOfflineExporting(true)
       try {
-        const liveSearchParams = {
-          ...buildSearchParams(filters, 'common'),
-          ...(logType ? { type: [logType] } : {}),
-          startTime: start.getTime(),
-          endTime: end.getTime(),
-        }
-        const params = buildApiParams({
-          page: 1,
-          pageSize: 0,
-          searchParams: liveSearchParams,
-          columnFilters: [],
-          isAdmin: false,
-        }) as Record<string, unknown>
-        delete params.p
-        delete params.page_size
-        if (userId) params.user_id = userId
+        const params = buildLogExportParams(
+          filters,
+          logType,
+          selection,
+          isSuperAdmin
+        )
         if (email) params.email = email
-        const res = await requestOfflineExport(buildQueryParams(params))
+        const res = await requestOfflineExport(
+          buildQueryParams(params),
+          isSuperAdmin
+        )
         if (res.success) {
           toast.success(res.message || t('Export task submitted'))
           setExportDialogOpen(false)
@@ -240,7 +224,7 @@ export function CommonLogsFilterBar({
         setOfflineExporting(false)
       }
     },
-    [filters, logType, t]
+    [filters, logType, isSuperAdmin, t]
   )
 
   const handleKeyDown = useCallback(
@@ -446,12 +430,16 @@ export function CommonLogsFilterBar({
         onOpenChange={setExportDialogOpen}
         defaultStart={filters.startTime}
         defaultEnd={filters.endTime}
+        defaultGroup={filters.group}
+        logGroups={logGroups}
+        sensitiveVisible={sensitiveVisible}
         exporting={exporting}
         onConfirm={handleExportConfirm}
         offlineExporting={offlineExporting}
         onConfirmOffline={handleOfflineExportConfirm}
         canExportOthers={isSuperAdmin}
         defaultUserId={filters.userId}
+        defaultChannel={filters.channel}
       />
     </>
   )

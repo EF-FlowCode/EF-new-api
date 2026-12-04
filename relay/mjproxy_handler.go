@@ -26,6 +26,9 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// midjourneyImageErrorLogLimit 是上游返回非 200 时最多读取并写入日志的响应体字节数。
+const midjourneyImageErrorLogLimit = 1024
+
 func RelayMidjourneyImage(c *gin.Context) {
 	taskId := c.Param("id")
 	midjourneyTask := model.GetByOnlyMJId(taskId)
@@ -61,8 +64,10 @@ func RelayMidjourneyImage(c *gin.Context) {
 		validateErr = common.ValidateURLWithFetchSetting(midjourneyTask.ImageUrl, fetchSetting.EnableSSRFProtection, fetchSetting.AllowPrivateIp, fetchSetting.DomainFilterMode, fetchSetting.IpFilterMode, fetchSetting.DomainList, fetchSetting.IpList, fetchSetting.AllowedPorts, fetchSetting.ApplyIPFilterForDomain)
 	}
 	if validateErr != nil {
+		// 校验失败的原因可能带有内网解析结果，只写日志，不回显给客户端。
+		logger.LogWarn(c.Request.Context(), fmt.Sprintf("midjourney image url blocked for task %s: %v", taskId, validateErr))
 		c.JSON(http.StatusForbidden, gin.H{
-			"error": fmt.Sprintf("request blocked: %v", validateErr),
+			"error": "image_url_not_allowed",
 		})
 		return
 	}
@@ -75,9 +80,11 @@ func RelayMidjourneyImage(c *gin.Context) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		responseBody, _ := io.ReadAll(resp.Body)
+		// 上游的错误内容不回显给客户端；只读取有限的一段写日志。
+		responseBody, _ := io.ReadAll(io.LimitReader(resp.Body, midjourneyImageErrorLogLimit))
+		logger.LogWarn(c.Request.Context(), fmt.Sprintf("midjourney image upstream returned status %d for task %s: %s", resp.StatusCode, taskId, string(responseBody)))
 		c.JSON(resp.StatusCode, gin.H{
-			"error": string(responseBody),
+			"error": "upstream_image_request_failed",
 		})
 		return
 	}
@@ -87,8 +94,8 @@ func RelayMidjourneyImage(c *gin.Context) {
 		// 如果无法确定内容类型，则默认为jpeg
 		contentType = "image/jpeg"
 	}
-	// 设置响应的内容类型
-	c.Writer.Header().Set("Content-Type", contentType)
+	// 设置响应的内容类型：与视频代理同一套规则，只允许音视频和图片
+	service.ApplyProxiedMediaContentType(c.Writer.Header(), contentType)
 	// 将图片流式传输到响应体
 	_, err = io.Copy(c.Writer, resp.Body)
 	if err != nil {

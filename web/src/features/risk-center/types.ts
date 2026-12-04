@@ -36,10 +36,18 @@ export type RiskSubject = {
   id: number
   subject_type: RiskScope
   subject_id: number
+  user_id?: number
+  token_id?: number
   username?: string
+  token_name?: string
+  token_masked_key?: string
+  /** 风控状态按（主体，分组）记录，解封也按这个粒度；旧数据可能是空串 */
+  group?: string
   status: 'normal' | 'observe' | 'blocked'
   risk_score: number
   rule_hit_count_24h: number
+  /** 封禁到期时间（unix 秒）；0 表示不会自动解除 */
+  block_until?: number
   last_incident_at?: number
   last_decision?: string
   notes?: string
@@ -187,9 +195,15 @@ export type EnforcementConfig = {
 export type EnforcementCounter = {
   id: number
   username: string
+  email?: string
+  /** 账号状态：1 启用 / 2 禁用 */
+  status?: number
   enforcement_hit_count_risk: number
   enforcement_hit_count_moderation: number
+  enforcement_window_start_at?: number
   enforcement_last_hit_at: number
+  /** 被执行层自动封禁的时间（unix 秒）；0 表示没有被自动封禁 */
+  enforcement_auto_banned_at?: number
 }
 
 export type EnforcementIncident = {

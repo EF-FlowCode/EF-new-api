@@ -39,6 +39,7 @@ import {
 } from '@/components/ui/sheet'
 import { Switch } from '@/components/ui/switch'
 import { JsonCodeEditor } from '@/components/json-code-editor'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOptions } from '../hooks/use-update-option'
 import { safeJsonParseWithValidation } from '../utils/json-parser'
@@ -847,19 +848,16 @@ export function PaymentSettingsSection({
                     />
                   </div>
 
-                  <Button
+                  <SettingsSaveButton
                     type='button'
+                    untracked
                     onClick={(e) => {
                       e.preventDefault()
                       e.stopPropagation()
                       saveGeneralSettings()
                     }}
-                    disabled={updateOptions.isPending}
-                  >
-                    {updateOptions.isPending
-                      ? t('Saving...')
-                      : t('Save general settings')}
-                  </Button>
+                    isSaving={updateOptions.isPending}
+                  />
                 </div>
 
                 <div
@@ -970,19 +968,16 @@ export function PaymentSettingsSection({
                     />
                   </div>
 
-                  <Button
+                  <SettingsSaveButton
                     type='button'
+                    untracked
                     onClick={(e) => {
                       e.preventDefault()
                       e.stopPropagation()
                       saveEpaySettings()
                     }}
-                    disabled={updateOptions.isPending}
-                  >
-                    {updateOptions.isPending
-                      ? t('Saving...')
-                      : t('Save Epay settings')}
-                  </Button>
+                    isSaving={updateOptions.isPending}
+                  />
                 </div>
 
                 <div
@@ -1188,19 +1183,16 @@ export function PaymentSettingsSection({
                     />
                   </div>
 
-                  <Button
+                  <SettingsSaveButton
                     type='button'
+                    untracked
                     onClick={(e) => {
                       e.preventDefault()
                       e.stopPropagation()
                       saveStripeSettings()
                     }}
-                    disabled={updateOptions.isPending}
-                  >
-                    {updateOptions.isPending
-                      ? t('Saving...')
-                      : t('Save Stripe settings')}
-                  </Button>
+                    isSaving={updateOptions.isPending}
+                  />
                 </div>
 
                 <div
@@ -1369,19 +1361,16 @@ export function PaymentSettingsSection({
                     )}
                   />
 
-                  <Button
+                  <SettingsSaveButton
                     type='button'
+                    untracked
                     onClick={(e) => {
                       e.preventDefault()
                       e.stopPropagation()
                       saveCreemSettings()
                     }}
-                    disabled={updateOptions.isPending}
-                  >
-                    {updateOptions.isPending
-                      ? t('Saving...')
-                      : t('Save Creem settings')}
-                  </Button>
+                    isSaving={updateOptions.isPending}
+                  />
                 </div>
               </form>
             </Form>

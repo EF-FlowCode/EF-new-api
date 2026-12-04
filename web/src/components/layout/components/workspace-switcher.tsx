@@ -1,9 +1,13 @@
 import * as React from 'react'
-import { Link, useNavigate, useLocation } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { ChevronsUpDown, Home } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAuthStore } from '@/stores/auth-store'
 import { ROLE } from '@/lib/roles'
+import {
+  switchWorkspace,
+  useActiveWorkspaceId,
+} from '@/hooks/use-active-workspace'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import {
@@ -20,8 +24,8 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from '@/components/ui/sidebar'
-import { useWorkspace } from '../context/workspace-context'
-import { getWorkspaceByPath, WORKSPACE_IDS } from '../lib/workspace-registry'
+import { WORKSPACE_IDS } from '../lib/workspace-registry'
+import { canUseAdminWorkspace } from '../lib/workspace-resolution'
 import { type Workspace } from '../types'
 
 type WorkspaceSwitcherProps = {
@@ -44,7 +48,6 @@ export function WorkspaceSwitcher({
 }: WorkspaceSwitcherProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const { pathname } = useLocation()
   const { isMobile } = useSidebar()
   const { status } = useStatus()
   const { logo } = useSystemConfig()
@@ -52,10 +55,10 @@ export function WorkspaceSwitcher({
   // 里有 SUPPORT 也能用的项（Users / Ticket Admin），所以门槛降到 ROLE.SUPPORT；
   // 真正"只有 super admin 能用"的项由各 nav item 的 minRole 控制（详见
   // app-sidebar.tsx 的过滤逻辑）。
-  const canAccessAdmin = useAuthStore(
-    (state) => (state.auth.user?.role ?? 0) >= ROLE.SUPPORT
+  const canAccessAdmin = useAuthStore((state) =>
+    canUseAdminWorkspace(state.auth.user?.role ?? 0)
   )
-  const { activeWorkspace, setActiveWorkspace } = useWorkspace()
+  const activeWorkspaceId = useActiveWorkspaceId()
 
   // Handle workspace list:
   // 1. Populate first workspace with system info
@@ -81,35 +84,17 @@ export function WorkspaceSwitcher({
     [workspaces, status?.system_name, defaultName, canAccessAdmin]
   )
 
-  // Initialize and synchronize active workspace
-  // Detect from URL first, then sync from activeWorkspace
-  React.useEffect(() => {
-    // Detect which workspace should be active from workspace registry
-    const detectedWorkspace = getWorkspaceByPath(pathname)
-
-    if (detectedWorkspace.id === WORKSPACE_IDS.SYSTEM_SETTINGS) {
-      // Currently in system settings route, should activate System Settings workspace
-      const systemSettingsWorkspace = availableWorkspaces.find(
-        (w) => w.id === WORKSPACE_IDS.SYSTEM_SETTINGS
-      )
-      if (systemSettingsWorkspace) {
-        setActiveWorkspace(systemSettingsWorkspace)
-      }
-    } else {
-      // Currently in main workspace route, should activate main workspace
-      const mainWorkspace =
-        availableWorkspaces.find((w) => w.id === WORKSPACE_IDS.DEFAULT) ||
-        availableWorkspaces[0]
-      if (mainWorkspace) {
-        setActiveWorkspace(mainWorkspace)
-      }
-    }
-  }, [pathname, availableWorkspaces, setActiveWorkspace])
+  // eflow: 当前工作区统一由 useActiveWorkspaceId 判定（路径 + 角色 + 上一次所在的工作区），
+  // 这里不再自己按路径检测、也不再经 context 同步。
+  const activeWorkspace =
+    availableWorkspaces.find((w) => w.id === activeWorkspaceId) ??
+    availableWorkspaces[0]
 
   const handleWorkspaceChange = (workspace: Workspace) => {
-    // Only navigate, let useEffect synchronize workspace state based on new pathname
-    // This avoids race conditions and context loss issues
+    // 显式切换：先记住目标工作区再导航。落地页是共用页面（如 /dashboard）时，
+    // 靠这份记录决定显示哪个工作区的侧栏。
     if (workspace.id === WORKSPACE_IDS.SYSTEM_SETTINGS) {
+      switchWorkspace(WORKSPACE_IDS.SYSTEM_SETTINGS)
       // eflow: 按角色选落地页——Admin(>=10) 跳 /channels 看运营数据，
       // 客服/财务(5-9) 跳 /admin-tickets 直接进工单后台。
       // 原来一律跳 /channels，导致 role<10 的用户切 workspace 就 403。
@@ -120,6 +105,7 @@ export function WorkspaceSwitcher({
         navigate({ to: '/admin-tickets' })
       }
     } else {
+      switchWorkspace(WORKSPACE_IDS.DEFAULT)
       navigate({ to: '/dashboard' })
     }
   }

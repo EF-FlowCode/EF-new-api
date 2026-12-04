@@ -54,7 +54,7 @@ func pluginVideoResponse(task *model.Task) []byte {
 // acceptance. Provider validation/conversion happens only in the pinned script;
 // pricing, reservation, persistence and final settlement remain host-owned.
 func relayPluginTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo, platform constant.TaskPlatform) (result *TaskSubmitResult, taskErr *dto.TaskError) {
-	executor, err := service.NewTaskPluginHTTPExecutorForProxy(info.ChannelSetting.Proxy)
+	executor, err := service.NewTaskPluginHTTPExecutorForChannel(info.ChannelSetting.Proxy, info.ChannelBaseUrl)
 	if err != nil {
 		e := service.TaskErrorWrapperLocal(err, "plugin_proxy_invalid", 400)
 		e.SkipRetry = true

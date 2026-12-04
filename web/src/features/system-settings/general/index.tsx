@@ -2,6 +2,7 @@ import { useParams } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { parseCurrencyDisplayType } from '@/lib/currency'
 import { getDomainTabItems } from '@/components/layout/config/admin-domains'
+import { SettingsLoadFallback } from '../components/settings-load-fallback'
 import { SettingsWorkbench } from '../components/settings-workbench'
 import { useSystemOptions, getOptionValue } from '../hooks/use-system-options'
 import type { GeneralSettings } from '../types'
@@ -11,7 +12,6 @@ import {
 } from './section-registry.tsx'
 
 const defaultGeneralSettings: GeneralSettings = {
-  Notice: '',
   SystemName: 'New API',
   Logo: '',
   Footer: '',
@@ -54,16 +54,17 @@ const defaultGeneralSettings: GeneralSettings = {
 
 export function GeneralSettings() {
   const { t } = useTranslation()
-  const { data, isLoading } = useSystemOptions()
+  const { data, isError, refetch } = useSystemOptions()
   const params = useParams({
     from: '/_authenticated/system-settings/general/$section',
   })
 
-  if (isLoading) {
+  if (!data?.data) {
     return (
-      <div className='flex items-center justify-center py-12'>
-        <div className='text-muted-foreground'>{t('Loading settings...')}</div>
-      </div>
+      <SettingsLoadFallback
+        failed={isError || Boolean(data)}
+        onRetry={() => void refetch()}
+      />
     )
   }
 

@@ -79,14 +79,17 @@ func ChannelPassThroughBody(channel *Channel) bool {
 	return channel != nil && channel.GetSetting().PassThroughBodyEnabled
 }
 
-// declaredRequestPathSupport applies the confirmed protocol set. A declared
-// protocol is native; any other governed protocol falls back to Chat when the
-// channel allows chat and does not pass bodies through, else to the type
-// adaptor's own conversion.
+// declaredRequestPathSupport applies the confirmed protocol states. A declared
+// protocol is native and a rejected one is never served; any other governed
+// protocol falls back to Chat when the channel allows chat and does not pass
+// bodies through, else to the type adaptor's own conversion.
 func declaredRequestPathSupport(channel *Channel, protocol string, requestPath string, modelName string) RequestPathSupport {
 	settings := channel.GetOtherSettings()
 	if settings.AllowsUpstreamProtocol(protocol) {
 		return RequestPathNative
+	}
+	if settings.RejectsUpstreamProtocol(protocol) {
+		return RequestPathUnsupported
 	}
 	if ChannelPassThroughBody(channel) {
 		return RequestPathUnsupported

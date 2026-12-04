@@ -5,10 +5,11 @@ package controller
 // 占着一个 in-flight 请求，吃限流额度还容易在 CF ~100s 边界超时。离线导出改为：
 //   1) 立即入队、立刻返回（「任务已提交，完成后发到邮箱」）；
 //   2) 后台 goroutine 跑查询（放宽到 30w 行 / 120s）→ 拼 ZIP → 发邮件附件。
-// 复用 buildUserLogsExportZip / exportFilename（见 log_export.go）与
+// 复用 buildUserLogsExport / exportFilename（见 log_export.go）与
 // common.SendEmailWithAttachments（见 common/email.go），不引新依赖。
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -81,8 +82,8 @@ func ExportUserLogsAsync(c *gin.Context) {
 	startOfflineExport(c, userLogExportFilterFromQuery(c))
 }
 
-// ExportLogsForUserAsync 超级管理员离线导出指定用户的日志。邮件默认发到发起人自己的
-// 绑定邮箱（不是被导出用户的邮箱）；任务名额按发起的管理员计。
+// ExportLogsForUserAsync 超级管理员离线导出（指定用户或全部用户，可按渠道筛）。邮件默认发到
+// 发起人自己的绑定邮箱（不是被导出用户的邮箱）；任务名额按发起的管理员计。
 func ExportLogsForUserAsync(c *gin.Context) {
 	filter, ok := adminLogExportFilterFromQuery(c)
 	if !ok {
@@ -91,24 +92,39 @@ func ExportLogsForUserAsync(c *gin.Context) {
 	startOfflineExport(c, filter)
 }
 
+// resolveOfflineExportRecipient 决定离线导出邮件的收件人，返回收件地址；不允许时返回给用户的提示。
+//
+// 用户可以填任意收件邮箱（例如财务邮箱），不要求是账号绑定的邮箱；没填就用绑定邮箱。
+// 填写的必须是单个地址：SMTP 发送按 ; 拆收件人，带引号的本地部分也能拆出多个收件人，
+// 不校验的话一个参数就能群发。
+func resolveOfflineExportRecipient(requested, bound string) (recipient string, message string) {
+	requested = strings.TrimSpace(requested)
+	bound = strings.TrimSpace(bound)
+	if requested == "" {
+		if bound == "" {
+			return "", "你尚未绑定邮箱，请先在个人设置绑定邮箱，或在此填写收件邮箱"
+		}
+		return bound, ""
+	}
+	if common.Validate.Var(requested, "required,email") != nil || !isSingleNotificationEmail(requested) {
+		return "", "收件邮箱格式不正确，只能填写一个邮箱地址，请检查后重试"
+	}
+	return requested, ""
+}
+
 // startOfflineExport 解析收件邮箱（发起人的）、为发起人占名额并起后台任务。
 func startOfflineExport(c *gin.Context, filter model.UserLogExportFilter) {
 	requesterId := c.GetInt("id")
 
-	// 收件人：优先用请求里填的 email（需通过格式校验）；为空则回落到发起人的绑定邮箱。
-	recipient := strings.TrimSpace(c.Query("email"))
-	if recipient != "" {
-		if err := common.Validate.Var(recipient, "required,email"); err != nil {
-			common.ApiErrorMsg(c, "收件邮箱格式不正确，请检查后重试")
-			return
-		}
-	} else {
-		bound, err := model.GetUserEmail(requesterId)
-		if err != nil || strings.TrimSpace(bound) == "" {
-			common.ApiErrorMsg(c, "你尚未绑定邮箱，请先在个人设置绑定邮箱，或在此填写收件邮箱")
-			return
-		}
-		recipient = strings.TrimSpace(bound)
+	// 收件人：填了就用填写的单个地址，没填用发起人的绑定邮箱。见 resolveOfflineExportRecipient。
+	bound, err := model.GetUserEmail(requesterId)
+	if err != nil {
+		bound = ""
+	}
+	recipient, message := resolveOfflineExportRecipient(c.Query("email"), bound)
+	if message != "" {
+		common.ApiErrorMsg(c, message)
+		return
 	}
 
 	// 占名额（发起人单任务 + 全局并发），占不到直接拒绝。
@@ -139,25 +155,30 @@ type offlineExportParams struct {
 	filter    model.UserLogExportFilter
 }
 
+// offlineUserLogExportOptions 返回离线导出的口径：30w 行 / 120s（所有批次合计）。
+func offlineUserLogExportOptions() model.UserLogExportOptions {
+	return model.UserLogExportOptions{RowLimit: offlineExportRowLimit, QueryTimeout: offlineExportQueryTimeout}
+}
+
 // runOfflineExport 在后台执行查询 + 拼 ZIP + 发邮件。所有错误只记日志（用户侧已
 // 提示「稍后查收」），不阻塞、不抛给请求方。
 func runOfflineExport(p offlineExportParams) {
 	branding := common.GetBrandingSettings()
-	logs, truncated, err := model.GetUserLogsForExportWithLimit(p.filter, offlineExportRowLimit, offlineExportQueryTimeout)
+	export, err := buildUserLogsExport(p.filter, offlineUserLogExportOptions())
 	if err != nil {
+		var packErr *userLogsExportPackError
+		if errors.As(err, &packErr) {
+			common.SysError(fmt.Sprintf("offline export: build zip failed for user %d: %s", p.filter.UserId, err.Error()))
+			_ = common.SendEmail("离线导出失败", p.recipient,
+				"很抱歉，本次离线导出打包失败，请稍后重试或缩小时间范围。")
+			return
+		}
 		common.SysError(fmt.Sprintf("offline export: query failed for user %d: %s", p.filter.UserId, err.Error()))
 		_ = common.SendEmail("离线导出失败", p.recipient,
 			"很抱歉，本次离线导出生成失败（查询超时或数据量过大）。请缩小时间范围后重试。")
 		return
 	}
-
-	zipBytes, err := buildUserLogsExportZip(logs, truncated)
-	if err != nil {
-		common.SysError(fmt.Sprintf("offline export: build zip failed for user %d: %s", p.filter.UserId, err.Error()))
-		_ = common.SendEmail("离线导出失败", p.recipient,
-			"很抱歉，本次离线导出打包失败，请稍后重试或缩小时间范围。")
-		return
-	}
+	zipBytes := export.zip
 
 	rangeText := exportRangeText(p.filter.StartTimestamp, p.filter.EndTimestamp)
 
@@ -166,18 +187,18 @@ func runOfflineExport(p offlineExportParams) {
 		common.SysError(fmt.Sprintf("offline export: zip too large (%d bytes) for user %d", len(zipBytes), p.filter.UserId))
 		body := fmt.Sprintf(
 			"您本次导出（%s，共 %d 条记录）打包后约 %.1f MB，超过邮件附件上限，无法发送。<br/>请缩小时间范围分批导出。",
-			rangeText, len(logs), float64(len(zipBytes))/1024/1024)
+			rangeText, export.rows, float64(len(zipBytes))/1024/1024)
 		_ = common.SendEmail("离线导出文件过大", p.recipient, body)
 		return
 	}
 
-	filename := exportFilename(p.filter.UserId, p.filter.StartTimestamp, p.filter.EndTimestamp)
+	filename := exportFilename(p.filter)
 	body := fmt.Sprintf(
 		"您好，<br/><br/>您申请的使用日志离线导出已生成（%s，共 %d 条记录）。<br/>"+
 			"附件为 ZIP 压缩包，内含两份 CSV：<b>使用明细.csv</b>（逐条调用记录）与 <b>消费汇总.csv</b>（按模型聚合 + 总计），"+
 			"均为 UTF-8 BOM，Excel 可直接打开。<br/>",
-		rangeText, len(logs))
-	if truncated {
+		rangeText, export.rows)
+	if export.truncated {
 		body += fmt.Sprintf("<br/>注：本次数据已达单次导出上限 %d 条，仅含时间最早的部分，请缩小时间范围分批导出。<br/>", offlineExportRowLimit)
 	}
 	body += "<br/>—— " + branding.SystemName

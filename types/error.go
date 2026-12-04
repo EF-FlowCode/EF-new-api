@@ -59,6 +59,9 @@ const (
 	ErrorCodeConvertRequestFailed  ErrorCode = "convert_request_failed"
 	ErrorCodeAccessDenied          ErrorCode = "access_denied"
 	ErrorCodeUserModelRateLimited  ErrorCode = "user:model_rate_limited"
+	// eflow: the client (or the gateway in front of us) went away before the
+	// request finished; same meaning as nginx's 499.
+	ErrorCodeClientClosedRequest ErrorCode = "client_closed_request"
 
 	// request error
 	ErrorCodeBadRequestBody ErrorCode = "bad_request_body"
@@ -430,6 +433,26 @@ func IsSkipRetryError(err *NewAPIError) bool {
 	}
 
 	return err.IsSkipRetry()
+}
+
+// StatusClientClosedRequest is nginx's non-standard 499 "client closed request".
+const StatusClientClosedRequest = 499
+
+// NewClientClosedRequestError wraps the failure of an attempt whose client
+// already went away. It is never retried and never written to the error log:
+// it says nothing about the channel.
+func NewClientClosedRequestError(cause error) *NewAPIError {
+	err := errors.New("client closed request")
+	if cause != nil {
+		err = fmt.Errorf("client closed request: %w", cause)
+	}
+	return NewErrorWithStatusCode(err, ErrorCodeClientClosedRequest, StatusClientClosedRequest,
+		ErrOptionWithSkipRetry(), ErrOptionWithNoRecordErrorLog())
+}
+
+// IsClientClosedRequestError reports whether err was built by NewClientClosedRequestError.
+func IsClientClosedRequestError(err *NewAPIError) bool {
+	return err != nil && err.errorCode == ErrorCodeClientClosedRequest
 }
 
 func ErrOptionWithSkipRetry() NewAPIErrorOptions {

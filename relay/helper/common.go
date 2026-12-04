@@ -13,6 +13,7 @@ import (
 	"eflow.local/new-api/dto"
 	gopool "eflow.local/new-api/internal/drainpool"
 	"eflow.local/new-api/logger"
+	relaycommon "eflow.local/new-api/relay/common"
 	"eflow.local/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -176,6 +177,9 @@ func FlushWriter(c *gin.Context) (err error) {
 	}
 
 	if requestContextDone(c) {
+		if relaycommon.UsageGraceActive(c) {
+			return nil
+		}
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
@@ -206,6 +210,17 @@ func requestContextDone(c *gin.Context) bool {
 	return c != nil && c.Request != nil && c.Request.Context().Err() != nil
 }
 
+// clientWriteClosed reports whether a write to the client must not happen
+// because the client is gone. skip is true during the usage grace: the stream
+// is then read for billing only and the write counts as done, so the handler
+// keeps parsing instead of failing the response.
+func clientWriteClosed(c *gin.Context) (closed bool, skip bool) {
+	if !requestContextDone(c) {
+		return false, false
+	}
+	return true, relaycommon.UsageGraceActive(c)
+}
+
 func SetEventStreamHeaders(c *gin.Context) {
 	// 检查是否已经设置过头部
 	if _, exists := c.Get("event_stream_headers_set"); exists {
@@ -220,7 +235,7 @@ func SetEventStreamHeaders(c *gin.Context) {
 	c.Writer.Header().Set("Connection", "keep-alive")
 	c.Writer.Header().Set("Transfer-Encoding", "chunked")
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
-	c.Writer = &streamResponseWriter{ResponseWriter: c.Writer}
+	c.Writer = &streamResponseWriter{ResponseWriter: c.Writer, request: c}
 }
 
 func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
@@ -250,7 +265,10 @@ func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
 }
 
 func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
-	if requestContextDone(c) {
+	if closed, skip := clientWriteClosed(c); closed {
+		if skip {
+			return nil
+		}
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
@@ -268,7 +286,10 @@ func StringData(c *gin.Context, str string) error {
 		return errors.New("context or writer is nil")
 	}
 
-	if requestContextDone(c) {
+	if closed, skip := clientWriteClosed(c); closed {
+		if skip {
+			return nil
+		}
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 

@@ -3,7 +3,7 @@ param()
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-. (Join-Path $PSScriptRoot 'scripts\menu-actions.ps1')
+. (Join-Path $PSScriptRoot 'scripts\dev\menu-actions.ps1')
 
 $actions = @(Get-ProjectMenuActions)
 while ($true) {

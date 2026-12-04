@@ -7,7 +7,7 @@ export const meta = {
     en: "Shengshu Vidu video generation (text-to-video, image-to-video, first-and-last-frame, and reference-to-video)",
     zh: "生数 Vidu 视频生成（文生视频、图生视频、首尾帧、参考生视频）",
   },
-  version: "1.0.2",
+  version: "1.0.3",
   author: { name: "QuantumNous" },
   channelTypes: [52],
   models: ["viduq2", "viduq1", "vidu2.0", "vidu1.5"],
@@ -226,17 +226,13 @@ export function buildSubmitRequest(ctx) {
   let model = ctx.upstreamModel || "viduq1";
   if (action === "reference_to_video" && model.includes("viduq2")) model = "viduq2";
   const images = Array.isArray(req.images) ? req.images.map(filePlaceholder) : null;
-  const body = Object.assign(
-    {
-      model: model,
-      images: images,
-      prompt: req.prompt || null,
-      duration: outboundDuration(req, model),
-      resolution: outboundResolution(req, model),
-      movement_amplitude: "auto",
-    },
-    metadata
-  );
+  // metadata carries the other Vidu fields and cannot replace the billed
+  // model, duration and resolution.
+  const body = Object.assign({ images: images, prompt: req.prompt || null, movement_amplitude: "auto" }, metadata, {
+    model: model,
+    duration: outboundDuration(req, model),
+    resolution: outboundResolution(req, model),
+  });
   delete body.action;
   if (!body.prompt) delete body.prompt;
   if (!body.bgm) delete body.bgm;

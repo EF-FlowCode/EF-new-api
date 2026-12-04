@@ -9,6 +9,7 @@ const PRICE_FIELDS = [
   ['cacheReadPrice', 'Cache read price', '0.3', false],
   ['cacheCreatePrice', 'Cache write price (5m)', '3.75', false],
   ['cacheCreate1hPrice', 'Cache write price (1h)', '6', false],
+  ['cacheCreate12hPrice', 'Cache write price (12h)', '', false],
   ['imageInputPrice', 'Image input price', '', false],
   ['imageOutputPrice', 'Image output price', '', false],
   ['audioInputPrice', 'Audio input price', '', false],

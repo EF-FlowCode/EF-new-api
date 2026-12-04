@@ -6,9 +6,14 @@ import { useAuthStore } from '@/stores/auth-store'
 import { ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
 import { useLayout } from '@/context/layout-provider'
+import {
+  switchWorkspace,
+  useActiveWorkspaceId,
+  useRememberWorkspaceOnNavigation,
+} from '@/hooks/use-active-workspace'
 import { useNotifications } from '@/hooks/use-notifications'
-import { useSidebarConfig } from '@/hooks/use-sidebar-config'
 import { useSidebarData } from '@/hooks/use-sidebar-data'
+import { useVisibleNavGroups } from '@/hooks/use-visible-nav-groups'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -21,22 +26,15 @@ import {
   useSidebar,
 } from '@/components/ui/sidebar'
 import { NotificationPopover } from '@/components/notification-popover'
-import {
-  getNavGroupsForPath,
-  isInWorkspace,
-  WORKSPACE_IDS,
-} from '../lib/workspace-registry'
+import { WORKSPACE_IDS } from '../lib/workspace-registry'
 import type { NavGroup as NavGroupType, NavItem } from '../types'
 import { NavGroup } from './nav-group'
 import { WorkspaceSwitcher } from './workspace-switcher'
 
 /**
  * Application sidebar component
- * Fetches corresponding navigation menu from workspace registry based on current path
- * Dynamically filters navigation items based on backend SidebarModulesAdmin configuration
- *
- * Automatically matches workspace configuration for current path through workspace registry system
- * Adding new workspaces only requires registration in workspace-registry.ts
+ * 显示当前工作区的导航菜单。工作区由 useActiveWorkspaceId 判定（路径 + 角色 +
+ * 上一次所在的工作区），菜单按 hooks/use-visible-nav-groups.ts 的规则过滤。
  */
 function filterNavGroupsByQuery(
   groups: NavGroupType[],
@@ -106,6 +104,7 @@ function AdminEntryButton() {
   // 落地页与 workspace 切换器一致：管理员进渠道，客服/财务进工单后台（/channels 要 ADMIN）
   const role = useAuthStore((s) => s.auth.user?.role ?? 0)
   const target = role >= ROLE.ADMIN ? '/channels' : '/admin-tickets'
+  // 落地页是管理端专属路径，点击时仍显式切换并记住：之后进共用页面沿用管理工作区
   return (
     <Button
       asChild
@@ -114,7 +113,10 @@ function AdminEntryButton() {
       className={collapsed ? 'w-full' : 'w-full justify-start gap-2'}
       title={t('Admin')}
     >
-      <Link to={target}>
+      <Link
+        to={target}
+        onClick={() => switchWorkspace(WORKSPACE_IDS.SYSTEM_SETTINGS)}
+      >
         <Shield className='size-4 shrink-0' />
         {!collapsed && <span>{t('Admin')}</span>}
       </Link>
@@ -197,64 +199,16 @@ export function AppSidebar() {
   const sidebarData = useSidebarData()
   const [query, setQuery] = useState('')
 
-  // Get navigation group configuration corresponding to current path from workspace registry
-  const allNavGroups = getNavGroupsForPath(pathname, t) || sidebarData.navGroups
-
-  // Filter sidebar navigation items based on backend configuration
-  const configFilteredNavGroups = useSidebarConfig(allNavGroups)
-
-  // eflow: 角色过滤改 item-level——每个 nav item 用 minRole 声明自己的最低门槛
-  //   - 未设置 minRole：登录用户都可见
-  //   - 设置了 minRole：仅 userRole >= minRole 才可见
-  //   - 嵌套的 collapsible item 也按 minRole 过滤其子项
-  // 原来 SUPPORT_ADMIN_URLS 白名单 + group.id === 'admin' 硬编码的过滤逻辑撤掉，
-  // 现在 Admin workspace 的每个 nav item 自己声明 minRole（详见
-  // components/layout/config/system-settings.config.ts）。
-  const roleFilteredNavGroups = useMemo(() => {
-    const role = userRole ?? 0
-    const allowItem = (item: NavItem) =>
-      item.minRole === undefined || role >= item.minRole
-    return configFilteredNavGroups
-      .map((group) => {
-        const items = group.items
-          .map((item) => {
-            if ('items' in item && item.items) {
-              const subs = item.items.filter((s) => allowItem(s))
-              if (subs.length === 0) return null
-              return { ...item, items: subs }
-            }
-            return allowItem(item) ? item : null
-          })
-          .filter((it): it is NavItem => it !== null)
-        return { ...group, items }
-      })
-      .filter((group) => group.items.length > 0)
-  }, [configFilteredNavGroups, userRole])
-
-  // eflow: 访客（未登录）只在侧栏看到公开页入口（模型广场 / 排行榜 / 分组监控 / 关于）
-  // external:true 的外链 (例: 文档站) 也放行——这类链接不受本站鉴权约束
-  const GUEST_VISIBLE_URLS = useMemo(
-    () => new Set<string>(['/pricing', '/leaderboard', '/group-monitoring']),
-    []
-  )
-  const guestFilteredNavGroups = useMemo(() => {
-    if (!isGuest) return roleFilteredNavGroups
-    return roleFilteredNavGroups
-      .map((group) => ({
-        ...group,
-        items: group.items.filter(
-          (item) =>
-            'url' in item &&
-            (GUEST_VISIBLE_URLS.has(item.url ?? '') ||
-              (item as NavItem & { external?: boolean }).external === true)
-        ),
-      }))
-      .filter((group) => group.items.length > 0)
-  }, [isGuest, roleFilteredNavGroups, GUEST_VISIBLE_URLS])
+  // 当前工作区的分组，已按侧栏模块配置 / 角色（minRole）/ 访客公开页过滤，
+  // 与控制台搜索共用同一过滤（详见 hooks/use-visible-nav-groups.ts）。
+  const visibleNavGroups = useVisibleNavGroups()
+  const activeWorkspaceId = useActiveWorkspaceId()
+  // 进入管理端 / 用户端专属页面时记住所在工作区，共用页面（日志、看板等）沿用这份记录
+  useRememberWorkspaceOnNavigation()
 
   const currentNavGroups = useMemo(
-    () => filterNavGroupsByQuery(guestFilteredNavGroups, query),
-    [guestFilteredNavGroups, query]
+    () => filterNavGroupsByQuery(visibleNavGroups, query),
+    [visibleNavGroups, query]
   )
 
   // eflow: 主侧栏 Footer 入口
@@ -264,10 +218,7 @@ export function AppSidebar() {
   //   - 登录 + 已在 admin workspace：仅菜单搜索（避免按钮自指）
   //   - 登录 + 普通用户：仅菜单搜索（看不到 admin 入口）
   const role = userRole ?? 0
-  const inAdminWorkspace = isInWorkspace(
-    pathname,
-    WORKSPACE_IDS.SYSTEM_SETTINGS
-  )
+  const inAdminWorkspace = activeWorkspaceId === WORKSPACE_IDS.SYSTEM_SETTINGS
   const showAdminEntry = !isGuest && role >= ROLE.SUPPORT && !inAdminWorkspace
 
   // 选中项在侧栏底部被 Footer 挡住时滚进可见区

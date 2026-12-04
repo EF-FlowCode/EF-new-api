@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"sort"
@@ -8,8 +10,10 @@ import (
 	"sync"
 	"time"
 
+	"eflow.local/new-api/common"
 	"eflow.local/new-api/model"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/sync/singleflight"
 )
 
 // Public model usage leaderboard. Aggregates the per-model rollups already
@@ -21,6 +25,8 @@ const (
 	modelRankingChartTopN   = 10 // models stacked in the usage chart
 	modelRankingChartMaxDay = 30 // chart window cap (days) for long ranges
 	modelRankingCacheTTL    = 60 * time.Second
+	// eflow: year / all 的聚合范围大（all 扫 quota_data 全表），数据按小时汇总、变化慢，缓存拉长到 10 分钟。
+	modelRankingLongRangeCacheTTL = 10 * time.Minute
 	// eflow: 「今天」按东八区(UTC+8)零点切，而非 UTC 零点——面向国内用户，
 	// 否则北京时间 08:00 前「今天」会落到 UTC 的昨天。其余区间是滚动窗口(now-Nd)，
 	// 与时区无关，无需偏移。
@@ -74,6 +80,10 @@ type modelRankingCached struct {
 var (
 	modelRankingCacheMu sync.Mutex
 	modelRankingCache   = map[string]modelRankingCached{}
+	// 缓存未命中时，同一区间的并发请求共用一次重算。
+	modelRankingFlights singleflight.Group
+	// 测试里替换成桩，避开数据库。
+	modelRankingBuilder = buildModelRankingPayload
 )
 
 var modelRankingValidRanges = map[string]struct{}{
@@ -113,26 +123,67 @@ func GetModelRanking(c *gin.Context) {
 		rangeKey = "week"
 	}
 
-	modelRankingCacheMu.Lock()
-	if cached, ok := modelRankingCache[rangeKey]; ok && time.Since(cached.at) < modelRankingCacheTTL {
-		payload := cached.payload
-		modelRankingCacheMu.Unlock()
-		c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": payload})
-		return
-	}
-	modelRankingCacheMu.Unlock()
-
-	payload, err := buildModelRankingPayload(rangeKey)
+	payload, err := loadModelRankingPayload(rangeKey)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
 		return
 	}
 
-	modelRankingCacheMu.Lock()
-	modelRankingCache[rangeKey] = modelRankingCached{payload: payload, at: time.Now()}
-	modelRankingCacheMu.Unlock()
-
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": payload})
+}
+
+// modelRankingCacheTTLFor 返回某个区间的缓存时长：year / all 跑的是大范围聚合，缓存 10 分钟，其余 60 秒。
+func modelRankingCacheTTLFor(rangeKey string) time.Duration {
+	switch rangeKey {
+	case "year", "all":
+		return modelRankingLongRangeCacheTTL
+	default:
+		return modelRankingCacheTTL
+	}
+}
+
+func cachedModelRankingPayload(rangeKey string) (modelRankingPayload, bool) {
+	modelRankingCacheMu.Lock()
+	defer modelRankingCacheMu.Unlock()
+	cached, ok := modelRankingCache[rangeKey]
+	if !ok || time.Since(cached.at) >= modelRankingCacheTTLFor(rangeKey) {
+		return modelRankingPayload{}, false
+	}
+	return cached.payload, true
+}
+
+// loadModelRankingPayload 先读缓存；未命中时同一区间的并发请求合并成一次重算。
+// eflow: 接口未登录可访问，缓存过期的瞬间不能让每个并发请求各自跑一遍聚合（all 扫 quota_data 全表）。
+func loadModelRankingPayload(rangeKey string) (modelRankingPayload, error) {
+	if payload, ok := cachedModelRankingPayload(rangeKey); ok {
+		return payload, nil
+	}
+	value, err, _ := modelRankingFlights.Do(rangeKey, func() (result any, err error) {
+		// singleflight 在有并发等待者时会把重算里的 panic 放到新 goroutine 里重新抛出，
+		// gin 的 recovery 接不住，整个进程会退出。这里转成普通错误返回。
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				common.SysError(fmt.Sprintf("model ranking rebuild panic: %v", recovered))
+				result, err = modelRankingPayload{}, errors.New("model ranking rebuild failed")
+			}
+		}()
+		// 排队期间上一轮重算可能已经把缓存填上了，再看一眼，避免紧接着重算第二遍。
+		if payload, ok := cachedModelRankingPayload(rangeKey); ok {
+			return payload, nil
+		}
+		payload, err := modelRankingBuilder(rangeKey)
+		if err != nil {
+			return modelRankingPayload{}, err
+		}
+		modelRankingCacheMu.Lock()
+		modelRankingCache[rangeKey] = modelRankingCached{payload: payload, at: time.Now()}
+		modelRankingCacheMu.Unlock()
+		return payload, nil
+	})
+	if err != nil {
+		return modelRankingPayload{}, err
+	}
+	return value.(modelRankingPayload), nil
 }
 
 func buildModelRankingPayload(rangeKey string) (modelRankingPayload, error) {

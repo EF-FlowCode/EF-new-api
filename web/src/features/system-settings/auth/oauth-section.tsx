@@ -19,8 +19,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { FormDirtyIndicator } from '../components/form-dirty-indicator'
-import { FormNavigationGuard } from '../components/form-navigation-guard'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOptions } from '../hooks/use-update-option'
 
@@ -235,16 +234,12 @@ export function OAuthSection({ defaultValues }: OAuthSectionProps) {
 
   return (
     <>
-      <FormNavigationGuard when={form.formState.isDirty} />
-
       <SettingsSection
         title={t('OAuth Integrations')}
         description={t('Configure third-party authentication providers')}
       >
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className='space-y-6'>
-            <FormDirtyIndicator isDirty={form.formState.isDirty} />
-
             <Tabs value={activeTab} onValueChange={setActiveTab}>
               <TabsList className='grid w-full grid-cols-6'>
                 <TabsTrigger value='github'>{t('GitHub')}</TabsTrigger>
@@ -812,9 +807,7 @@ export function OAuthSection({ defaultValues }: OAuthSectionProps) {
             </Tabs>
 
             <div className='flex gap-2'>
-              <Button type='submit' disabled={updateOptions.isPending}>
-                {updateOptions.isPending ? t('Saving...') : t('Save Changes')}
-              </Button>
+              <SettingsSaveButton isSaving={updateOptions.isPending} />
               <Button
                 type='button'
                 variant='outline'

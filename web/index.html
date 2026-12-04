@@ -24,6 +24,23 @@
 
     <meta name="theme-color" content="#efe7d8" />
 
+    <!-- eflow: 按上游 b0a98ac49，首帧前就套上已存主题，避免先闪默认丹霞，Dark Reader 等
+         只在加载时检测一次的扩展也能认出夜阑暗档。与 ThemeProvider 的 cookie 名、主题 slug
+         保持一致（theme-boot-script.test.ts 校验）。 -->
+    <script data-boot="theme">
+      ;(function () {
+        var theme = 'cinnabar'
+        try {
+          var m = document.cookie.match(/(?:^|; )atelier-theme=([^;]*)/)
+          if (m && /^(cinnabar|azure|verdant|violet|frost|midnight)$/.test(m[1]))
+            theme = m[1]
+        } catch (e) {}
+        var root = document.documentElement
+        root.setAttribute('data-theme', theme)
+        if (theme === 'midnight') root.classList.add('dark')
+      })()
+    </script>
+
     <!-- Runs before external bundles; recovery must not depend on their download. -->
     <script>
       <%= resourceRecoveryScript %>

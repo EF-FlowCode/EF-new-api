@@ -2,6 +2,7 @@ import { useParams } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { getDomainTabItems } from '@/components/layout/config/admin-domains'
 import { useSystemOptions, getOptionValue } from '../hooks/use-system-options'
+import { SettingsLoadFallback } from './settings-load-fallback'
 import { SettingsWorkbench } from './settings-workbench'
 
 type SettingsPageProps<
@@ -37,15 +38,16 @@ export function SettingsPage<
   extraArgs = [],
 }: SettingsPageProps<TSettings, TSectionId>) {
   const { t } = useTranslation()
-  const { data, isLoading } = useSystemOptions()
+  const { data, isError, refetch } = useSystemOptions()
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const params = useParams({ from: routePath as any })
 
-  if (isLoading) {
+  if (!data?.data) {
     return (
-      <div className='flex items-center justify-center py-12'>
-        <div className='text-muted-foreground'>{t('Loading settings...')}</div>
-      </div>
+      <SettingsLoadFallback
+        failed={isError || Boolean(data)}
+        onRetry={() => void refetch()}
+      />
     )
   }
 

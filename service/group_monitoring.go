@@ -179,7 +179,12 @@ func computeFilteredErrorCounts(cfg operation_setting.GroupMonitoringSetting, si
 	if err != nil {
 		return nil, fmt.Errorf("fetch error logs: %w", err)
 	}
-	succeeded, err := model.GetMonitoringSuccessfulRequestIds(sinceTs)
+	// 只反查错误行自己的 request_id 有没有成功过，不拉窗口内全部成功请求。
+	requestIds := make([]string, 0, len(rows))
+	for _, r := range rows {
+		requestIds = append(requestIds, r.RequestId)
+	}
+	succeeded, err := model.GetMonitoringSuccessfulRequestIds(sinceTs, requestIds)
 	if err != nil {
 		return nil, fmt.Errorf("fetch successful request ids: %w", err)
 	}
@@ -229,6 +234,33 @@ func countFilteredFinalErrors(cfg operation_setting.GroupMonitoringSetting, rows
 	return result
 }
 
+// monitoringPipelineBatchSize 是批量读桶时每个 Pipeline（一次往返）里的 HGETALL 个数。
+const monitoringPipelineBatchSize = 200
+
+// hgetAllMonitoringBuckets 用 Pipeline 分批读取多个桶，返回值与 keys 等长、按下标一一对应。
+// 读取失败或桶不存在的位置是 nil，调用方按「没有数据」处理，与原先逐 key HGETALL 时一致。
+func hgetAllMonitoringBuckets(ctx context.Context, keys []string) []map[string]string {
+	results := make([]map[string]string, len(keys))
+	for start := 0; start < len(keys); start += monitoringPipelineBatchSize {
+		end := min(start+monitoringPipelineBatchSize, len(keys))
+		pipe := common.RDB.Pipeline()
+		cmds := make([]*redis.StringStringMapCmd, 0, end-start)
+		for _, key := range keys[start:end] {
+			cmds = append(cmds, pipe.HGetAll(ctx, key))
+		}
+		// 整批失败时每条命令都带着错误，下面逐条判断即可。
+		_, _ = pipe.Exec(ctx)
+		for i, cmd := range cmds {
+			vals, err := cmd.Result()
+			if err != nil || len(vals) == 0 {
+				continue
+			}
+			results[start+i] = vals
+		}
+	}
+	return results
+}
+
 func runRedisAggregation(cfg operation_setting.GroupMonitoringSetting) {
 	now := time.Now().Unix()
 	availStart := now - int64(cfg.AvailabilityPeriodMinutes*60)
@@ -253,6 +285,13 @@ func runRedisAggregation(cfg operation_setting.GroupMonitoringSetting) {
 			return
 		}
 
+		// 先筛出本页要读的桶，再用 Pipeline 批量 HGETALL，不逐 key 往返。
+		type scannedBucket struct {
+			ts int64
+			ck channelKey
+		}
+		buckets := make([]scannedBucket, 0, len(keys))
+		bucketKeys := make([]string, 0, len(keys))
 		for _, key := range keys {
 			bucketTs, group, chId, ok := parseMonitoringKey(key)
 			if !ok {
@@ -261,14 +300,17 @@ func runRedisAggregation(cfg operation_setting.GroupMonitoringSetting) {
 			if _, monitored := monitoredSet[group]; !monitored {
 				continue
 			}
+			buckets = append(buckets, scannedBucket{ts: bucketTs, ck: channelKey{Group: group, ChannelId: chId}})
+			bucketKeys = append(bucketKeys, key)
+		}
 
-			vals, err := common.RDB.HGetAll(ctx, key).Result()
-			if err != nil || len(vals) == 0 {
+		for i, vals := range hgetAllMonitoringBuckets(ctx, bucketKeys) {
+			if len(vals) == 0 {
 				continue
 			}
 
 			bd := parseBucketValues(vals)
-			ck := channelKey{Group: group, ChannelId: chId}
+			bucketTs, ck := buckets[i].ts, buckets[i].ck
 
 			if bucketTs >= availStart {
 				agg, ok := channelAvailData[ck]
@@ -338,6 +380,18 @@ func runRedisAggregation(cfg operation_setting.GroupMonitoringSetting) {
 
 	channelStats := make([]*model.ChannelMonitoringStat, 0)
 
+	// 每个渠道的最新桶（判在线用）也改成 Pipeline 一次批量读回，不在下面的循环里逐渠道往返。
+	latestChannels := make([]channelKey, 0, len(channelAvailData))
+	latestKeys := make([]string, 0, len(channelAvailData))
+	for ck := range channelAvailData {
+		latestChannels = append(latestChannels, ck)
+		latestKeys = append(latestKeys, fmt.Sprintf("gm:b:%d:%s:%d", channelLatestBucket[ck], ck.Group, ck.ChannelId))
+	}
+	latestBuckets := make(map[channelKey]map[string]string, len(latestChannels))
+	for i, vals := range hgetAllMonitoringBuckets(ctx, latestKeys) {
+		latestBuckets[latestChannels[i]] = vals
+	}
+
 	for ck, avail := range channelAvailData {
 		stat := &model.ChannelMonitoringStat{
 			GroupName: ck.Group,
@@ -367,10 +421,7 @@ func runRedisAggregation(cfg operation_setting.GroupMonitoringSetting) {
 			stat.AvgFRT = int(avail.FRTSumMs / avail.FRTCount)
 		}
 
-		latestBucket := channelLatestBucket[ck]
-		latestKeys := fmt.Sprintf("gm:b:%d:%s:%d", latestBucket, ck.Group, ck.ChannelId)
-		latestVals, _ := common.RDB.HGetAll(context.Background(), latestKeys).Result()
-		latestBD := parseBucketValues(latestVals)
+		latestBD := parseBucketValues(latestBuckets[ck])
 		stat.IsOnline = latestBD.Total > 0 && (latestBD.Error == 0 || latestBD.Success > 0)
 
 		channelStats = append(channelStats, stat)

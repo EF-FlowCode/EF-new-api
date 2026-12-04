@@ -11,6 +11,7 @@ import (
 	"eflow.local/new-api/plugins"
 	"eflow.local/new-api/relay"
 	management "eflow.local/new-api/service/taskplugin"
+	"eflow.local/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -27,9 +28,9 @@ func TestTaskEntryNativePresentationMySQL(t *testing.T) {
 	require.NoError(t, err)
 	m := management.NewManager(model.SQLTaskPluginStore{DB: func() *gorm.DB { return db }}, map[string]string{"doubao": source})
 	management.Default = m
-	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2-eflow.1", Factory: true, Enabled: true}))
 	path := "/doubao/api/v3/contents/generations/tasks"
-	task, err := m.CreatePluginTask(t.Context(), model.Task{TaskID: "local-task", UserId: 1, ChannelId: 54, Platform: "54", Status: model.TaskStatusSubmitted, Data: []byte(`{"id":"supplier-task"}`), Properties: model.Properties{OriginModelName: "MOVIE", UpstreamModelName: "doubao-seedance-1-0-lite-t2v"}, PrivateData: model.TaskPrivateData{Key: "secret-credential", UpstreamTaskID: "supplier-task", PluginContext: &model.TaskPluginContext{PublicProtocol: "native", NativePath: path, NativeMethod: "POST"}}}, management.TaskVersion{Key: "doubao", Version: "1.0.2", Factory: true})
+	task, err := m.CreatePluginTask(t.Context(), model.Task{TaskID: "local-task", UserId: 1, ChannelId: 54, Platform: "54", Status: model.TaskStatusSubmitted, Data: []byte(`{"id":"supplier-task"}`), Properties: model.Properties{OriginModelName: "MOVIE", UpstreamModelName: "doubao-seedance-1-0-lite-t2v"}, PrivateData: model.TaskPrivateData{Key: "secret-credential", UpstreamTaskID: "supplier-task", PluginContext: &model.TaskPluginContext{PublicProtocol: "native", NativePath: path, NativeMethod: "POST"}}}, management.TaskVersion{Key: "doubao", Version: "1.0.2-eflow.1", Factory: true})
 	require.NoError(t, err)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -70,4 +71,24 @@ func TestTaskEntryNativePresentationMySQL(t *testing.T) {
 	require.Equal(t, 200, rec.Code)
 	require.Contains(t, rec.Body.String(), "BILLING_PENDING")
 	require.NotContains(t, rec.Body.String(), "supplier-task")
+
+	// A settled native status keeps the Ark shape but serves the video through
+	// the site proxy: the provider link reveals the supplier and expires.
+	task.Status = model.TaskStatusSuccess
+	task.Data = []byte(`{"id":"supplier-task","status":"succeeded","content":{"video_url":"https://supplier.invalid/v.mp4?token=x","last_frame_url":"https://supplier.invalid/f.png"},"resolution":"480p"}`)
+	require.NoError(t, db.Save(task).Error)
+	oldServer := system_setting.GetServerAddress()
+	t.Cleanup(func() { _ = system_setting.UpdateServerSettings(map[string]string{"ServerAddress": oldServer}) })
+	require.NoError(t, system_setting.UpdateServerSettings(map[string]string{"ServerAddress": "https://site.example/"}))
+	n := &management.NativeRequest{Method: "GET", Path: path + "/local-task"}
+	_, err = m.ResolveNativeRequest(t.Context(), n)
+	require.NoError(t, err)
+	rec = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest("GET", n.Path, nil)
+	common.SetContextKey(c, constant.ContextKeyUserId, 1)
+	c.Set(management.NativeQueryContextKey, n)
+	RelayNativeTask(c)
+	require.Equal(t, 200, rec.Code)
+	require.JSONEq(t, `{"id":"local-task","status":"succeeded","content":{"video_url":"https://site.example/v1/videos/local-task/content"},"resolution":"480p"}`, rec.Body.String())
 }

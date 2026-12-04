@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"strings"
 
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/model"
 	host "eflow.local/new-api/relay/channel/task/jsplugin"
+	"eflow.local/new-api/setting/system_setting"
 	"gorm.io/gorm"
 )
 
@@ -93,7 +95,11 @@ func PublicTaskView(task *model.Task) (map[string]any, map[string]any) {
 		data, status = map[string]any{}, model.TaskStatusInProgress
 	}
 	view := map[string]any{"task_id": task.TaskID, "status": status, "progress": task.Progress, "created_at": task.CreatedAt, "updated_at": task.UpdatedAt, "finish_time": task.FinishTime, "fail_reason": task.FailReason, "data": data, "properties": map[string]any{"origin_model_name": task.Properties.OriginModelName, "upstream_model_name": task.Properties.UpstreamModelName}}
-	ctx := map[string]any{"model": task.Properties.OriginModelName, "upstreamModel": task.Properties.UpstreamModelName, "publicTaskId": task.TaskID, "artifacts": map[string]any{"video": map[string]any{"url": "/v1/videos/" + url.PathEscape(task.TaskID) + "/content"}}}
+	videoPath := "/v1/videos/" + url.PathEscape(task.TaskID) + "/content"
+	// eflow: absoluteUrl lets native renderers replace a provider download link
+	// with the owner-authenticated site proxy without hiding the relative form.
+	videoArtifact := map[string]any{"url": videoPath, "absoluteUrl": strings.TrimRight(system_setting.GetServerAddress(), "/") + videoPath}
+	ctx := map[string]any{"model": task.Properties.OriginModelName, "upstreamModel": task.Properties.UpstreamModelName, "publicTaskId": task.TaskID, "artifacts": map[string]any{"video": videoArtifact}}
 	return ctx, view
 }
 

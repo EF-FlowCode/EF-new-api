@@ -24,7 +24,7 @@ func geminiJSONSchemaMeta(supported bool) *convmeta.Values {
 // parametersJsonSchema / responseJsonSchema where the upstream accepts them,
 // and is cleaned as before where it does not (Gemini API v1).
 func TestChatToGeminiKeepsJSONSchemaConstraints(t *testing.T) {
-	params := map[string]any{"type": "object", "properties": map[string]any{"mode": map[string]any{"const": "fast"}}}
+	params := json.RawMessage(`{"type":"object","properties":{"mode":{"const":"fast"}}}`)
 	responseFormat := &dto.ResponseFormat{Type: "json_schema", JsonSchema: json.RawMessage(`{"name":"o","schema":{"type":["object","null"]}}`)}
 	request := dto.GeneralOpenAIRequest{
 		Model:          "gemini-3.7-flash",

@@ -2,13 +2,16 @@ package taskplugin
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/pkg/jsplugin"
 	host "eflow.local/new-api/relay/channel/task/jsplugin"
+	"eflow.local/new-api/setting/billing_setting"
 )
 
 // Schema readiness is independent of operational enable switches. This is used
@@ -35,7 +38,7 @@ func (m *Manager) OfflineTaskPricingUsage(ctx context.Context, channels []model.
 			}
 			profile := model.BillingUsageInfo{Status: "unavailable", UnresolvedTargets: true}
 			if failures[ch.Id] == "" && model.TaskPluginKeyForChannel(ch.Type) == b.Key {
-				tail, declared, err := declaredPricingTarget(handles[ch.Id], name, ch.ModelMapping)
+				tail, declared, err := declaredTarget(handles[ch.Id].Meta().Models, name, ch.ModelMapping, editablePriced)
 				if err == nil && !declared {
 					continue
 				}
@@ -93,16 +96,65 @@ func (m *Manager) fixedPricingHandles(ctx context.Context, state model.TaskPlugi
 }
 
 func declaredPricingTarget(h *host.Handle, name string, mapping *string) (string, bool, error) {
-	return declaredTarget(h.Meta().Models, name, mapping)
+	meta := h.Meta()
+	return declaredTarget(meta.Models, name, mapping, livePriced(meta.Key))
 }
 
-func declaredTarget(models []string, name string, mapping *string) (string, bool, error) {
+// pricedFunc reports whether a model name has an explicit task rule for the
+// plugin in question. It decides which undeclared names a "*" binding accepts.
+type pricedFunc func(name string) bool
+
+func livePriced(plugin string) pricedFunc {
+	return func(name string) bool { return billing_setting.HasPluginTaskRule(plugin, name) }
+}
+
+// documentPriced reads a candidate pricing document, so a rule being saved is
+// schema-checked against the binding it opts into.
+func documentPriced(document model.ModelPricingConfig, plugin string) pricedFunc {
+	return func(name string) bool {
+		raw := document.Models[name]["task_expressions"]
+		if len(raw) == 0 {
+			return false
+		}
+		var rules map[string]json.RawMessage
+		return json.Unmarshal(raw, &rules) == nil && len(rules[plugin]) > 0
+	}
+}
+
+// editablePriced lets the pricing editor offer a task rule for any name of a
+// "*" binding; it never authorizes a request.
+func editablePriced(string) bool { return true }
+
+func declaredTarget(models []string, name string, mapping *string, priced pricedFunc) (string, bool, error) {
 	tail, ok := mappedUsageModel(name, mapping)
 	if !ok {
 		return "", false, fmt.Errorf("invalid_model_mapping")
 	}
+	if tail == jsplugin.AnyModel {
+		return "", false, nil
+	}
 	canonical, found := boundModelName(models, tail)
+	if !found && anyModelTarget(models, tail, priced, name) {
+		return tail, true, nil
+	}
 	return canonical, found, nil
+}
+
+// anyModelTarget accepts an undeclared tail through a "*" declaration only when
+// the advertised or mapped name has an explicit task rule for the plugin. The
+// rule is the opt-in: other names on the same channel (chat models on a shared
+// VolcEngine channel) stay ordinary models, and an unpriced name never becomes
+// a task that could not be billed.
+func anyModelTarget(models []string, tail string, priced pricedFunc, pricingNames ...string) bool {
+	if tail == "" || tail == jsplugin.AnyModel || priced == nil || !slices.Contains(models, jsplugin.AnyModel) {
+		return false
+	}
+	for _, name := range append(pricingNames, tail) {
+		if name != "" && priced(name) {
+			return true
+		}
+	}
+	return false
 }
 
 // Config validation uses exactly the same explicit-rule selection as requests.
@@ -143,7 +195,7 @@ func (m *Manager) ValidatePricingTargets(ctx context.Context, document model.Mod
 			if name == "" {
 				continue
 			}
-			tail, found, err := declaredPricingTarget(handles[ch.Id], name, ch.ModelMapping)
+			tail, found, err := declaredTarget(handles[ch.Id].Meta().Models, name, ch.ModelMapping, documentPriced(document, b.Key))
 			if err != nil {
 				return err
 			}

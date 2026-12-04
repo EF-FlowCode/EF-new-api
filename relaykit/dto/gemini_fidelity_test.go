@@ -29,3 +29,23 @@ func TestGeminiDTOKeepsToolsAndGroundingFields(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, call, string(out))
 }
+
+func TestGeminiDTOKeepsArgonContinuationAndMediaProcessing(t *testing.T) {
+	camel := `{"contents":[{"role":"user","parts":[{"text":"hi","mediaProcessing":{"mode":"fast"}}]}],"generationConfig":{"mediaProcessing":{"mode":"full"}},"continuationToken":"tok"}`
+	var request GeminiChatRequest
+	require.NoError(t, json.Unmarshal([]byte(camel), &request))
+	out, err := json.Marshal(request)
+	require.NoError(t, err)
+	require.JSONEq(t, camel, string(out))
+
+	snake := `{"contents":[{"role":"user","parts":[{"text":"hi","media_processing":{"mode":"fast"}}]}],"generationConfig":{"media_processing":{"mode":"full"}},"continuation_token":"tok"}`
+	var snakeRequest GeminiChatRequest
+	require.NoError(t, json.Unmarshal([]byte(snake), &snakeRequest))
+	out, err = json.Marshal(snakeRequest)
+	require.NoError(t, err)
+	require.JSONEq(t, camel, string(out))
+
+	var candidate GeminiChatCandidate
+	require.NoError(t, json.Unmarshal([]byte(`{"content":{"parts":[]},"finishReason":"CONTINUATION","continuationToken":{"t":1}}`), &candidate))
+	require.JSONEq(t, `{"t":1}`, string(candidate.ContinuationToken))
+}

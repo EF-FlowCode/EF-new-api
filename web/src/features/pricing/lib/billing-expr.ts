@@ -89,11 +89,31 @@ export const BILLING_VARS: BillingVar[] = [
     group: 'cache',
   },
   {
+    // OpenAI 12h prompt cache writes. Without a cc12h price they stay in cc.
+    key: 'cc12h',
+    field: 'cacheCreate12hPrice',
+    tierField: 'cache_create_12h_unit_cost',
+    label: 'Cache create (12h) price',
+    shortLabel: 'Cache Write (12h)',
+    side: 'input',
+    group: 'cache',
+  },
+  {
     key: 'img',
     field: 'imagePrice',
     tierField: 'image_unit_cost',
     label: 'Image input price',
     shortLabel: 'Image In',
+    side: 'input',
+    group: 'media',
+  },
+  {
+    // Cached image input, split from cr and img only when priced.
+    key: 'img_cr',
+    field: 'imageCacheReadPrice',
+    tierField: 'image_cache_read_unit_cost',
+    label: 'Image cache read price',
+    shortLabel: 'Image Cache Read',
     side: 'input',
     group: 'media',
   },
@@ -441,6 +461,7 @@ export const FLAT_TOKEN_BILLING_VARS = [
   'cr',
   'cc',
   'cc1h',
+  'cc12h',
   'img',
   'img_o',
   'ai',
@@ -467,6 +488,28 @@ const FLAT_TOKEN_TERM_REGEX = new RegExp(
   )})\\s*\\*\\s*(${NON_NEGATIVE_NUMERIC_LITERAL_SOURCE})`,
   'g'
 )
+
+const TOKEN_PRICE_VAR_PATTERN = new RegExp(
+  `\\b(?:${BILLING_PRICING_VARS.map((v) => v.key).join('|')})\\b`
+)
+
+/**
+ * True when every tier of an expression charges a fixed amount per request:
+ * no tier price references a token variable, task usage `u()` or a request
+ * `param()` multiplier. Conditions may still read `len`, `p` or request
+ * fields. Mixed expressions count as token-based (upstream f1569d1ea).
+ */
+export function isPerRequestBillingExpr(exprStr: string): boolean {
+  const body = exprStr.replace(/^v\d+:/, '')
+  const calls = findTierCalls(body)
+  if (calls.length === 0) return false
+  return calls.every((call) => {
+    const price = call.bodyExpr.replace(/"(?:[^"\\]|\\.)*"/g, '""')
+    return (
+      !TOKEN_PRICE_VAR_PATTERN.test(price) && !/\b(?:u|param)\s*\(/.test(price)
+    )
+  })
+}
 
 export function parseFlatTokenBillingExpr(
   exprStr: string

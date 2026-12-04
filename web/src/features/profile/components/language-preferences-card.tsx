@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
+import { switchLanguage } from '@/i18n/lazy-locale'
+import i18next from 'i18next'
 import { Languages, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -61,7 +63,16 @@ export function LanguagePreferencesCard(props: LanguagePreferencesCardProps) {
     const previousLanguage = currentLanguage
     setCurrentLanguage(nextLanguage)
     setSaving(true)
-    await i18n.changeLanguage(nextLanguage)
+    // eflow: 非英文语言包按需下载。没取到（或等待期间在别处切了语言）就不保存偏好，下拉框回到原值。
+    const result = await switchLanguage(i18next, nextLanguage)
+    if (result !== 'switched') {
+      setCurrentLanguage(previousLanguage)
+      setSaving(false)
+      if (result === 'failed') {
+        toast.error(t('Page resources could not be loaded'))
+      }
+      return
+    }
 
     try {
       const response = await updateUserLanguage(nextLanguage)

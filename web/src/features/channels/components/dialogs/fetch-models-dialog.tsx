@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Loader2, Search, Info, ChevronDown } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { useModelCatalog } from '@/lib/model-catalog'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -205,8 +206,12 @@ export function FetchModelsDialog({
     isExistingModel(m)
   )
 
-  const newModelsByCategory = categorizeModels(newModels)
-  const existingModelsByCategory = categorizeModels(existingFilteredModels)
+  const catalog = useModelCatalog(fetchedModels, open)
+  const newModelsByCategory = categorizeModels(newModels, catalog.data)
+  const existingModelsByCategory = categorizeModels(
+    existingFilteredModels,
+    catalog.data
+  )
 
   // 厂商分类按 a-z 排序，Other 放最后，便于查找
   const getSortedCategoryEntries = (

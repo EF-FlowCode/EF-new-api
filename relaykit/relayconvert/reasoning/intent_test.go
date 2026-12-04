@@ -173,6 +173,9 @@ func TestValidateGeminiThinkingConfigNormalizesNativeThinkingLevel(t *testing.T)
 		{name: "minimal remains unsupported on gemini-3-pro", model: "gemini-3-pro-preview", level: "minimal", wantErr: true},
 		{name: "uppercase minimal remains unsupported on gemini-3-pro", model: "gemini-3-pro-preview", level: "MINIMAL", wantErr: true},
 		{name: "uppercase minimal remains unsupported on gemini-3.1-pro", model: "gemini-3.1-pro-preview", level: "MINIMAL", wantErr: true},
+		{name: "argon uses thinking levels", model: "gemini-4-argon", level: "high", wantEffort: EffortHigh},
+		{name: "argon accepts low", model: "gemini-4-argon-preview", level: "low", wantEffort: EffortLow},
+		{name: "argon rejects minimal like 3.1 pro", model: "gemini-4-argon", level: "minimal", wantErr: true},
 		{name: "xhigh is not a Gemini level", model: "gemini-3.7-flash", level: "xhigh", wantErr: true},
 		{name: "unknown level", model: "gemini-3.7-flash", level: "ULTRA", wantErr: true},
 	}

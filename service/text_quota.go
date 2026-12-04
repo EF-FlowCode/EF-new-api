@@ -24,14 +24,21 @@ import (
 )
 
 type textQuotaSummary struct {
-	PromptTokens             int
-	CompletionTokens         int
-	TotalTokens              int
-	QuotaDataTokens          int
-	CacheTokens              int
-	CacheCreationTokens      int
-	CacheCreationTokens5m    int
-	CacheCreationTokens1h    int
+	PromptTokens          int
+	CompletionTokens      int
+	TotalTokens           int
+	QuotaDataTokens       int
+	CacheTokens           int
+	CacheCreationTokens   int
+	CacheCreationTokens5m int
+	CacheCreationTokens1h int
+	// CacheCreationTokens12h is the OpenAI 12h subset of CacheCreationTokens.
+	// Ratio billing still prices it at the cache-creation ratio; it is kept
+	// for the log display and for expressions that price cc12h.
+	CacheCreationTokens12h int
+	// ImageCacheTokens is the image cache subset an expression billed at its
+	// img_cr price; it is part of CacheTokens.
+	ImageCacheTokens         int
 	ImageInputTokens         int
 	ImageOutputTokens        int
 	AudioTokens              int
@@ -253,6 +260,9 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 	summary.ImageOutputTokens = usage.CompletionTokenDetails.ImageTokens
 	summary.AudioTokens = usage.PromptTokensDetails.AudioTokens
 	legacyClaudeDerived := isLegacyClaudeDerivedOpenAIUsage(relayInfo, usage)
+	if !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
+		summary.CacheCreationTokens12h = usage.PromptTokensDetails.CacheWrite12hTokens()
+	}
 	isOpenRouterClaudeBilling := relayInfo.ChannelMeta != nil &&
 		relayInfo.ChannelType == constant.ChannelTypeOpenRouter &&
 		summary.IsClaudeUsageSemantic
@@ -420,6 +430,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if originUsage != nil {
 		ObserveChannelAffinityUsageCacheByRelayFormat(ctx, usage, relayInfo.GetFinalRequestRelayFormat())
 	}
+	// eflow: bill a corrected 5m/1h cache-write split (both pricing paths and
+	// the log read the same usage); the reported values go to the log audit.
+	usage, cacheCreationAdjusted := normalizeCacheCreationUsage(relayInfo, usage)
 
 	adminRejectReason := common.GetContextKeyString(ctx, constant.ContextKeyAdminRejectReason)
 	summary := calculateTextQuotaSummary(ctx, relayInfo, usage)
@@ -433,9 +446,11 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
 			tieredUsedVars = billingexpr.UsedVars(snap.ExprString)
 		}
-		tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, BuildTieredTokenParams(usage, summary.IsClaudeUsageSemantic, tieredUsedVars))
+		tieredParams := BuildTieredTokenParams(usage, summary.IsClaudeUsageSemantic, tieredUsedVars)
+		tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, tieredParams)
 		if tieredOk {
 			tieredBillingApplied = true
+			summary.ImageCacheTokens = int(tieredParams.ImgCR)
 			tieredResult = tieredRes
 			summary.Quota = composeTieredTextQuota(relayInfo, summary, tieredQuota, tieredRes)
 		}
@@ -496,6 +511,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if adminRejectReason != "" {
 		other["reject_reason"] = adminRejectReason
 	}
+	if cacheCreationAdjusted != nil {
+		other["cache_creation_adjusted"] = cacheCreationAdjusted
+	}
 	if summary.ImageInputTokens != 0 || summary.ImageOutputTokens != 0 {
 		other["image"] = true
 		// Always write both sides when image details exist. The explicit zero
@@ -541,6 +559,12 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if summary.CacheCreationTokens1h > 0 {
 		other["cache_creation_tokens_1h"] = summary.CacheCreationTokens1h
 		other["cache_creation_ratio_1h"] = summary.CacheCreationRatio1h
+	}
+	if summary.CacheCreationTokens12h > 0 {
+		other["cache_creation_tokens_12h"] = summary.CacheCreationTokens12h
+	}
+	if summary.ImageCacheTokens > 0 {
+		other["image_cache_tokens"] = summary.ImageCacheTokens
 	}
 	cacheWriteTokens := cacheWriteTokensTotal(summary)
 	if cacheWriteTokens > 0 {

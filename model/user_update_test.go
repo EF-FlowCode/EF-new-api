@@ -31,7 +31,7 @@ func TestUserUpdateDoesNotOverwriteConcurrentAccountingOrTokenChanges(t *testing
 	setupUserUpdateTestState(t)
 
 	user := User{
-		Id: 1, Username: "quota-race-user", Password: "password", DisplayName: "before",
+		Id: 1, Username: "quota-race-user", Password: "password", DisplayName: "before", Email: "before@example.com",
 		Status: common.UserStatusEnabled, Quota: 1000, UsedQuota: 20, RequestCount: 3,
 		AffCount: 2, AffQuota: 800, AffHistoryQuota: 1200,
 	}
@@ -49,6 +49,7 @@ func TestUserUpdateDoesNotOverwriteConcurrentAccountingOrTokenChanges(t *testing
 		"aff_quota":     gorm.Expr("aff_quota - ?", 500),
 		"aff_history":   gorm.Expr("aff_history + ?", 500),
 		"access_token":  "rotated-token",
+		"email":         "rebound@example.com",
 	}).Error)
 
 	staleUser.DisplayName = "after"
@@ -64,6 +65,7 @@ func TestUserUpdateDoesNotOverwriteConcurrentAccountingOrTokenChanges(t *testing
 	assert.Equal(t, 300, got.AffQuota)
 	assert.Equal(t, 1700, got.AffHistoryQuota)
 	assert.Equal(t, "rotated-token", got.GetAccessToken())
+	assert.Equal(t, "rebound@example.com", got.Email, "a stale snapshot must not restore the old email")
 }
 
 func TestUpdateUserAccessTokenOnlyUpdatesAccessToken(t *testing.T) {

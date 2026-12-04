@@ -4,6 +4,8 @@
 
 本项目只保留一套名为 `new-api` 的 Docker Compose 开发环境。后端和基础设施在 Docker 中运行，前端使用 Rsbuild 开发服务器热更新。
 
+目录与内部脚本位置见[仓库目录地图](repository-layout.md)和[脚本导航](../../scripts/README.md)。根 `makefile` 是现行入口的快捷方式：默认仅显示帮助，`make start-backend` / `make dev-api` 调用 `dev.ps1 -BackendOnly -NoBuild`，`make dev` 调用 `dev.ps1`，`make build` 调用 `local.ps1 build`。旧 `build-frontend` / `dev-web` 目标已弃用。所有构建、检查和服务启停仍需具备相应授权。
+
 Jev / TypeSafe 的可选独立协议中间件见 [SystemOne 独立中间件](../guides/systemone-proxy.md)。它通过现有 Chat 渠道复用网关，不需要数据库迁移或改动前端。
 
 ## 启动
@@ -71,11 +73,17 @@ scripts/docker-check.sh sync
 export MSYS_NO_PATHCONV=1
 docker run --rm -v newapi-src:/src -v newapi-web-modules:/src/web/node_modules \
   -v newapi-bun-cache:/root/.bun/install/cache -w /src/web \
-  oven/bun:1.4.0@sha256:5ff609364c049b54eb0ff560ec96319729a972078ef2c755d758f0c6ef89c2d6 \
+  oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d \
   sh -c 'bun install --frozen-lockfile && bun test src/features/usage-refunds/lib/refunds.test.ts'
 ```
 
 第一次安装依赖会产生下载成本；已有依赖使用持久缓存。本文只说明入口，不表示所有列出的检查已对当前工作区执行。
+
+### API Key 表格选择与删除
+
+API Key 勾选仅属于当前页及当前排序、搜索、状态筛选范围。切换范围会清空勾选；数据加载或后台刷新期间禁用新勾选及批量操作，但仍可清除已有勾选。行身份使用稳定的 Key ID，不使用页内序号。批量删除确认框显示 Key 名称和 ID，并冻结本次目标，后台列表变化不会替换待删除的 Key；删除请求返回前不能关闭确认框。
+
+真实组件回归位于 `web/tests/api-keys-selection.tsx`，浏览器驱动位于 `web/tests/api-keys-selection.test.cjs`。从仓库根目录用 Git Bash 执行 `scripts/docker-check.sh api-keys-test`：同步到 Linux 命名卷后，在固定 Bun 容器内做类型检查和相关文件 ESLint，将夹具转译到 `/src/.api-keys-selection-test`，再用已有 `new-api-release-ui:pw1.58.2` 镜像运行驱动；缺少该镜像时直接失败，不会自动构建。该夹具使用模拟 API，只覆盖选择与确认行为，不代表生产 API 或完整发布验收。
 
 ### 任务结构化定价的定向回归
 
@@ -87,7 +95,7 @@ docker run --rm -v newapi-src:/src -v newapi-web-modules:/src/web/node_modules \
 
 ## 任务完整 HTTP 本地验收
 
-`scripts/task-http-acceptance.sh <已构建的候选镜像>` 验证实际应用及 worker，通过登录会话、API Token、正式 `/v1/videos`、`/v1/responses`、`/v1/tasks/doubao` 和 Root 管理接口进入业务代码。构建和服务启停必须事先授权；镜像需要包含真实前端产物，不能使用 `docker-check.sh go-build` 的占位页面。测试驱动、浏览器和模拟供应商均在已有 `new-api-release-ui:pw1.58.2` 工具镜像运行，不在宿主机执行 Node，也不 bind mount Windows 源码。
+`scripts/checks/ui/task-http-acceptance.sh <已构建的候选镜像>` 验证实际应用及 worker，通过登录会话、API Token、正式 `/v1/videos`、`/v1/responses`、`/v1/tasks/doubao` 和 Root 管理接口进入业务代码。构建和服务启停必须事先授权；镜像需要包含真实前端产物，不能使用 `docker-check.sh go-build` 的占位页面。测试驱动、浏览器和模拟供应商均在已有 `new-api-release-ui:pw1.58.2` 工具镜像运行，不在宿主机执行 Node，也不 bind mount Windows 源码。
 
 入口经 `docker-check.sh sync` 将脚本同步到 Linux 卷，每次创建独立的 `newapi-task-http-*` MySQL、Redis、应用、worker 和模拟供应商。网络为 Docker internal，无宿主端口映射；只使用合成用户、价格和凭据。模拟服务固定返回任务 ID／用量／结果，应用 API、资金事务及轮询不使用替身。
 
@@ -122,17 +130,23 @@ docker run --rm -v newapi-src:/src -v newapi-web-modules:/src/web/node_modules \
 
 本次只覆盖 Alibaba／Doubao 两个内置插件和三类合成价格，未运行真实供应商、线上全部价格 baseline 升级、并发压力或全部 provider 的完整 HTTP 验收。全部测试容器已停止，最终原始证据在本机忽略目录 `.releases/validation/newapi-task-http-20261004-105815/`；报告含 15 项结果、镜像身份、真实页面截图和容器最终状态。
 
+## 模型资料局部验收
+
+`scripts/docker-check.sh catalog-test` 使用固定 Bun 和已有 Playwright 镜像校验图标清单、运行资料解析前端单元、局部 ESLint，并转译独立组件页做浏览器行为验证。不启动应用或数据库，不连接模型供应商；缺少浏览器镜像时报错，不自动构建。后端使用 `scripts/docker-check.sh go-test ./internal/modelcatalog ./model ./controller -run Catalog -count=1`。类型检查可在同一源码卷内执行 `bunx tsc --noEmit -p tsconfig.catalog-check.json`；验证边界见统一模型资料记录。
+
+升级 `@lobehub/icons` 后，在 Docker 内运行 `bun scripts/catalog-icon-manifest.mjs --write` 并取回 `internal/modelcatalog/icon-manifest.txt`，随后重跑 `catalog-test`。自定义品牌上传 PNG/JPEG 不需要更新清单。
+
 ## 任务价格核对表单局部验收
 
 从仓库根目录用 Git Bash 执行 `scripts/docker-check.sh task-review-test`。沿用 Linux 源码卷、固定 Bun 和已有 Playwright 镜像，运行类型检查、核对表单局部 lint，再转译隔离组件页并验证五个浏览器场景：Token 快照只读／已就绪／非法快照、旧固定价格及缺失历史价格。HTTP 由 fixture 模拟，不连接应用、数据库或供应商，不构建整站，也不会自动构建缺失的浏览器镜像。
 
 ## 计费编辑器局部验收
 
-从仓库根目录用 Git Bash 执行 `scripts/docker-check.sh pricing-editor-test`。入口先将工作区同步到 Linux 命名卷，再在固定 Bun 1.4.0 镜像中执行时间规则/公开摘要/编辑器状态定向测试、前端类型检查和相关文件 ESLint；随后转译独立组件测试页，用已有 `new-api-release-ui:pw1.58.2` 镜像运行真实 React/Radix 和 `ModelRatioDialog` 保存回调验证。
+从仓库根目录用 Git Bash 执行 `scripts/docker-check.sh pricing-editor-test`。入口先将工作区同步到 Linux 命名卷，再在固定 Bun 1.4.4 镜像中执行时间规则/公开摘要/编辑器状态定向测试、前端类型检查和相关文件 ESLint；随后转译独立组件测试页，用已有 `new-api-release-ui:pw1.58.2` 镜像运行真实 React/Radix 和 `ModelRatioDialog` 保存回调验证。
 
 测试不构建整站，不启动业务服务，不连接数据库或外部 API；临时 HTTP 服务只监听测试容器自身的 loopback，浏览器容器使用 `--network none`，不开放宿主端口。没有新增前端依赖。若缺少浏览器工具镜像，入口会报错，需另行授权 `ui-image` 构建；不会自动构建镜像。
 
-测试源为 `web/tests/pricing-editor.tsx` 和 `scripts/pricing-editor.test.cjs`，临时浏览器产物只写源码卷。该局部检查不替代发布 baseline 克隆升级门禁。
+测试源为 `web/tests/pricing-editor.tsx` 和 `scripts/checks/ui/pricing-editor.test.cjs`，临时浏览器产物只写源码卷。该局部检查不替代发布 baseline 克隆升级门禁。
 
 ## 页面资源加载与弱网恢复
 

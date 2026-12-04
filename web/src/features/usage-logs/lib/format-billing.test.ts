@@ -226,6 +226,84 @@ describe('billing formula fixed token prices', () => {
   })
 })
 
+describe('billing formula Claude cache write split', () => {
+  // Log 9427199: a 1h-only cache write. cache_creation_tokens is the write
+  // total and no 5m field is recorded, so nothing is billed at the 5m price.
+  const claudeExpr = Buffer.from(
+    'v2:(tier("default", p * 8 + c * 40 + cr * 0.2 + cc * 10 + cc1h * 16)\n) / 1000000'
+  ).toString('base64')
+  const claudeLog: UsageLog = {
+    ...screenshotLog,
+    model_name: 'claude-fable-5-2',
+    quota: 507492,
+    prompt_tokens: 4,
+    completion_tokens: 513,
+  }
+  const claudeOther: LogOtherData = {
+    billing_mode: 'flat_price',
+    expr_b64: claudeExpr,
+    matched_tier: 'default',
+    claude: true,
+    model_ratio: 0,
+    completion_ratio: 0,
+    group_ratio: 0.7,
+    user_group_ratio: -1,
+    cache_tokens: 0,
+    cache_creation_tokens: 89339,
+    cache_creation_tokens_1h: 89339,
+  }
+  const termTokens = (other: LogOtherData) =>
+    buildBillingFormula(claudeLog, other)?.terms.map((term) => [
+      term.varName,
+      term.tokens,
+    ])
+
+  test('does not bill a 1h-only write again as a 5m write', () => {
+    const formula = buildBillingFormula(claudeLog, claudeOther)
+
+    assert.ok(formula)
+    assert.deepEqual(termTokens(claudeOther), [
+      ['p', 4],
+      ['c', 513],
+      ['cc1h', 89339],
+    ])
+    // (4 × 8 + 513 × 40 + 89,339 × 16) / 1M × 0.7
+    assert.ok(Math.abs(formula.totalUSD - 1.0149832) < 1e-9)
+  })
+
+  test('bills the unlabelled remainder of the write total as 5m', () => {
+    assert.deepEqual(
+      termTokens({
+        ...claudeOther,
+        cache_creation_tokens: 1500,
+        cache_creation_tokens_5m: 200,
+        cache_creation_tokens_1h: 1000,
+      }),
+      [
+        ['p', 4],
+        ['c', 513],
+        ['cc', 500],
+        ['cc1h', 1000],
+      ]
+    )
+  })
+
+  test('bills an unsplit write total as 5m', () => {
+    assert.deepEqual(
+      termTokens({
+        ...claudeOther,
+        cache_creation_tokens: 1500,
+        cache_creation_tokens_1h: undefined,
+      }),
+      [
+        ['p', 4],
+        ['c', 513],
+        ['cc', 1500],
+      ]
+    )
+  })
+})
+
 describe('billing formula time-based request rules', () => {
   // Real log 2026101109114818777638695a3f475UIS6cMmb (09:11 Asia/Shanghai).
   const timedExpr =

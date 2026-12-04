@@ -1,4 +1,3 @@
-import { UsageRefunds } from '@/features/usage-refunds'
 import type { MaintenanceSettings } from '../types'
 import { createSectionRegistry } from '../utils/section-registry'
 import {
@@ -14,13 +13,9 @@ import { PerformanceSection } from './performance-section'
 import { SidebarModulesSection } from './sidebar-modules-section'
 import { UpdateCheckerSection } from './update-checker-section'
 
+// eflow: 批量返还已独立成页（/usage-refunds），不再是这里的分区；旧 URL 在
+// routes/_authenticated/system-settings/maintenance/$section.tsx 里重定向。
 const MAINTENANCE_SECTIONS = [
-  {
-    id: 'usage-refunds',
-    titleKey: 'Batch balance return',
-    descriptionKey: 'Usage compensation',
-    build: (_settings: MaintenanceSettings) => <UsageRefunds />,
-  },
   {
     id: 'update-checker',
     titleKey: 'System maintenance',

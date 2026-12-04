@@ -1,6 +1,9 @@
-import { useCallback } from 'react'
-import { Languages, Check } from 'lucide-react'
+import { useCallback, useState } from 'react'
+import { switchLanguage } from '@/i18n/lazy-locale'
+import i18next from 'i18next'
+import { Languages, Check, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
 import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -24,10 +27,20 @@ const languages = [
 export function LanguageSwitcher() {
   const { i18n, t } = useTranslation()
   const user = useAuthStore((s) => s.auth.user)
+  // eflow: 非英文语言包按需下载，下载期间按钮转圈；菜单仍可用，再选别的语言以后一次为准。
+  const [loadingCode, setLoadingCode] = useState<string | null>(null)
 
   const handleChangeLanguage = useCallback(
     async (code: string) => {
-      await i18n.changeLanguage(code)
+      setLoadingCode(code)
+      const result = await switchLanguage(i18next, code)
+      setLoadingCode((current) => (current === code ? null : current))
+      if (result === 'superseded') return
+      if (result === 'failed') {
+        // 语言包没取到：界面保持原语言，也不把偏好写到服务端。
+        toast.error(t('Page resources could not be loaded'))
+        return
+      }
       if (user) {
         try {
           await api.put('/api/user/self', { language: code })
@@ -36,14 +49,18 @@ export function LanguageSwitcher() {
         }
       }
     },
-    [i18n, user]
+    [t, user]
   )
 
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
         <Button variant='ghost' size='icon' className='h-9 w-9 rounded-full'>
-          <Languages className='size-[1.2rem]' />
+          {loadingCode ? (
+            <Loader2 className='size-[1.2rem] animate-spin' />
+          ) : (
+            <Languages className='size-[1.2rem]' />
+          )}
           <span className='sr-only'>{t('Change language')}</span>
         </Button>
       </DropdownMenuTrigger>

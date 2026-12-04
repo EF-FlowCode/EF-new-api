@@ -3,14 +3,17 @@ package helper
 import (
 	"fmt"
 	"maps"
+	"math"
 	"strings"
 
 	"eflow.local/new-api/common"
+	"eflow.local/new-api/dto"
 	"eflow.local/new-api/logger"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/pkg/billingexpr"
 	"eflow.local/new-api/pkg/jsplugin"
 	relaycommon "eflow.local/new-api/relay/common"
+	relayconstant "eflow.local/new-api/relay/constant"
 	"eflow.local/new-api/service"
 	"eflow.local/new-api/setting/billing_setting"
 	"eflow.local/new-api/setting/operation_setting"
@@ -64,6 +67,35 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) types.
 	return groupRatioInfo
 }
 
+// preConsumeDefaultOutputTokens returns the output token count pre-consume
+// assumes when the client set no max_tokens, or 0 when it does not apply:
+// the default is off, the request states its own limit, or it is not a text
+// generation billed by output tokens (embeddings, rerank, audio, images,
+// moderations, realtime). Per-call priced models never reach the caller.
+func preConsumeDefaultOutputTokens(info *relaycommon.RelayInfo, meta *types.TokenCountMeta) int {
+	defaultOutput := operation_setting.PreConsumeDefaultOutputTokens()
+	if defaultOutput <= 0 || meta.MaxTokens != 0 || info.IsChannelTest {
+		return 0
+	}
+	switch info.RelayFormat {
+	case types.RelayFormatOpenAI:
+		// The same format also carries /v1/moderations.
+		if info.RelayMode != relayconstant.RelayModeChatCompletions && info.RelayMode != relayconstant.RelayModeCompletions {
+			return 0
+		}
+	case types.RelayFormatOpenAIResponses, types.RelayFormatOpenAIResponsesCompaction, types.RelayFormatClaude:
+	case types.RelayFormatGemini:
+		// The same format also carries embedContent / batchEmbedContents and
+		// /v1/engines/:model/embeddings.
+		if _, ok := info.Request.(*dto.GeminiChatRequest); !ok || info.RelayMode != relayconstant.RelayModeGemini {
+			return 0
+		}
+	default:
+		return 0
+	}
+	return defaultOutput
+}
+
 func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta) (types.PriceData, error) {
 	modelPrice, usePrice := ratio_setting.GetModelPrice(info.OriginModelName, false)
 
@@ -76,6 +108,8 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	}
 
 	var preConsumedQuota int
+	// eflow: preConsumedQuota without the default output estimate.
+	var preConsumedQuotaFloor int
 	var modelRatio float64
 	var completionRatio float64
 	var cacheRatio float64
@@ -118,6 +152,16 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 			return types.PriceData{}, err
 		}
 		preConsumedQuota = quota
+		preConsumedQuotaFloor = quota
+		// eflow: without max_tokens the output is added the same way max_tokens
+		// is above. An estimate that cannot be represented is dropped rather
+		// than failing a request the amount above accepts.
+		if defaultOutputTokens := preConsumeDefaultOutputTokens(info, meta); defaultOutputTokens > 0 {
+			withOutput, err := common.QuotaFromFloatStrict(float64(preConsumedTokens+defaultOutputTokens) * ratio)
+			if err == nil && withOutput > quota {
+				preConsumedQuota = withOutput
+			}
+		}
 	} else {
 		if meta.ImagePriceRatio != 0 {
 			modelPrice = modelPrice * meta.ImagePriceRatio
@@ -142,22 +186,26 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 			}
 		}
 	}
+	if preConsumedQuotaFloor > preConsumedQuota {
+		preConsumedQuotaFloor = preConsumedQuota
+	}
 
 	priceData := types.PriceData{
-		FreeModel:            freeModel,
-		ModelPrice:           modelPrice,
-		ModelRatio:           modelRatio,
-		CompletionRatio:      completionRatio,
-		GroupRatioInfo:       groupRatioInfo,
-		UsePrice:             usePrice,
-		CacheRatio:           cacheRatio,
-		ImageRatio:           imageRatio,
-		AudioRatio:           audioRatio,
-		AudioCompletionRatio: audioCompletionRatio,
-		CacheCreationRatio:   cacheCreationRatio,
-		CacheCreation5mRatio: cacheCreationRatio5m,
-		CacheCreation1hRatio: cacheCreationRatio1h,
-		QuotaToPreConsume:    preConsumedQuota,
+		FreeModel:              freeModel,
+		ModelPrice:             modelPrice,
+		ModelRatio:             modelRatio,
+		CompletionRatio:        completionRatio,
+		GroupRatioInfo:         groupRatioInfo,
+		UsePrice:               usePrice,
+		CacheRatio:             cacheRatio,
+		ImageRatio:             imageRatio,
+		AudioRatio:             audioRatio,
+		AudioCompletionRatio:   audioCompletionRatio,
+		CacheCreationRatio:     cacheCreationRatio,
+		CacheCreation5mRatio:   cacheCreationRatio5m,
+		CacheCreation1hRatio:   cacheCreationRatio1h,
+		QuotaToPreConsume:      preConsumedQuota,
+		QuotaToPreConsumeFloor: preConsumedQuotaFloor,
 	}
 	if usePrice {
 		for name, ratio := range meta.BillingRatios {
@@ -169,6 +217,7 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 			return types.PriceData{}, err
 		}
 		priceData.QuotaToPreConsume = quota
+		priceData.QuotaToPreConsumeFloor = quota
 	}
 
 	if common.DebugEnabled {
@@ -379,6 +428,35 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, promptT
 		}
 	}
 
+	// eflow: without max_tokens, also price the request with the default
+	// output token count. That amount is only a reservation target: the
+	// estimate above stays what the request must cover and what the snapshot
+	// records. An estimate that fails or cannot be represented is dropped
+	// rather than failing a request the estimate above accepts.
+	reserveQuotaBeforeGroup := 0.0
+	reserveQuota := preConsumedQuota
+	if defaultOutputTokens := preConsumeDefaultOutputTokens(info, meta); defaultOutputTokens > 0 {
+		costWithOutput, _, err := billingexpr.RunExprWithRequest(exprStr, billingexpr.TokenParams{
+			P:   float64(promptTokens),
+			C:   float64(defaultOutputTokens),
+			Len: float64(promptTokens),
+		}, requestInput)
+		if err == nil {
+			if before := billingexpr.ExpressionQuota(costWithOutput, exprStr, quotaPerUnit); before > quotaBeforeGroup && !math.IsInf(before, 0) {
+				reserveQuotaBeforeGroup = before
+				if !freeModel {
+					if quota, err := billingexpr.QuotaRoundStrict(before * groupRatioInfo.GroupRatio); err == nil && quota > preConsumedQuota {
+						reserveQuota = quota
+					}
+				}
+			}
+		}
+	}
+	reserveQuotaAfterGroup := 0
+	if reserveQuota > preConsumedQuota {
+		reserveQuotaAfterGroup = reserveQuota
+	}
+
 	exprHash := billingexpr.ExprHashString(exprStr)
 	snapshot := &billingexpr.BillingSnapshot{
 		BillingMode:               billingMode,
@@ -393,17 +471,20 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, promptT
 		EstimatedTier:             trace.MatchedTier,
 		QuotaPerUnit:              quotaPerUnit,
 		ExprVersion:               billingexpr.ExprVersion(exprStr),
+		ReserveQuotaBeforeGroup:   reserveQuotaBeforeGroup,
+		ReserveQuotaAfterGroup:    reserveQuotaAfterGroup,
 	}
 	info.TieredBillingSnapshot = snapshot
 	info.BillingRequestInput = &requestInput
 
 	priceData := types.PriceData{
-		FreeModel:         freeModel,
-		GroupRatioInfo:    groupRatioInfo,
-		QuotaToPreConsume: preConsumedQuota,
+		FreeModel:              freeModel,
+		GroupRatioInfo:         groupRatioInfo,
+		QuotaToPreConsume:      reserveQuota,
+		QuotaToPreConsumeFloor: preConsumedQuota,
 	}
 
-	logger.LogDebug(c, "model_price_helper_tiered result: model=%s preConsume=%d quotaBeforeGroup=%.2f groupRatio=%.2f tier=%s", info.OriginModelName, preConsumedQuota, quotaBeforeGroup, groupRatioInfo.GroupRatio, trace.MatchedTier)
+	logger.LogDebug(c, "model_price_helper_tiered result: model=%s preConsume=%d reserve=%d quotaBeforeGroup=%.2f groupRatio=%.2f tier=%s", info.OriginModelName, preConsumedQuota, reserveQuota, quotaBeforeGroup, groupRatioInfo.GroupRatio, trace.MatchedTier)
 
 	info.PriceData = priceData
 	return priceData, nil

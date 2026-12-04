@@ -95,32 +95,43 @@ func populateUserCache(user User) error {
 	return err
 }
 
-// cacheInitUser 只在缓存为空或旧格式时发布数据库快照；活跃哈希中的 Quota
-// 可能已经领先于批量落库进度，绝不能被稍早读取的数据库快照覆盖。
+// cacheInitUser 只在缓存为空、旧格式或无法读出时发布数据库快照；活跃哈希中的 Quota
+// 可能已经领先于批量落库进度，绝不能被稍早读取的数据库快照覆盖。哈希里有字段无法解析时
+// （否则每次请求都回源数据库）改写资料字段，Quota 仍是整数就保留，不是整数才用快照替换。
 func cacheInitUser(user UserBase) (int, error) {
 	if !common.RedisEnabled {
 		return 0, nil
 	}
+	cacheKey := getUserCacheKey(user.Id)
+	var existing UserBase
+	repair := common.RedisHGetObj(cacheKey, &existing) != nil
 	const script = `
 local cachedId = tonumber(redis.call('HGET', KEYS[1], 'Id') or '0')
 local schema = tonumber(redis.call('HGET', KEYS[1], 'CacheSchema') or '0')
-if cachedId == tonumber(ARGV[1]) and schema == tonumber(ARGV[10]) then
+local current = cachedId == tonumber(ARGV[1]) and schema == tonumber(ARGV[10])
+if current and ARGV[12] ~= 'true' then
   redis.call('EXPIRE', KEYS[1], ARGV[11])
   return 2
 end
-if redis.call('EXISTS', KEYS[1]) == 1 then
+if not current and redis.call('EXISTS', KEYS[1]) == 1 then
   redis.call('DEL', KEYS[1])
 end
 redis.call('HSET', KEYS[1],
   'Id', ARGV[1], 'Group', ARGV[2], 'AdditionalCustomerTiers', ARGV[3],
-  'Email', ARGV[4], 'Quota', ARGV[5], 'Status', ARGV[6], 'Role', ARGV[7],
+  'Email', ARGV[4], 'Status', ARGV[6], 'Role', ARGV[7],
   'Username', ARGV[8], 'Setting', ARGV[9], 'CacheSchema', ARGV[10])
+if not string.match(redis.call('HGET', KEYS[1], 'Quota') or '', '^-?%d+$') then
+  redis.call('HSET', KEYS[1], 'Quota', ARGV[5])
+end
 redis.call('EXPIRE', KEYS[1], ARGV[11])
+if current then
+  return 2
+end
 return 1`
-	return common.RDB.Eval(context.Background(), script, []string{getUserCacheKey(user.Id)},
+	return common.RDB.Eval(context.Background(), script, []string{cacheKey},
 		user.Id, user.Group, string(user.AdditionalCustomerTiers), user.Email, user.Quota,
 		user.Status, user.Role, user.Username, user.Setting, userCacheSchemaVersion,
-		userCacheTTLSeconds(),
+		userCacheTTLSeconds(), strconv.FormatBool(repair),
 	).Int()
 }
 

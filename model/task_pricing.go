@@ -3,10 +3,12 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 
 	"eflow.local/new-api/pkg/billingexpr"
+	"eflow.local/new-api/pkg/jsplugin"
 	"eflow.local/new-api/setting/billing_setting"
 	"gorm.io/gorm"
 )
@@ -117,4 +119,155 @@ func taskPricingForUsage(name string, info BillingUsageInfo) map[string][]billin
 		}
 	}
 	return result
+}
+
+// TaskPriceExample is one plugin usage example priced by the effective task
+// rule. Amount is the pre-group price in quota units (USD before currency
+// conversion); the model market multiplies it by the group ratio, exactly as
+// submission does. Rules themselves stay private.
+type TaskPriceExample struct {
+	Label  string         `json:"label"`
+	Facts  map[string]any `json:"facts"`
+	Amount float64        `json:"amount"`
+}
+
+// taskPriceExamplesForUsage prices each ready plugin's usage examples (eflow).
+// Only amount expressions are priced, and only when every channel route of the
+// model resolves to the same expression; otherwise the plugin is omitted so the
+// market never shows a price some routes would not charge. An example the rule
+// cannot evaluate is skipped.
+func taskPriceExamplesForUsage(info BillingUsageInfo, rules map[string][]billing_setting.TaskBillingRule) map[string][]TaskPriceExample {
+	result := map[string][]TaskPriceExample{}
+	for plugin, profile := range info.Plugins {
+		if profile.Status != "ready" || len(profile.Examples) == 0 {
+			continue
+		}
+		expression, ok := singleTaskExpression(rules[plugin], profile)
+		if !ok {
+			continue
+		}
+		for _, example := range profile.Examples {
+			facts := make(map[string]any, len(example.Facts))
+			for key, value := range example.Facts {
+				facts[key] = value
+			}
+			amount, err := evalTaskAmount(expression, profile.Schema, facts)
+			if err != nil {
+				continue
+			}
+			result[plugin] = append(result[plugin], TaskPriceExample{Label: example.Label, Facts: example.Facts, Amount: amount})
+		}
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
+}
+
+func evalTaskAmount(expression string, schema map[string]jsplugin.UsageFieldSchema, facts map[string]any) (float64, error) {
+	raw, _, err := billingexpr.RunExprWithRequest(expression, billingexpr.TokenParams{}, billingexpr.RequestInput{Usage: facts, UsageSchema: schema})
+	if err != nil {
+		return 0, err
+	}
+	amount := billingexpr.ExpressionQuota(raw, expression, 1)
+	if amount < 0 || amount != amount {
+		return 0, fmt.Errorf("invalid task amount")
+	}
+	return amount, nil
+}
+
+// TaskUnitPricing (eflow) is a per-second price per resolution derived from
+// a task rule that is exactly linear in the requested seconds. Amounts are
+// pre-group, like TaskPriceExample.
+type TaskUnitPricing struct {
+	Unit           string          `json:"unit"`
+	Dimension      string          `json:"dimension"`
+	SampleQuantity int             `json:"sample_quantity"`
+	Rows           []TaskUnitPrice `json:"rows"`
+}
+
+type TaskUnitPrice struct {
+	Key    string  `json:"key"`
+	Amount float64 `json:"amount"`
+}
+
+// taskUnitPricingForUsage publishes "price per second for each resolution"
+// when the rule is proportional to `seconds` for every resolution it accepts
+// (checked at 1 s and 10 s). Resolutions the rule refuses (e.g. 4k) are
+// left out; a rule that also depends on other usage (tokens, input video)
+// keeps the example list instead. Facts other than seconds/resolution come
+// from an example without input video, since only text-to-video is offered.
+func taskUnitPricingForUsage(info BillingUsageInfo, rules map[string][]billing_setting.TaskBillingRule) *TaskUnitPricing {
+	result := []TaskUnitPricing{}
+	for plugin, profile := range info.Plugins {
+		if profile.Status != "ready" {
+			continue
+		}
+		seconds, okSeconds := profile.Schema["seconds"]
+		resolution, okResolution := profile.Schema["resolution"]
+		if !okSeconds || seconds.Type != "number" || !okResolution || len(resolution.Enum) == 0 {
+			continue
+		}
+		expression, ok := singleTaskExpression(rules[plugin], profile)
+		if !ok {
+			continue
+		}
+		var base map[string]any
+		for _, example := range profile.Examples {
+			if input, has := example.Facts["video_input"]; has && input != "none" {
+				continue
+			}
+			base = example.Facts
+			break
+		}
+		if base == nil {
+			continue
+		}
+		with := func(key string, value float64) map[string]any {
+			facts := make(map[string]any, len(base))
+			for name, fact := range base {
+				facts[name] = fact
+			}
+			facts["resolution"], facts["seconds"] = key, value
+			return facts
+		}
+		pricing := TaskUnitPricing{Unit: "second", Dimension: "resolution", SampleQuantity: 5}
+		linear := true
+		for _, key := range resolution.Enum {
+			one, err := evalTaskAmount(expression, profile.Schema, with(key, 1))
+			if err != nil {
+				continue // refused by the rule
+			}
+			ten, err := evalTaskAmount(expression, profile.Schema, with(key, 10))
+			if err != nil || one <= 0 || math.Abs(ten-10*one) > 1e-9*math.Max(1, ten) {
+				linear = false
+				break
+			}
+			pricing.Rows = append(pricing.Rows, TaskUnitPrice{Key: key, Amount: one})
+		}
+		if linear && len(pricing.Rows) > 0 {
+			result = append(result, pricing)
+		}
+	}
+	if len(result) != 1 {
+		return nil // one plugin per model is the only unambiguous case
+	}
+	return &result[0]
+}
+
+func singleTaskExpression(rules []billing_setting.TaskBillingRule, profile BillingUsageInfo) (string, bool) {
+	expression := ""
+	for _, rule := range rules {
+		if !rule.IsExpression() || rule.ExpressionBillingMode() == billing_setting.BillingModeFlatPrice || strings.TrimSpace(rule.Expression) == "" {
+			return "", false
+		}
+		if rule.Validate(profile.Schema) != nil {
+			return "", false
+		}
+		if expression != "" && expression != rule.Expression {
+			return "", false
+		}
+		expression = rule.Expression
+	}
+	return expression, expression != ""
 }

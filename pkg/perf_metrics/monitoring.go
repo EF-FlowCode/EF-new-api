@@ -11,6 +11,9 @@ import (
 type MonitoringModel struct {
 	ModelName string `json:"model_name"`
 	GroupResult
+	// CacheHitRate 是该模型在该分组近 24 小时的缓存命中率（%），无样本为 -1。
+	// eflow: 数据在 Redis（分组监控同一管道），由 service.FillModelCacheHitRates 填入。
+	CacheHitRate float64 `json:"cache_hit_rate"`
 }
 
 type MonitoringModelsResult struct {
@@ -76,7 +79,9 @@ func buildMonitoringModels(groups []string, startTs, endTs int64, merged map[buc
 	sort.Strings(names)
 	for _, name := range names {
 		for _, group := range buildQueryResult(name, models[name]).Groups {
-			result.Groups[group.Group] = append(result.Groups[group.Group], MonitoringModel{ModelName: name, GroupResult: group})
+			result.Groups[group.Group] = append(result.Groups[group.Group], MonitoringModel{
+				ModelName: name, GroupResult: group, CacheHitRate: -1,
+			})
 		}
 	}
 	return result

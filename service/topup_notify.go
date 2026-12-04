@@ -31,12 +31,14 @@ func paymentMethodLabel(method string) string {
 	}
 }
 
+// paymentActionURL 生成充值邮件里按钮的地址：前端的充值账单页 /topup-history。
+// 普通用户在该页看到自己的账单，客服、管理员看到全部账单，所以两类收件人共用。
 func paymentActionURL(serverAddress string) string {
 	base := strings.TrimRight(serverAddress, "/")
 	if base == "" {
 		return ""
 	}
-	return base + "/topup"
+	return base + "/topup-history"
 }
 
 func buildTopUpVars(topUp *model.TopUp, user *model.User, forAdmin bool, serverAddress string) map[string]string {

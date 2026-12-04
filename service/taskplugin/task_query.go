@@ -281,7 +281,9 @@ func (q *TaskQuery) OpenContent(ctx context.Context, executor host.Executor, art
 	}
 	input["upstreamTaskId"] = input["taskId"]
 	input["clientRequest"] = map[string]any{"method": "GET"}
-	descriptor, err := q.handle.Build(ctx, "buildContentRequest", input)
+	// buildContentRequest may look a download link up with utils.fetch,
+	// through the same executor (client, proxy and URL policy) as the content.
+	descriptor, err := q.handle.Build(executor.WithHookFetch(ctx, q.handle, q.environment.BaseURL), "buildContentRequest", input)
 	if err != nil {
 		return nil, err
 	}

@@ -16,7 +16,7 @@ import (
 )
 
 func updatePluginBatchTasks(ctx context.Context, channel *model.Channel, ids []string, tasks map[string]*model.Task) error {
-	executor, err := NewTaskPluginHTTPExecutorForProxy(channel.GetSetting().Proxy)
+	executor, err := NewTaskPluginHTTPExecutorForChannel(channel.GetSetting().Proxy, channel.GetBaseURL())
 	if err != nil {
 		return err
 	}
@@ -66,15 +66,32 @@ func updatePluginBatchTasksWithExecutor(ctx context.Context, channel *model.Chan
 		}
 		for _, query := range plan.Queries {
 			response, err := query.Execute(ctx, executor, base, nil)
-			if err != nil {
-				return err
+			if err == nil {
+				err = classifyPollStatus(response.Status)
+			} else {
+				err = classifyPollExecuteError(ctx, response.Status, err)
 			}
-			if response.Status < 200 || response.Status >= 300 {
-				return fmt.Errorf("batch query returned HTTP %d", response.Status)
+			var candidates []management.TaskQueryCandidate
+			if err == nil {
+				candidates, err = query.ParseProduction(ctx, response)
+				if err != nil && ctx.Err() == nil && errors.Is(err, management.ErrTaskQueryHook) {
+					err = &taskPollError{class: pollClassHookError, status: response.Status, detail: err.Error()}
+				}
 			}
-			candidates, err := query.ParseProduction(ctx, response)
 			if err != nil {
-				return err
+				var pollErr *taskPollError
+				if !errors.As(err, &pollErr) {
+					return err
+				}
+				// 整批交换失败：每个成员各自按 404/410 立即失败或计次。
+				for _, id := range query.TaskIDs() {
+					if task := byID[id]; task != nil {
+						if err := handleTaskPollError(ctx, task, channel.Id, pollErr); err != nil {
+							logger.LogError(ctx, fmt.Sprintf("batch task %s poll: %v", task.TaskID, err))
+						}
+					}
+				}
+				continue
 			}
 			for _, candidate := range candidates {
 				task := byID[candidate.TaskID]
@@ -93,7 +110,7 @@ func updatePluginBatchTasksWithExecutor(ctx context.Context, channel *model.Chan
 				if err != nil {
 					return err
 				}
-				if err := applyPluginTaskResult(ctx, task, result, data); err != nil {
+				if err := applyPluginTaskResult(ctx, task, result, data, response.Status, channel.Id); err != nil {
 					// One bad result must not block every other task on the channel.
 					logger.LogError(ctx, fmt.Sprintf("apply batch task %s result: %v", task.TaskID, err))
 				}

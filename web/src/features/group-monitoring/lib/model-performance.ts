@@ -18,6 +18,12 @@ export function formatMetricTps(tps: number): string {
   return Number.isFinite(tps) && tps > 0 ? `${tps.toFixed(1)} t/s` : '—'
 }
 
+export function formatCacheHitRate(rate: number | null | undefined): string {
+  return rate != null && Number.isFinite(rate) && rate >= 0
+    ? `${rate.toFixed(1)}%`
+    : '—'
+}
+
 // Preserve holes and the common server window; never slide old data to "now".
 export function modelTimelineSlots(
   series: ModelPerformancePoint[],

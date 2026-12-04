@@ -3,7 +3,6 @@ import type { Resolver } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useTranslation } from 'react-i18next'
 import { formatQuota } from '@/lib/format'
-import { Button } from '@/components/ui/button'
 import {
   Card,
   CardContent,
@@ -22,8 +21,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
-import { FormDirtyIndicator } from '../components/form-dirty-indicator'
-import { FormNavigationGuard } from '../components/form-navigation-guard'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
 import { useUpdateOptions } from '../hooks/use-update-option'
@@ -34,19 +32,30 @@ const quotaSchema = z.object({
   QuotaForInviter: z.coerce.number().min(0),
   QuotaForInvitee: z.coerce.number().min(0),
   TopUpLink: z.string().url().optional().or(z.literal('')),
-  'general_setting.docs_link': z.string().url().optional().or(z.literal('')),
-  // 这两条用 .optional() 不是因为字段可空，是因为 zod 校验拿到的 RHF
-  // state 是 expandDotPaths 后的嵌套对象，字面量 'a.b' 键查不到值，必失败。
-  // 提交逻辑走 collectDirtyValues 用扁平点路径，跟 backend 对齐，不受
-  // optional 影响。同套问题 oauth-section 的 'discord.enabled' 之类也存在。
-  'quota_setting.enable_free_model_pre_consume': z.boolean().optional(),
+  // 带点号的两个设置项在表单里是嵌套对象（useSettingsForm 会展开默认值），schema
+  // 必须按嵌套写：写成扁平的 'a.b' 键时 zod 读不到值，校验后的数据里这两项是
+  // undefined，一改就提交空值，整批保存被后端拒绝。
+  general_setting: z.object({
+    docs_link: z.string().url().optional().or(z.literal('')),
+  }),
+  quota_setting: z.object({
+    enable_free_model_pre_consume: z.boolean().optional(),
+  }),
   AffiliateEnabled: z.boolean().optional(),
 })
 
 type QuotaFormValues = z.infer<typeof quotaSchema>
 
+type QuotaOptionDefaults = Omit<
+  QuotaFormValues,
+  'general_setting' | 'quota_setting'
+> & {
+  'general_setting.docs_link'?: string
+  'quota_setting.enable_free_model_pre_consume'?: boolean
+}
+
 type QuotaSettingsSectionProps = {
-  defaultValues: QuotaFormValues
+  defaultValues: QuotaOptionDefaults
 }
 
 export function QuotaSettingsSection({
@@ -62,7 +71,8 @@ export function QuotaSettingsSection({
         unknown,
         QuotaFormValues
       >,
-      defaultValues,
+      // useSettingsForm 会把带点号的 key 展开成嵌套结构
+      defaultValues: defaultValues as unknown as QuotaFormValues,
       onSubmit: async (_data, changedFields) => {
         const updates = Object.entries(changedFields).map(([key, value]) => ({
           key,
@@ -78,12 +88,8 @@ export function QuotaSettingsSection({
       title={t('Quota Settings')}
       description={t('Configure user quota allocation and rewards')}
     >
-      <FormNavigationGuard when={isDirty} />
-
       <Form {...form}>
         <form onSubmit={handleSubmit} className='space-y-6'>
-          <FormDirtyIndicator isDirty={isDirty} />
-
           <div className='grid items-start gap-6 xl:grid-cols-2'>
             <Card>
               <CardHeader>
@@ -342,12 +348,11 @@ export function QuotaSettingsSection({
                 ? t('You have unsaved changes')
                 : t('All changes are saved')}
             </p>
-            <Button
-              type='submit'
-              disabled={updateOptions.isPending || isSubmitting || !isDirty}
-            >
-              {updateOptions.isPending ? t('Saving...') : t('Save Changes')}
-            </Button>
+            <SettingsSaveButton
+              isSaving={updateOptions.isPending || isSubmitting}
+              dirty={isDirty}
+              hideMark
+            />
           </div>
         </form>
       </Form>

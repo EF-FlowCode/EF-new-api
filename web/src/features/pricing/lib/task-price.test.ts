@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict'
+import { describe, test } from 'node:test'
+import type { PricingModel } from '../types'
+import { isFlatTokenPriceModel } from './flat-token-price'
+import { isTokenBasedModel } from './model-helpers'
+import { getTaskPriceRows, isTaskPricedModel } from './task-price'
+
+// seedance-2.5: a ratio-mode model (fallback ratio 37.5) whose real price is
+// the Doubao task rule; the market must not present it as a token price.
+const model: PricingModel = {
+  id: 1,
+  model_name: 'seedance-2.5',
+  quota_type: 0,
+  model_ratio: 37.5,
+  completion_ratio: 1,
+  model_price: 0,
+  enable_groups: ['0_Tools_Media'],
+  task_price_examples: {
+    doubao: [
+      {
+        label: '480p · 5s',
+        facts: { resolution: '480p', seconds: 5 },
+        amount: 2.5,
+      },
+      {
+        label: '1080p · 5s',
+        facts: { resolution: '1080p', seconds: 5 },
+        amount: 10,
+      },
+    ],
+  },
+}
+
+describe('task price', () => {
+  test('a task-priced model is neither token-based nor a flat token price', () => {
+    assert.equal(isTaskPricedModel(model), true)
+    assert.equal(isTokenBasedModel(model), false)
+    assert.equal(isFlatTokenPriceModel(model), false)
+  })
+
+  test('rows apply the group ratio to the pre-group amount', () => {
+    const rows = getTaskPriceRows(model, { groupRatioMultiplier: 0.8 })
+    assert.deepEqual(
+      rows.map((row) => [row.label, row.price]),
+      [
+        ['480p · 5s', 2],
+        ['1080p · 5s', 8],
+      ]
+    )
+  })
+
+  test('a model without examples keeps its token classification', () => {
+    const plain = { ...model, task_price_examples: undefined }
+    assert.equal(isTaskPricedModel(plain), false)
+    assert.equal(isTokenBasedModel(plain), true)
+    assert.deepEqual(getTaskPriceRows(plain), [])
+  })
+
+  test('per-second pricing replaces the example list', () => {
+    const unit: PricingModel = {
+      ...model,
+      task_unit_pricing: {
+        unit: 'second',
+        dimension: 'resolution',
+        sample_quantity: 5,
+        rows: [
+          { key: '480p', amount: 0.5 },
+          { key: '1080p', amount: 2 },
+        ],
+      },
+    }
+    assert.equal(isTaskPricedModel(unit), true)
+    assert.equal(isTokenBasedModel(unit), false)
+    assert.deepEqual(
+      getTaskPriceRows(unit, { groupRatioMultiplier: 2 }).map((row) => [
+        row.label,
+        row.price,
+        row.unit,
+      ]),
+      [
+        ['480p', 1, 'second'],
+        ['1080p', 4, 'second'],
+      ]
+    )
+  })
+})

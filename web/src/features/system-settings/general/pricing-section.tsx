@@ -23,8 +23,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { FormDirtyIndicator } from '../components/form-dirty-indicator'
-import { FormNavigationGuard } from '../components/form-navigation-guard'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
 import { useUpdateOptions } from '../hooks/use-update-option'
@@ -151,15 +150,12 @@ export function PricingSection({ defaultValues }: PricingSectionProps) {
 
   return (
     <>
-      <FormNavigationGuard when={isDirty} />
-
       <SettingsSection
         title={t('Pricing & Display')}
         description={t('Configure pricing model and display options')}
       >
         <Form {...form}>
           <form onSubmit={handleSubmit} className='space-y-6'>
-            <FormDirtyIndicator isDirty={isDirty} />
             {showQuotaPerUnit && (
               <FormField
                 control={form.control}
@@ -392,12 +388,10 @@ export function PricingSection({ defaultValues }: PricingSectionProps) {
             />
 
             <div className='flex gap-2'>
-              <Button
-                type='submit'
-                disabled={updateOptions.isPending || isSubmitting}
-              >
-                {updateOptions.isPending ? t('Saving...') : t('Save Changes')}
-              </Button>
+              <SettingsSaveButton
+                isSaving={updateOptions.isPending || isSubmitting}
+                dirty={isDirty}
+              />
               <Button
                 type='button'
                 variant='outline'

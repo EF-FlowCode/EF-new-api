@@ -1,6 +1,7 @@
 import { type ColumnDef } from '@tanstack/react-table'
 import { useTranslation } from 'react-i18next'
 import { getLobeIcon } from '@/lib/lobe-icon'
+import { ModelIcon } from '@/lib/model-icon'
 import {
   Tooltip,
   TooltipContent,
@@ -25,12 +26,17 @@ import {
   isFlatTokenPriceModel,
   parseFlatTokenPriceExpr,
 } from '../lib/flat-token-price'
-import { isTokenBasedModel, resolveModelIcon } from '../lib/model-helpers'
+import { isTokenBasedModel, resolveModelIcons } from '../lib/model-helpers'
 import {
   formatPrice,
   formatRequestPrice,
   stripTrailingZeros,
 } from '../lib/price'
+import {
+  getTaskPriceRows,
+  isTaskPricedModel,
+  isTaskUnitPriced,
+} from '../lib/task-price'
 import type { PricingModel, TokenUnit } from '../types'
 
 // ----------------------------------------------------------------------------
@@ -42,6 +48,11 @@ import type { PricingModel, TokenUnit } from '../types'
 // 让它在 asc 时垫底、desc 时排前。
 function priceSortKey(model: PricingModel): number {
   if (model.knowledge?.prices) return model.knowledge.prices.input
+  // eflow: task-plugin models sort by their cheapest example request.
+  if (isTaskPricedModel(model)) {
+    const prices = getTaskPriceRows(model).map((row) => row.price)
+    return prices.length > 0 ? Math.min(...prices) : Number.POSITIVE_INFINITY
+  }
   if (isFlatTokenPriceModel(model)) {
     if (!model.billing_mode || model.billing_mode === 'ratio')
       return model.model_ratio * 2
@@ -131,8 +142,8 @@ export function usePricingColumns(
       ),
       cell: ({ row }) => {
         const model = row.original
-        const modelIconKey = resolveModelIcon(model)
-        const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 14) : null
+        const modelIcons = resolveModelIcons(model)
+        const modelIcon = <ModelIcon candidates={modelIcons} size={14} />
 
         return (
           <div className='flex min-w-[200px] items-center gap-2'>
@@ -156,11 +167,15 @@ export function usePricingColumns(
         const isTokenBased = model.quota_type === QUOTA_TYPE_VALUES.TOKEN
         return (
           <span className='text-muted-foreground text-xs font-medium tracking-wider uppercase'>
-            {isDimensionalPricingModel(model)
+            {isTaskUnitPriced(model)
               ? t('Second')
-              : isTokenBased
-                ? t('Token')
-                : t('Request')}
+              : isTaskPricedModel(model)
+                ? t('Task')
+                : isDimensionalPricingModel(model)
+                  ? t('Second')
+                  : isTokenBased
+                    ? t('Token')
+                    : t('Request')}
           </span>
         )
       },
@@ -207,6 +222,38 @@ export function usePricingColumns(
             selectedGroup
           ),
         })
+
+        const taskPriceRows = getTaskPriceRows(model, {
+          showRechargePrice,
+          priceRate,
+          usdExchangeRate,
+          groupRatioMultiplier: getDynamicDisplayGroupRatio(
+            model,
+            selectedGroup
+          ),
+        })
+        if (taskPriceRows.length > 0) {
+          return (
+            <div className='min-w-[190px] space-y-1'>
+              {taskPriceRows.slice(0, 3).map((priceRow) => (
+                <div
+                  key={priceRow.key}
+                  className='flex items-baseline justify-between gap-3'
+                >
+                  <span className='text-muted-foreground text-xs font-medium'>
+                    {priceRow.label}
+                  </span>
+                  <span className='font-mono text-sm tabular-nums'>
+                    {stripTrailingZeros(priceRow.formatted)}
+                    <span className='text-muted-foreground/50 ml-1 text-[10px]'>
+                      / {priceRow.unit === 'second' ? t('Second') : t('Task')}
+                    </span>
+                  </span>
+                </div>
+              ))}
+            </div>
+          )
+        }
 
         if (dimensionalSummary) {
           return (

@@ -147,7 +147,8 @@ func VideoProxy(c *gin.Context) {
 	}
 	if validateErr != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Video URL blocked for task %s: %v", taskID, validateErr))
-		videoProxyError(c, http.StatusForbidden, "server_error", fmt.Sprintf("request blocked: %v", validateErr))
+		// 校验失败的原因可能带有内网解析结果，只写日志，不回显给客户端。
+		videoProxyError(c, http.StatusForbidden, "server_error", "Video URL is not allowed")
 		return
 	}
 
@@ -178,13 +179,10 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
-	for key, values := range resp.Header {
-		for _, value := range values {
-			c.Writer.Header().Add(key, value)
-		}
-	}
-
-	c.Writer.Header().Set("Cache-Control", "public, max-age=86400")
+	// 这个接口与主站同源：上游响应头只转发白名单，内容类型只允许音视频和图片，
+	// 内容按登录用户鉴权，所以只允许浏览器私有缓存。
+	service.ApplyProxiedMediaHeaders(c.Writer.Header(), resp.Header)
+	c.Writer.Header().Set("Cache-Control", "private, max-age=86400")
 	c.Writer.WriteHeader(resp.StatusCode)
 	if _, err = io.Copy(c.Writer, resp.Body); err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to stream video content: %s", err.Error()))
@@ -217,9 +215,10 @@ func writeVideoDataURL(c *gin.Context, dataURL string) error {
 		}
 	}
 
-	c.Writer.Header().Set("Content-Type", mimeType)
+	// data URL 里的类型来自上游数据，与直连分支用同一套限制。
+	service.ApplyProxiedMediaContentType(c.Writer.Header(), mimeType)
 	if c.Writer.Header().Get("Cache-Control") == "" {
-		c.Writer.Header().Set("Cache-Control", "public, max-age=86400")
+		c.Writer.Header().Set("Cache-Control", "private, max-age=86400")
 	}
 	c.Writer.WriteHeader(http.StatusOK)
 	_, err = c.Writer.Write(videoBytes)

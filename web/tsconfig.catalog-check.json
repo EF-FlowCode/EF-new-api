@@ -1,0 +1,18 @@
+{
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": { "incremental": true, "tsBuildInfoFile": "./node_modules/.tmp/catalog.tsbuildinfo" },
+  "include": [
+    "src/**/*.d.ts",
+    "vite-env.d.ts",
+    "src/lib/model-catalog.ts",
+    "src/lib/model-icon.tsx",
+    "src/features/models/components/model-catalog-manager.tsx",
+    "src/features/models/components/model-catalog-preview.tsx",
+    "src/features/models/components/drawers/model-mutate-drawer.tsx",
+    "src/features/channels/components/dialogs/fetch-models-dialog.tsx",
+    "src/features/usage-logs/components/model-badge.tsx",
+    "src/features/pricing/components/model-card.tsx",
+    "src/features/pricing/components/model-details.tsx",
+    "src/features/pricing/components/pricing-columns.tsx"
+  ]
+}

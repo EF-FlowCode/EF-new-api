@@ -122,6 +122,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var usage = &dto.Usage{}
 	var lastStreamData string
 	var secondLastStreamData string // 存储倒数第二个stream data，用于音频模型
+	var streamUsage streamUsageCollector
 	var responseStream *service.RelayResponseStream
 	if info.RelayFormat != types.RelayFormatOpenAI {
 		var streamErr error
@@ -151,6 +152,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			}
 
 			lastStreamData = data
+			streamUsage.observe(data)
 			if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
 				logger.LogError(c, "error processing stream token data: "+err.Error())
 				sr.Error(err)
@@ -189,12 +191,32 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
+	// eflow: 不只看最后一帧。最后一帧有效时以它为准、用更早的 usage 帧补齐为 0 的
+	// 字段（拆帧上报）；最后一帧没有 usage 时用最近一个有效 usage 帧（usage 附在
+	// 倒数第二帧）。只拿到输入侧时，输出照旧估算，输入与缓存用上游实际值。
+	usageFrame := lastStreamData
+	if streamUsage.usage != nil {
+		if containStreamUsage || streamUsage.usage.CompletionTokens > 0 {
+			usage = streamUsage.usage
+			usageFrame = streamUsage.frame
+			if !containStreamUsage {
+				logger.LogWarn(c, fmt.Sprintf("stream usage taken from an earlier frame, last frame had none: prompt=%d completion=%d", usage.PromptTokens, usage.CompletionTokens))
+			}
+			containStreamUsage = true
+		}
+	}
+
 	if !containStreamUsage {
 		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		usage.CompletionTokens += toolCount * 7
+		if streamUsage.usage != nil {
+			applyPromptSideUsage(usage, streamUsage.usage)
+			usageFrame = streamUsage.frame
+			logger.LogWarn(c, fmt.Sprintf("stream usage had no completion tokens, completion estimated from text: prompt=%d completion=%d", usage.PromptTokens, usage.CompletionTokens))
+		}
 	}
 
-	applyUsagePostProcessing(info, usage, common.StringToByteSlice(lastStreamData))
+	applyUsagePostProcessing(info, usage, common.StringToByteSlice(usageFrame))
 
 	HandleFinalResponse(c, info, responseStream, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 
@@ -616,8 +638,13 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 		fillZero(&usageResp.PromptTokensDetails.CachedTokens, details.CachedTokens)
 		fillZero(&usageResp.PromptTokensDetails.CachedCreationTokens, details.CachedCreationTokens)
 		fillZero(&usageResp.PromptTokensDetails.CacheWriteTokens, details.CacheWriteTokens)
+		fillZero(&usageResp.PromptTokensDetails.CacheCreationInputTokens, details.CacheCreationInputTokens)
 		fillZero(&usageResp.PromptTokensDetails.ImageTokens, details.ImageTokens)
 		fillZero(&usageResp.PromptTokensDetails.TextTokens, details.TextTokens)
+		if usageResp.PromptTokensDetails.CachedTokensDetails == nil && details.CachedTokensDetails != nil {
+			// Per-modality cache counts, used only by expressions pricing img_cr.
+			usageResp.PromptTokensDetails.CachedTokensDetails = details.Clone().CachedTokensDetails
+		}
 	}
 	fillOutputTokenDetailsFromImageUsage(&usageResp.Usage)
 	applyUsagePostProcessing(info, &usageResp.Usage, responseBody)

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useIsFetching, useQueryClient } from '@tanstack/react-query'
 import {
   Plus,
   MoreHorizontal,
@@ -13,6 +13,7 @@ import {
   ArrowUpFromLine,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -27,6 +28,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
+  channelsQueryKeys,
   handleDeleteAllDisabled,
   handleFixAbilities,
   handleTestAllChannels,
@@ -42,9 +44,12 @@ export function ChannelsPrimaryButtons() {
     setEnableTagMode,
     idSort,
     setIdSort,
+    setPriorityActionContainer,
     upstream,
   } = useChannels()
   const queryClient = useQueryClient()
+  const isRefreshing =
+    useIsFetching({ queryKey: channelsQueryKeys.lists() }) > 0
   const [showDeleteDialog, setShowDeleteDialog] = useState(false)
 
   const handleTagModeToggle = (checked: boolean) => {
@@ -59,7 +64,12 @@ export function ChannelsPrimaryButtons() {
 
   return (
     <>
-      <div className='flex items-center gap-2'>
+      <div className='flex flex-wrap items-center gap-2'>
+        {/* Priority drag toggle, portaled in by the channels table */}
+        <div
+          ref={setPriorityActionContainer}
+          className='flex empty:hidden max-sm:hidden'
+        />
         {/* Desktop: Toggle switches visible */}
         <div className='hidden items-center gap-2 rounded-md border px-3 py-1.5 sm:flex'>
           <Tags className='text-muted-foreground h-4 w-4' />
@@ -84,6 +94,24 @@ export function ChannelsPrimaryButtons() {
             onCheckedChange={handleIdSortToggle}
           />
         </div>
+
+        {/* Refresh: refetch the list with current search/filters/sort/page */}
+        <Button
+          variant='outline'
+          size='sm'
+          onClick={() =>
+            void queryClient.invalidateQueries({
+              queryKey: channelsQueryKeys.lists(),
+            })
+          }
+          aria-label={t('Refresh')}
+          aria-busy={isRefreshing}
+          title={t('Refresh')}
+        >
+          <RefreshCw
+            className={cn('h-4 w-4', isRefreshing && 'animate-spin')}
+          />
+        </Button>
 
         {/* Create Channel */}
         <Button onClick={() => setOpen('create-channel')} size='sm'>

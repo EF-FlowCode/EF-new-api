@@ -64,7 +64,7 @@ test('变体白名单与已安装 @lobehub/icons 的目录结构一致', () => {
     '../../node_modules/@lobehub/icons/es'
   )
   const toc = readFileSync(path.join(pkg, 'toc.js'), 'utf8')
-  assert.match(toc, /export default toc/)
+  assert.match(toc, /export { toc }/)
   for (const id of ['OpenAI', 'Claude']) {
     assert.ok(existsSync(path.join(pkg, id, 'components', 'Mono.js')))
   }

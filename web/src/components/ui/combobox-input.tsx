@@ -137,7 +137,9 @@ export function ComboboxInput({
           onValueChange(e.target.value)
           if (!open) setOpen(true)
         }}
-        onFocus={() => setOpen(true)}
+        // eflow: 按上游 2509e25fa，弹窗/抽屉打开时的自动聚焦与 Tab 聚焦不展开候选；
+        // 点击、输入或方向键才展开。
+        onClick={() => setOpen(true)}
         onKeyDown={handleKeyDown}
         className={cn('pr-9', className)}
       />

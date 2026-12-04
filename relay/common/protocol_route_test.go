@@ -93,3 +93,23 @@ func TestApplyProtocolRouteIgnoresUndeclaredAndOutOfScope(t *testing.T) {
 	info, _ = protocolRouteInfo(t, "/v1/embeddings", constant.ChannelTypeOpenAI, []string{"chat"}, false, false)
 	require.Empty(t, info.ProtocolAttemptMode)
 }
+
+func TestApplyProtocolRouteRejectedProtocolNeverFallsBack(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	for _, channelType := range []int{constant.ChannelTypeOpenAI, constant.ChannelTypeAnthropic} {
+		for _, path := range []string{"/v1/responses", "/v1/chat/completions"} {
+			info := &RelayInfo{RequestURLPath: path}
+			meta := &ChannelMeta{
+				ChannelType: channelType,
+				ChannelOtherSettings: dto.ChannelOtherSettings{
+					UpstreamProtocols: []string{"messages"},
+					RejectedProtocols: []string{"chat", "responses"},
+				},
+			}
+			info.applyProtocolRoute(c, meta)
+			require.Empty(t, info.ProtocolAttemptMode, "%d %s", channelType, path)
+			require.Nil(t, meta.ChannelOtherSettings.AdvancedCustom)
+		}
+	}
+}

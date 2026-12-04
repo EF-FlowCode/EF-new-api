@@ -1,4 +1,9 @@
-import { api, CALLER_HANDLED_REQUEST_CONFIG } from '@/lib/api'
+import {
+  api,
+  CALLER_HANDLED_REQUEST_CONFIG,
+  type ApiResult,
+  unwrapApiResult,
+} from '@/lib/api'
 import type {
   LoginPayload,
   LoginResponse,
@@ -74,6 +79,20 @@ export async function finishLoginPasskey(
 export async function logout(): Promise<ApiResponse> {
   const res = await api.get('/api/user/logout')
   return res.data
+}
+
+// ----------------------------------------------------------------------------
+// Risk warning
+// ----------------------------------------------------------------------------
+
+// eflow: 确认「账号触发风控」的提示。后端只清掉待确认标记，不解除任何限制。
+export async function acknowledgeRiskWarning(): Promise<void> {
+  const res = await api.post<ApiResult<unknown>>(
+    '/api/user/risk_warning/ack',
+    undefined,
+    CALLER_HANDLED_REQUEST_CONFIG
+  )
+  unwrapApiResult(res.data, 'Failed to acknowledge the risk warning')
 }
 
 // ----------------------------------------------------------------------------

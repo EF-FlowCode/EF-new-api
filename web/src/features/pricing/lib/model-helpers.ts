@@ -1,5 +1,6 @@
 import { EXCLUDED_GROUPS, QUOTA_TYPE_VALUES } from '../constants'
 import type { PricingEndpointOverride, PricingModel } from '../types'
+import { isTaskPricedModel } from './task-price'
 
 // ----------------------------------------------------------------------------
 // Model Helper Utilities
@@ -7,10 +8,17 @@ import type { PricingEndpointOverride, PricingModel } from '../types'
 
 /**
  * Resolve the icon used to represent a model. Explicit model metadata takes
- * precedence; vendor metadata remains the fallback for unconfigured models.
+ * precedence, followed by vendor metadata and the shared model-name rules.
  */
 export function resolveModelIcon(model: PricingModel): string | undefined {
-  return model.icon || model.vendor_icon
+  return resolveModelIcons(model)[0]
+}
+
+export function resolveModelIcons(model: PricingModel): string[] {
+  if (Array.isArray(model.icon_candidates)) return model.icon_candidates
+  return [model.icon?.trim(), model.vendor_icon?.trim()].filter(
+    (icon): icon is string => Boolean(icon)
+  )
 }
 
 /**
@@ -88,6 +96,8 @@ export function getEffectiveEndpointTypes(
  * Check if model is token-based pricing
  */
 export function isTokenBasedModel(model: PricingModel): boolean {
+  // eflow: task-plugin models are priced per task by their rule.
+  if (isTaskPricedModel(model)) return false
   return model.quota_type === QUOTA_TYPE_VALUES.TOKEN
 }
 

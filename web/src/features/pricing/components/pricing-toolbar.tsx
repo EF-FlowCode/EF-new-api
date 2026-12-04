@@ -429,7 +429,9 @@ export function PricingToolbar(props: PricingToolbarProps) {
             />
           </div>
 
-          <DropdownMenu>
+          {/* Non-modal: a modal menu locks body scroll and the page shifts when
+              the scrollbar disappears (upstream 2bfb89c1b). */}
+          <DropdownMenu modal={false}>
             <DropdownMenuTrigger asChild>
               <Button
                 type='button'

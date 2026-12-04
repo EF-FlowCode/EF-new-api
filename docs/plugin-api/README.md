@@ -36,7 +36,8 @@ fixture 使用 `{unixNow?, cases: [{name?, hook, member?, path?, args, expected?
 
 ## 运行边界
 
-- Sobek 运行时默认单次调用超时 5 秒、每个引擎并发 8；关闭模块导入、source map 加载及 async/await，不提供 `fetch`、文件系统、环境变量或 `require`。
+- Sobek 运行时默认单次调用超时 5 秒、每个引擎并发 8；关闭模块导入、source map 加载及 async/await，不提供全局 `fetch`、文件系统、环境变量或 `require`。
+- `utils.fetch`（上游 v1 参考见 [v1.md](v1.md#reading-upstream-data-with-utilsfetch)）是同步只读 `GET`/`HEAD`：目标只能是渠道 Base URL 源站或插件 `allowedHosts`（与带凭据请求描述符同一规则），走内容下载同一个执行器（渠道代理 + 本地 SSRF 策略），重定向原样返回不跟随；每次 hook 调用最多 4 次、单次 15 秒、合计 30 秒、响应体 1 MiB。等待网络期间让出执行槽并暂停 JS 超时计时。本地只在 `buildContentRequest` 开放，其余 hook 调用即抛 `utils.fetch is not available in <hook>`；上游另外开放的 submit/query/batch/parse hook 暂未接入。
 - 脚本只生成数据和请求描述。通用宿主提供请求/响应及 usage 校验；全部 11 provider 提交和轮询使用复用本地 SSRF 策略的 HTTP 执行器，全部 provider 的代表路径已有本地测试，真实供应商范围以统一宿主中的记录为准。旧 Go 在线影子观察源已删除，保留管理和离线工具。
 - 运行时是进程内隔离，不提供硬内存上限。只回放经过审阅的脚本；`console.log` 不会自动脱敏，fixture 不放真实凭据。
 - JSON 使用 eflow 现有 `encoding/json`，没有增加全局可替换 codec。保留非法 UTF-8、深度、大小和失败批次不可发布测试。

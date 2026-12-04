@@ -32,8 +32,8 @@ func TestPublicTaskPresentationMySQL(t *testing.T) {
 	require.NoError(t, err)
 	m := management.NewManager(model.SQLTaskPluginStore{DB: func() *gorm.DB { return db }}, map[string]string{"doubao": source})
 	management.Default = m
-	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2", Factory: true, Enabled: true}))
-	task, err := m.CreatePluginTask(t.Context(), model.Task{TaskID: "public-response", UserId: 1, ChannelId: 54, Platform: "54", Status: model.TaskStatusSubmitted, Properties: model.Properties{OriginModelName: "MyAlias", UpstreamModelName: "doubao-seedance-1-0-lite-t2v"}, PrivateData: model.TaskPrivateData{Key: "must-not-leak", UpstreamTaskID: "provider-id", PluginContext: &model.TaskPluginContext{PublicProtocol: "openai_responses", PublicMode: "background"}}}, management.TaskVersion{Key: "doubao", Version: "1.0.2", Factory: true})
+	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2-eflow.1", Factory: true, Enabled: true}))
+	task, err := m.CreatePluginTask(t.Context(), model.Task{TaskID: "public-response", UserId: 1, ChannelId: 54, Platform: "54", Status: model.TaskStatusSubmitted, Properties: model.Properties{OriginModelName: "MyAlias", UpstreamModelName: "doubao-seedance-1-0-lite-t2v"}, PrivateData: model.TaskPrivateData{Key: "must-not-leak", UpstreamTaskID: "provider-id", PluginContext: &model.TaskPluginContext{PublicProtocol: "openai_responses", PublicMode: "background"}}}, management.TaskVersion{Key: "doubao", Version: "1.0.2-eflow.1", Factory: true})
 	require.NoError(t, err)
 	present := func(ctx context.Context) (*httptest.ResponseRecorder, error) {
 		rec := httptest.NewRecorder()
@@ -90,7 +90,7 @@ func TestPublicTaskPresentationMySQL(t *testing.T) {
 		}
 	})
 	// Rebinding cannot change how an already accepted task is rendered.
-	changed := strings.Replace(source, `version: "1.0.2"`, `version: "2.0.0"`, 1)
+	changed := strings.Replace(source, `version: "1.0.2-eflow.1"`, `version: "2.0.0"`, 1)
 	changed = strings.Replace(changed, `vendor: "doubao"`, `vendor: "changed"`, 1)
 	_, err = m.Upload(t.Context(), management.UploadRequest{Source: changed})
 	require.NoError(t, err)

@@ -1,13 +1,14 @@
 package oaichat
 
 import (
+	"encoding/json"
 	"strings"
 
 	"eflow.local/new-api/relaykit/dto"
 	"eflow.local/new-api/relaykit/reasonmap"
 	"eflow.local/new-api/relaykit/relayconvert/convmeta"
+	sharedclaude "eflow.local/new-api/relaykit/relayconvert/internal/shared/claude"
 	kitutil "eflow.local/new-api/relaykit/relayconvert/kitutil"
-	"github.com/samber/lo"
 )
 
 func generateStopBlock(index int) *dto.ClaudeResponse {
@@ -82,9 +83,10 @@ func buildClaudeUsageFromOpenAIUsage(oaiUsage *dto.Usage) *dto.ClaudeUsage {
 	return usage
 }
 
+// NormalizeCacheCreationSplit delegates to the shared Claude rule so every
+// conversion and settlement path splits cache writes the same way.
 func NormalizeCacheCreationSplit(totalTokens int, tokens5m int, tokens1h int) (int, int) {
-	remainder := lo.Max([]int{totalTokens - tokens5m - tokens1h, 0})
-	return tokens5m + remainder, tokens1h
+	return sharedclaude.NormalizeCacheCreationSplit(totalTokens, tokens5m, tokens1h)
 }
 
 func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamResponse, info convmeta.Meta) []*dto.ClaudeResponse {
@@ -487,9 +489,9 @@ func ResponseOpenAI2Claude(openAIResponse *dto.OpenAITextResponse, info convmeta
 			claudeContent.Type = "tool_use"
 			claudeContent.Id = toolUse.ID
 			claudeContent.Name = toolUse.Function.Name
-			mapParams := map[string]any{}
+			mapParams := map[string]json.RawMessage{}
 			if strings.TrimSpace(toolUse.Function.Arguments) != "" {
-				var parsed map[string]any
+				var parsed map[string]json.RawMessage
 				if err := kitutil.Unmarshal([]byte(toolUse.Function.Arguments), &parsed); err == nil && parsed != nil {
 					mapParams = parsed
 				}

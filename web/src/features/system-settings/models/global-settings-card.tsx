@@ -20,6 +20,7 @@ import { Separator } from '@/components/ui/separator'
 import { Switch } from '@/components/ui/switch'
 import { JsonCodeEditor } from '@/components/json-code-editor'
 import { StatusBadge } from '@/components/status-badge'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOptions } from '../hooks/use-update-option'
 
@@ -348,9 +349,7 @@ export function GlobalSettingsCard({ defaultValues }: GlobalSettingsCardProps) {
             )}
           />
 
-          <Button type='submit' disabled={updateOptions.isPending}>
-            {updateOptions.isPending ? t('Saving...') : t('Save Changes')}
-          </Button>
+          <SettingsSaveButton isSaving={updateOptions.isPending} />
         </form>
       </Form>
     </SettingsSection>

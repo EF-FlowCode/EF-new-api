@@ -301,22 +301,23 @@ type FunctionDeclaration struct {
 // schema goes.
 func NewFunctionDeclaration(function dto.FunctionRequest, jsonSchema bool) FunctionDeclaration {
 	declaration := FunctionDeclaration{Description: function.Description, Name: function.Name}
-	if function.Parameters == nil {
+	if len(function.Parameters) == 0 || kitutil.GetJsonType(function.Parameters) == "null" {
 		return declaration
 	}
-	parameters := function.Parameters
-	switch parameters.(type) {
-	case map[string]any, bool:
-	default:
-		// Typed values (structs, raw JSON) are inspected in their JSON form.
-		if generic, err := kitutil.Any2Type[any](parameters); err == nil {
-			parameters = generic
-		}
+	// The schema is inspected in its decoded form; see FunctionParameters.
+	var parameters any
+	if err := kitutil.Unmarshal(function.Parameters, &parameters); err != nil {
+		declaration.Parameters = function.Parameters
+		return declaration
 	}
 	field, value, _ := FunctionParameters(parameters, jsonSchema)
 	if field == "parametersJsonSchema" {
-		declaration.ParametersJsonSchema = value
+		// The schema goes unchanged; send the client's bytes and property order.
+		declaration.ParametersJsonSchema = function.Parameters
 	} else {
+		// The typed Schema is cleaned from the decoded value: Gemini orders
+		// typed Schema properties alphabetically unless propertyOrdering is
+		// set, so their JSON order does not reach the model anyway.
 		declaration.Parameters = value
 	}
 	return declaration

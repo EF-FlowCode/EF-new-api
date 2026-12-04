@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { z } from 'zod'
 import {
   createFileRoute,
   useNavigate,
@@ -9,6 +10,7 @@ import i18next from 'i18next'
 import { toast } from 'sonner'
 import { useAuthStore, type AuthUser } from '@/stores/auth-store'
 import { api, CALLER_HANDLED_REQUEST_CONFIG, getSelf } from '@/lib/api'
+import { safeRedirectPath } from '@/lib/safe-redirect'
 import { OAuthCallbackScreen } from '@/features/auth/components/oauth-callback-screen'
 import { OAUTH_BIND_STORAGE_KEY } from '@/features/auth/constants'
 import {
@@ -20,16 +22,26 @@ import {
   resolveOAuthCallbackMode,
 } from '@/features/auth/lib/oauth-callback-mode'
 
+// 路由库会把纯数字的查询值解析成 number，授权码和 state 可能恰好是纯数字，所以统一转成字符串；
+// 校验不过的参数按缺失处理，不让回调页直接报路由错误。
+const callbackParam = z
+  .union([z.string(), z.number()])
+  .transform(String)
+  .optional()
+  .catch(undefined)
+
+const searchSchema = z.object({
+  code: callbackParam,
+  state: callbackParam,
+  redirect: z.string().optional().catch(undefined),
+})
+
 function OAuthCallback() {
   const navigate = useNavigate()
   const { provider } = useParams({ from: '/oauth/$provider' }) as {
     provider: string
   }
-  const search = useSearch({ from: '/oauth/$provider' }) as {
-    code?: string
-    state?: string
-    redirect?: string
-  }
+  const search = useSearch({ from: '/oauth/$provider' })
   const callbackState = search.state ?? ''
   let mode: 'login' | 'bind' = 'login'
   if (typeof window !== 'undefined') {
@@ -88,7 +100,7 @@ function OAuthCallback() {
         window.close()
         setTimeout(() => {
           if (!window.closed) {
-            window.location.replace('/_authenticated/profile/')
+            window.location.replace('/profile')
           }
         }, 200)
       }
@@ -120,7 +132,9 @@ function OAuthCallback() {
       }
 
       const redirectAfterLogin = (target?: string) => {
-        const to = target || search?.redirect || '/dashboard'
+        // redirect 来自回调地址的查询参数，只接受站内路径；否则 safeNavigate 的
+        // window.location.replace 兜底会把人带到任意外部地址。
+        const to = safeRedirectPath(target || search.redirect, '/dashboard')
         safeNavigate(to)
         toast.success(i18next.t('Signed in successfully!'))
       }
@@ -156,7 +170,7 @@ function OAuthCallback() {
               // Close the callback window if we opened a new tab for binding
               closeBindingWindow()
             } else {
-              safeNavigate('/_authenticated/profile/')
+              safeNavigate('/profile')
             }
             return
           }
@@ -227,4 +241,5 @@ function OAuthCallback() {
 
 export const Route = createFileRoute('/oauth/$provider')({
   component: OAuthCallback,
+  validateSearch: searchSchema,
 })

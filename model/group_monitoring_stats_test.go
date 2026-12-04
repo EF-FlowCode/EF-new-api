@@ -1,6 +1,7 @@
 package model
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"testing"
 
@@ -43,6 +44,62 @@ func TestAggregateLogsForMonitoringGroupsByChannelID(t *testing.T) {
 	for _, row := range rows {
 		require.Equal(t, 7, row.ChannelId)
 	}
+}
+
+func TestGetMonitoringSuccessfulRequestIdsLooksUpOnlyGivenIds(t *testing.T) {
+	db := useModelIntegrationTestDB(t, &Log{})
+	require.NoError(t, db.Create(&[]Log{
+		// 错误后重试成功
+		{Type: LogTypeError, RequestId: "retried", CreatedAt: 1000},
+		{Type: LogTypeConsume, RequestId: "retried", CreatedAt: 1001},
+		// 错误后未成功
+		{Type: LogTypeError, RequestId: "failed", CreatedAt: 1000},
+		// 无 request_id 的错误和成功
+		{Type: LogTypeError, RequestId: "", CreatedAt: 1000},
+		{Type: LogTypeConsume, RequestId: "", CreatedAt: 1000},
+		// 没出过错的成功请求：不在候选里，不该被查出来
+		{Type: LogTypeConsume, RequestId: "never-failed", CreatedAt: 1000},
+		// 成功落在窗口之外
+		{Type: LogTypeError, RequestId: "stale", CreatedAt: 1000},
+		{Type: LogTypeConsume, RequestId: "stale", CreatedAt: 800},
+		// 同 ID 只有非消费类型的日志
+		{Type: LogTypeError, RequestId: "refunded", CreatedAt: 1000},
+		{Type: LogTypeRefund, RequestId: "refunded", CreatedAt: 1001},
+	}).Error)
+
+	got, err := GetMonitoringSuccessfulRequestIds(900, []string{"retried", "failed", "", "stale", "refunded", "retried"})
+	require.NoError(t, err)
+	require.Equal(t, map[string]struct{}{"retried": {}}, got)
+
+	empty, err := GetMonitoringSuccessfulRequestIds(900, []string{"", ""})
+	require.NoError(t, err)
+	require.Empty(t, empty, "empty request ids are never looked up")
+
+	none, err := GetMonitoringSuccessfulRequestIds(900, nil)
+	require.NoError(t, err)
+	require.Empty(t, none)
+}
+
+func TestGetMonitoringSuccessfulRequestIdsCrossesBatches(t *testing.T) {
+	db := useModelIntegrationTestDB(t, &Log{})
+	total := monitoringRequestIdBatchSize*2 + 7
+	ids := make([]string, 0, total)
+	logs := make([]Log, 0, total)
+	want := make(map[string]struct{})
+	for i := range total {
+		id := fmt.Sprintf("req-%04d", i)
+		ids = append(ids, id)
+		// 每三个成功一个，外加最后一批的最后一个，保证三批都有命中。
+		if i%3 == 0 || i == total-1 {
+			logs = append(logs, Log{Type: LogTypeConsume, RequestId: id, CreatedAt: 1000})
+			want[id] = struct{}{}
+		}
+	}
+	require.NoError(t, db.CreateInBatches(&logs, 200).Error)
+
+	got, err := GetMonitoringSuccessfulRequestIds(900, ids)
+	require.NoError(t, err)
+	require.Equal(t, want, got)
 }
 
 func TestConsumeMonitoringRecordedWhenConsumeLogDisabled(t *testing.T) {

@@ -22,8 +22,8 @@ var advancedCustomPresetPaths = []string{
 // preset replaces any stored advanced_custom value so the routes cannot drift
 // from what the named channel type promises.
 //
-// SGLang's /v1/rerank needs a response converter that eflow does not have
-// yet, so rerank is not part of either preset.
+// SGLang additionally serves Jina-style rerank on /v1/rerank and /rerank; its
+// result array is converted back into the Jina response envelope.
 func AdvancedCustomPreset(channelType int) *dto.AdvancedCustomConfig {
 	if channelType != constant.ChannelTypeVLLM && channelType != constant.ChannelTypeSGLang {
 		return nil
@@ -40,6 +40,20 @@ func AdvancedCustomPreset(channelType int) *dto.AdvancedCustomConfig {
 				Value: "Bearer {api_key}",
 			},
 		})
+	}
+	if channelType == constant.ChannelTypeSGLang {
+		for _, path := range []string{"/v1/rerank", "/rerank"} {
+			config.Routes = append(config.Routes, dto.AdvancedCustomRoute{
+				IncomingPath: path,
+				UpstreamPath: "/v1/rerank",
+				Converter:    dto.AdvancedCustomConverterSGLangRerank,
+				Auth: &dto.AdvancedCustomRouteAuth{
+					Type:  dto.AdvancedCustomAuthTypeHeader,
+					Name:  "Authorization",
+					Value: "Bearer {api_key}",
+				},
+			})
+		}
 	}
 	return config
 }

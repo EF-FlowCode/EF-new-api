@@ -107,7 +107,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	defer func() {
 		if newAPIError != nil {
-			logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
+			if types.IsClientClosedRequestError(newAPIError) {
+				// eflow: logged once, as a client cancellation (499), not as an
+				// upstream error. The 499 below normally reaches nobody.
+				logger.LogWarn(c, fmt.Sprintf("relay cancelled by client (499), channels tried: %v: %s",
+					c.GetStringSlice("use_channel"), common.LocalLogPreview(newAPIError.Error())))
+			} else {
+				logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
+			}
 			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
 			if relayFormat != types.RelayFormatOpenAIRealtime && relayFormat != types.RelayFormatOpenAIResponses &&
 				c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
@@ -218,7 +225,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	if priceData.FreeModel {
 		logger.LogInfo(c, fmt.Sprintf("模型 %s 免费，跳过预扣费", relayInfo.OriginModelName))
 	} else {
-		newAPIError = service.PreConsumeBilling(c, priceData.QuotaToPreConsume, relayInfo)
+		// eflow: QuotaToPreConsume may carry the default output estimate; only
+		// the floor is required for the request to be accepted.
+		newAPIError = service.PreConsumeBillingWithFloor(c, priceData.QuotaToPreConsume, priceData.QuotaToPreConsumeFloor, relayInfo)
 		if newAPIError != nil {
 			return
 		}
@@ -260,6 +269,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if rateLimitToken != nil {
 			rateLimitToken.Release()
 			rateLimitToken = nil
+		}
+		// eflow: nobody is waiting for another attempt once the client left.
+		if relaycommon.ClientRequestDone(c) {
+			newAPIError = types.NewClientClosedRequestError(c.Request.Context().Err())
+			relayInfo.LastError = newAPIError
+			break
 		}
 		channel, channelErr := getChannelWithPolicy(c, relayInfo, retryParam, relayRuntimePolicy)
 		if channelErr != nil {
@@ -352,6 +367,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		common.SetContextKey(c, constant.ContextKeyProtocolFallback, false)
 		newAPIError = dispatchRelay(c, relayFormat, relayInfo)
+		// eflow: the client left while this attempt ran (its upstream call was
+		// cancelled with it). That is not a channel failure: no protocol
+		// fallback, no retry, no auto-disable / error log / affinity eviction,
+		// and the deferred refund returns the pre-consumed quota.
+		if closedErr, gone := clientClosedRelayError(c, newAPIError); gone {
+			newAPIError = closedErr
+			relayInfo.LastError = newAPIError
+			reservation.release()
+			break
+		}
 		// eflow: a failed native attempt may retry once on the same channel
 		// through Chat. Both attempts
 		// count as one channel retry; only the final one feeds auto-disable.
@@ -361,6 +386,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 		} else if relayInfo.ProtocolAttemptMode != "" {
 			recordProtocolAttempt(c, channel.Id, relayInfo.ProtocolAttemptMode, newAPIError, "")
+		}
+		if closedErr, gone := clientClosedRelayError(c, newAPIError); gone {
+			newAPIError = closedErr
+			relayInfo.LastError = newAPIError
+			reservation.release()
+			break
 		}
 
 		if newAPIError == nil {
@@ -397,7 +428,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		retryLogStr := fmt.Sprintf("重试：%s", strings.Trim(strings.Join(strings.Fields(fmt.Sprint(useChannel)), "->"), "[]"))
 		logger.LogInfo(c, retryLogStr)
 	}
-	if newAPIError != nil {
+	// eflow: a client cancellation is not a channel error sample.
+	if newAPIError != nil && !types.IsClientClosedRequestError(newAPIError) {
 		statusCode, _, message := getErrorFilterMatchInput(newAPIError)
 		failedRelayInfo := relayInfo
 		gopool.Go(func() {
@@ -697,8 +729,25 @@ func respondResponsesRelayError(c *gin.Context, apiErr *types.NewAPIError) {
 	c.JSON(apiErr.StatusCode, gin.H{"error": apiErr.ToOpenAIError()})
 }
 
+// clientClosedRelayError reports whether a failed attempt ended with the
+// client gone and returns it as a client-closed (499) error. Such an error
+// skips retry, protocol fallback and every form of channel failure accounting.
+func clientClosedRelayError(c *gin.Context, apiErr *types.NewAPIError) (*types.NewAPIError, bool) {
+	if apiErr == nil || !relaycommon.ClientRequestDone(c) {
+		return apiErr, false
+	}
+	if types.IsClientClosedRequestError(apiErr) {
+		return apiErr, true
+	}
+	return types.NewClientClosedRequestError(apiErr), true
+}
+
 func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int, policy operation_setting.ChannelFailurePolicy) bool {
 	if openaiErr == nil {
+		return false
+	}
+	// eflow: nobody waits for a retry once the client left, force-retry rules included.
+	if types.IsClientClosedRequestError(openaiErr) || relaycommon.ClientRequestDone(c) {
 		return false
 	}
 	// A stream that delivered output cannot be replaced, including by a
@@ -969,6 +1018,16 @@ func RelayTask(c *gin.Context) {
 		result, taskErr = relay.RelayTaskSubmit(c, relayInfo)
 		if taskErr == nil {
 			reservation.success(0)
+			break
+		}
+
+		// eflow: the submit was cancelled because the client left; not a
+		// channel failure. The deferred refund returns the pre-consumed quota.
+		if relaycommon.ClientRequestDone(c) {
+			reservation.release()
+			logger.LogWarn(c, fmt.Sprintf("task submit cancelled by client (499), channel #%d: %s", channel.Id, common.LocalLogPreview(taskErr.Message)))
+			taskErr.StatusCode = types.StatusClientClosedRequest
+			taskErr.SkipRetry = true
 			break
 		}
 

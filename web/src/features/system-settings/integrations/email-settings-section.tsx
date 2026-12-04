@@ -28,6 +28,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Switch } from '@/components/ui/switch'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useResetForm } from '../hooks/use-reset-form'
 import { useUpdateOptions } from '../hooks/use-update-option'
@@ -457,11 +458,7 @@ export function EmailSettingsSection({
           />
 
           <div className='flex flex-wrap gap-3'>
-            <Button type='submit' disabled={updateOptions.isPending}>
-              {updateOptions.isPending
-                ? t('Saving...')
-                : t('Save SMTP settings')}
-            </Button>
+            <SettingsSaveButton isSaving={updateOptions.isPending} />
             <Button
               type='button'
               variant='outline'

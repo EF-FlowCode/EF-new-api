@@ -10,6 +10,7 @@ import {
   parseModerationConditions,
   parseModerationKeys,
 } from './lib/config-contract'
+import type { ModerationDebugStatus } from './lib/moderation-debug'
 import type {
   EnforcementConfig,
   EnforcementCounter,
@@ -29,6 +30,7 @@ import type {
   RiskIncident,
   RiskOverview,
   RiskRule,
+  RiskScope,
   RiskSubject,
 } from './types'
 
@@ -176,6 +178,24 @@ export async function fetchSubjects(
       total: 0,
     }
   )
+}
+
+/**
+ * 解除某个主体的封禁。后端按（主体类型，主体 ID，分组）清除，
+ * 分组必填并且走 query 参数。
+ */
+export async function unblockRiskSubject(
+  scope: RiskScope,
+  subjectId: number,
+  group: string
+): Promise<boolean> {
+  const res = await api.post<ApiResult<unknown>>(
+    `/api/risk/subjects/${scope}/${subjectId}/unblock`,
+    undefined,
+    { ...CALLER_HANDLED_REQUEST_CONFIG, params: { group } }
+  )
+  unwrapApiResult(res.data, 'Failed to unblock subject')
+  return true
 }
 
 export type IncidentQuery = {
@@ -371,17 +391,38 @@ export async function fetchModerationQueueStats(): Promise<ModerationQueueStats>
   return unwrapApiResult(res.data, 'Request failed') ?? {}
 }
 
-export async function debugModeration(payload: {
+/**
+ * 提交一次审核调试。后端只把任务排进队列并返回 request_id，结果用
+ * fetchModerationDebugResult 轮询。images 必须是字符串数组。
+ */
+export async function submitModerationDebug(payload: {
   text?: string
-  images?: string
+  images?: string[]
   group?: string
-}): Promise<unknown> {
-  const res = await api.post<ApiResult<unknown>>(
-    '/api/risk/moderation/debug',
-    payload,
+}): Promise<{ request_id: string; queued?: boolean; group?: string }> {
+  const res = await api.post<
+    ApiResult<{ request_id?: string; queued?: boolean; group?: string } | null>
+  >('/api/risk/moderation/debug', payload, CALLER_HANDLED_REQUEST_CONFIG)
+  const data = unwrapApiResult(res.data, 'Request failed')
+  if (!data?.request_id) throw new Error('Request failed')
+  return { ...data, request_id: data.request_id }
+}
+
+/** 取审核调试结果；pending 为 true 表示还在排队或处理中。 */
+export async function fetchModerationDebugResult(
+  requestId: string
+): Promise<ModerationDebugStatus> {
+  const res = await api.get<ApiResult<Partial<ModerationDebugStatus> | null>>(
+    `/api/risk/moderation/debug/${encodeURIComponent(requestId)}`,
     CALLER_HANDLED_REQUEST_CONFIG
   )
-  return unwrapApiResult(res.data, 'Request failed') ?? null
+  const data = unwrapApiResult(res.data, 'Request failed')
+  return {
+    request_id: data?.request_id ?? requestId,
+    // 只有后端明确给出 pending: false 才算有结果
+    pending: data?.pending !== false,
+    result: data?.result,
+  }
 }
 
 export async function fetchEnforcementOverview(): Promise<
@@ -437,6 +478,30 @@ export async function fetchEnforcementCounters(
       total: 0,
     }
   )
+}
+
+/** 解除执行层的自动封禁：重新启用账号，同时清零命中计数。 */
+export async function unbanEnforcementUser(userId: number): Promise<boolean> {
+  const res = await api.post<ApiResult<unknown>>(
+    `/api/risk/enforcement/users/${userId}/unban`,
+    undefined,
+    CALLER_HANDLED_REQUEST_CONFIG
+  )
+  unwrapApiResult(res.data, 'Failed to unban user')
+  return true
+}
+
+/** 清零用户的命中计数，不改变账号状态。 */
+export async function resetEnforcementCounter(
+  userId: number
+): Promise<boolean> {
+  const res = await api.post<ApiResult<unknown>>(
+    `/api/risk/enforcement/users/${userId}/reset_counter`,
+    undefined,
+    CALLER_HANDLED_REQUEST_CONFIG
+  )
+  unwrapApiResult(res.data, 'Failed to reset counter')
+  return true
 }
 
 export async function fetchEnforcementIncidents(

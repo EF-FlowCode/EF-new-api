@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Plus, Save, Trash2 } from 'lucide-react'
+import { Plus, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { MultiSelect } from '@/components/multi-select'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOptions } from '../hooks/use-update-option'
 
@@ -345,14 +346,12 @@ export function WebGroupAccessSection({ defaultValues }: WebGroupAccessProps) {
           <Plus className='size-4' />
           {t('Add region rule')}
         </Button>
-        <Button
+        <SettingsSaveButton
           type='button'
           onClick={handleSave}
-          disabled={updateOptions.isPending}
-        >
-          <Save className='size-4' />
-          {updateOptions.isPending ? t('Saving...') : t('Save Changes')}
-        </Button>
+          isSaving={updateOptions.isPending}
+          dirty={currentValue !== initialValue}
+        />
       </div>
     </SettingsSection>
   )

@@ -3,6 +3,7 @@ package aws
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -142,4 +143,59 @@ func TestDoAwsClientRequestForwardsThinkingBlockBindingAndBetaList(t *testing.T)
 	require.NoError(t, common.Unmarshal(awsReq.Body, &payload))
 	require.Equal(t, []string{"fast-mode-2026-02-01", "thinking-binding-controls-2026-08-01"}, payload.AnthropicBeta)
 	require.Equal(t, map[string]any{"prefix_mismatch_behavior": "drop_block"}, payload.Thinking["block_binding"])
+}
+
+func TestDoAwsClientRequestPreservesSafeguards(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tt := range []struct {
+		name       string
+		safeguards string
+	}{
+		{name: "omitted"},
+		{name: "empty_array", safeguards: `[]`},
+		{name: "dangerous_tool_use", safeguards: `[{"type":"dangerous_tool_use","classifier_context":{"v":1,"permission_mode":"auto"}}]`},
+		// Invalid values pass through so AWS rejects them instead of silently disabling the feature.
+		{name: "invalid_object", safeguards: `{"enabled":true}`},
+	} {
+		for _, stream := range []bool{false, true} {
+			t.Run(tt.name, func(t *testing.T) {
+				ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+				ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+				info := &relaycommon.RelayInfo{
+					OriginModelName: "claude-sonnet-5",
+					IsStream:        stream,
+					ChannelMeta: &relaycommon.ChannelMeta{
+						ApiKey:            "access-key|secret-key|us-east-1",
+						UpstreamModelName: "global.anthropic.claude-sonnet-5",
+					},
+				}
+				body := `{"max_tokens":512,"messages":[{"role":"user","content":"hello"}]`
+				if tt.safeguards != "" {
+					body += `,"safeguards":` + tt.safeguards
+				}
+				body += "}"
+				adaptor := &Adaptor{}
+				_, err := doAwsClientRequest(ctx, info, adaptor, bytes.NewBufferString(body))
+				require.NoError(t, err)
+
+				var outbound []byte
+				if stream {
+					awsReq, ok := adaptor.AwsReq.(*bedrockruntime.InvokeModelWithResponseStreamInput)
+					require.True(t, ok)
+					outbound = awsReq.Body
+				} else {
+					awsReq, ok := adaptor.AwsReq.(*bedrockruntime.InvokeModelInput)
+					require.True(t, ok)
+					outbound = awsReq.Body
+				}
+				var payload map[string]json.RawMessage
+				require.NoError(t, common.Unmarshal(outbound, &payload))
+				if tt.safeguards == "" {
+					require.NotContains(t, payload, "safeguards")
+					return
+				}
+				require.JSONEq(t, tt.safeguards, string(payload["safeguards"]))
+			})
+		}
+	}
 }

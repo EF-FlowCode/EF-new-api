@@ -93,3 +93,24 @@ func TestUpdateUserGroupRoundTripNeedsNoProof(t *testing.T) {
 	require.Equal(t, "keep@example.com", stored.Email)
 	require.Equal(t, "secret-hash", stored.Password)
 }
+
+func TestUpdateUserPreservesLegacyDuplicateEmailForProfileEdits(t *testing.T) {
+	db := useStepUpTestDB(t)
+	root := model.User{Username: "legacy-email-root", Password: "hash", AffCode: "leroot", Role: common.RoleRootUser}
+	users := []model.User{
+		{Username: "legacy-email-a", Password: "hash", Email: "Legacy@Example.com", AffCode: "lega", Role: common.RoleCommonUser, Group: "default"},
+		{Username: "legacy-email-b", Password: "hash", Email: "legacy@example.com", AffCode: "legb", Role: common.RoleCommonUser, Group: "default"},
+	}
+	require.NoError(t, db.Create(&root).Error)
+	for i := range users {
+		require.NoError(t, db.Create(&users[i]).Error)
+	}
+	h := newStepUpHarness(t, &root)
+	h.engine.PUT("/user", func(c *ginContext) { asStepUpUser(t, c); UpdateUser(c) })
+	_, result := h.do(http.MethodPut, "/user", fmt.Sprintf(`{"id":%d,"username":"legacy-email-a","role":1,"remark":"updated"}`, users[0].Id), "")
+	require.Equal(t, true, result["success"], result)
+	var stored model.User
+	require.NoError(t, db.First(&stored, users[0].Id).Error)
+	require.Equal(t, "Legacy@Example.com", stored.Email)
+	require.Equal(t, "updated", stored.Remark)
+}

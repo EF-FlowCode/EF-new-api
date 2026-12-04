@@ -10,7 +10,20 @@ export type PricingVendor = {
 }
 
 export type PricingModel = {
+  brand?: string
+  canonical_model?: string
+  icon_candidates?: string[]
+  specifications?: import('@/lib/model-catalog').CatalogSpecs
   task_pricing?: Record<string, TaskBillingRule[]>
+  /** eflow: plugin usage examples priced by the task rule (pre-group USD). */
+  task_price_examples?: Record<string, TaskPriceExample[]>
+  /** eflow: per-second price per resolution (pre-group USD) when linear. */
+  task_unit_pricing?: {
+    unit: 'second'
+    dimension: 'resolution'
+    sample_quantity: number
+    rows: { key: string; amount: number }[]
+  }
   billing_usage?: BillingUsageInfo
   knowledge?: {
     kind: 'embedding' | 'rerank'
@@ -51,6 +64,12 @@ export type PricingModel = {
   dimensional_pricing?: DimensionalPricing
   /** Pricing version returned by backend, useful for cache busting */
   pricing_version?: string
+}
+
+export type TaskPriceExample = {
+  label: string
+  facts: Record<string, string | number | boolean>
+  amount: number
 }
 
 export type BillingUsageInfo = {

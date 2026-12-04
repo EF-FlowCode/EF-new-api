@@ -43,6 +43,22 @@ describe('flat token prices', () => {
     assert.ok(Math.abs(Number(prices.audioOutputPrice) - 72) < 1e-10)
     assert.equal(prices.imageInputPrice, '')
   })
+  test('round-trips the OpenAI 12h cache write price', () => {
+    const prices = {
+      ...EMPTY_FLAT_TOKEN_PRICES,
+      inputPrice: '10',
+      outputPrice: '50',
+      cacheReadPrice: '1',
+      cacheCreatePrice: '12.5',
+      cacheCreate12hPrice: '25',
+    }
+    const expression = buildFlatTokenPriceExpr(prices)
+    assert.equal(
+      expression,
+      'v2:(tier("default", p * 10 + c * 50 + cr * 1 + cc * 12.5 + cc12h * 25)\n) / 1000000'
+    )
+    assert.deepEqual(parseFlatTokenPriceExpr(expression || ''), prices)
+  })
   test('round-trips all five independently configured prices', () => {
     const expression = buildFlatTokenPriceExpr({
       inputPrice: '3',

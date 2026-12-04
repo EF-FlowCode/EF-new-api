@@ -76,6 +76,13 @@ func ResolveTaskBillingRule(plugin, name, mapped string) TaskBillingRule {
 	return SelectTaskBillingRule(setting, plugin, name, mapped, HasLegacyTaskPrice(name))
 }
 
+// HasPluginTaskRule reports whether name has an explicit task rule for plugin.
+// eflow: such a rule is what opts an undeclared name into a "*" plugin binding.
+func HasPluginTaskRule(plugin, name string) bool {
+	_, ok := billingSettingSnapshot().TaskExpressions[name][plugin]
+	return ok
+}
+
 // SelectTaskBillingRule is shared by execution and offline configuration checks.
 // Without a plugin-specific override a task always follows the model's own live
 // price, before and after migration, so a model price edit applies to the next

@@ -152,6 +152,7 @@ func TestScopedAccessTokenEnforcement(t *testing.T) {
 		return raw
 	}
 	profile := newToken("profile", 0, "profile:read")
+	catalogRead := newToken("catalog-read", 0, "model:read")
 	expired := newToken("expired", 1, "profile:read")
 	secret := newToken("secret", 0, "channel:secret_view", "profile:read")
 
@@ -179,6 +180,15 @@ func TestScopedAccessTokenEnforcement(t *testing.T) {
 	_, body, _ = call(http.MethodGet, "/api/token/", profile, "")
 	require.Contains(t, body, "ACCESS_TOKEN_SCOPE_DENIED")
 	require.Contains(t, body, "api_key:read")
+	status, body, _ = call(http.MethodGet, "/api/models/catalog", profile, "")
+	require.Equal(t, http.StatusForbidden, status, body)
+	require.Contains(t, body, "model:read")
+	status, body, _ = call(http.MethodGet, "/api/models/catalog", catalogRead, "")
+	require.Equal(t, http.StatusOK, status, body)
+	require.Contains(t, body, `"success":true`)
+	status, body, _ = call(http.MethodPut, "/api/models/catalog", catalogRead, "")
+	require.Equal(t, http.StatusForbidden, status, body)
+	require.Contains(t, body, "model:write")
 	_, body, _ = call(http.MethodPost, "/pg/chat/completions", profile, "")
 	require.Contains(t, body, "AUTH_SESSION_REQUIRED")
 	_, body, _ = call(http.MethodGet, "/api/user/self", expired, "")
@@ -345,4 +355,98 @@ func TestChannelSensitiveFieldsNeedSensitiveScope(t *testing.T) {
 	require.NotContains(t, put(sensitive, keyChange), "ACCESS_TOKEN_SCOPE_DENIED")
 	modelsOnly := fmt.Sprintf(`{"id":%d,"name":"c","type":1,"group":"default","models":"gpt-x,gpt-y"}`, channel.Id)
 	require.NotContains(t, put(writeOnly, modelsOnly), "ACCESS_TOKEN_SCOPE_DENIED", "editing models only needs channel:write")
+
+	// header_override rewrites the headers sent upstream, so changing it is sensitive too.
+	headerChange := fmt.Sprintf(`{"id":%d,"name":"c","type":1,"group":"default","models":"gpt-x,gpt-y","header_override":"{\"X-Trace\":\"1\"}"}`, channel.Id)
+	require.Contains(t, put(writeOnly, headerChange), "channel:sensitive_write")
+	var stored model.Channel
+	require.NoError(t, db.First(&stored, channel.Id).Error)
+	require.Nil(t, stored.HeaderOverride)
+	require.NotContains(t, put(sensitive, headerChange), "ACCESS_TOKEN_SCOPE_DENIED")
+	stored = model.Channel{}
+	require.NoError(t, db.First(&stored, channel.Id).Error)
+	require.NotNil(t, stored.HeaderOverride)
+	require.Equal(t, `{"X-Trace":"1"}`, *stored.HeaderOverride)
+	// Sending back the stored value is not a change.
+	require.NotContains(t, put(writeOnly, headerChange), "ACCESS_TOKEN_SCOPE_DENIED", "an unchanged header_override only needs channel:write")
+}
+
+// channel:write alone cannot change the address or header override of a tag's channels.
+func TestChannelTagSensitiveFieldsNeedSensitiveScope(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	require.NoError(t, i18n.Init())
+	db := testdb.OpenMySQL8(t, &model.User{}, &model.UserAccessToken{}, &model.AuditLog{}, &model.Option{}, &model.Channel{}, &model.Ability{})
+	oldDB, oldLogDB, oldRedis := model.DB, model.LOG_DB, common.RedisEnabled
+	model.DB, model.LOG_DB, common.RedisEnabled = db, db, false
+	t.Cleanup(func() { model.DB, model.LOG_DB, common.RedisEnabled = oldDB, oldLogDB, oldRedis })
+
+	root := model.User{Username: "tag-root", Password: "hash", AffCode: "tgrt01", Role: common.RoleRootUser, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&root).Error)
+	baseURL := "https://upstream.example"
+	tag := "vendor"
+	for _, name := range []string{"a", "b"} {
+		channel := model.Channel{Name: name, Type: 1, Key: "sk-" + name, BaseURL: &baseURL, Group: "default", Models: "gpt-x", Status: 1, Tag: &tag}
+		require.NoError(t, db.Create(&channel).Error)
+	}
+	makeToken := func(name string, scopes ...string) string {
+		raw := "nap_" + name + strings.Repeat("0", 43-len(name))
+		token := model.UserAccessToken{Name: name, TokenHash: model.AccessTokenFingerprint(raw), TokenHint: "0000"}
+		require.NoError(t, token.SetScopes(scopes))
+		require.NoError(t, model.CreateUserAccessToken(root.Id, &token, 20))
+		return raw
+	}
+	writeOnly := makeToken("tagwrite", "channel:write")
+	sensitive := makeToken("tagsensitive", "channel:write", "channel:sensitive_write")
+
+	r := newRouteCoverageEngine()
+	put := func(token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPut, "/api/channel/tag", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		return rec
+	}
+	storedChannels := func() []model.Channel {
+		var channels []model.Channel
+		require.NoError(t, db.Where("tag = ?", tag).Order("id").Find(&channels).Error)
+		require.Len(t, channels, 2)
+		return channels
+	}
+
+	addressChange := `{"tag":"vendor","base_url":"https://attacker.example"}`
+	denied := put(writeOnly, addressChange)
+	require.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+	require.Contains(t, denied.Body.String(), "ACCESS_TOKEN_SCOPE_DENIED")
+	require.Contains(t, denied.Body.String(), "channel:sensitive_write")
+	for _, channel := range storedChannels() {
+		require.Equal(t, baseURL, channel.GetBaseURL())
+	}
+
+	headerChange := `{"tag":"vendor","header_override":"{\"X-Trace\":\"1\"}"}`
+	denied = put(writeOnly, headerChange)
+	require.Equal(t, http.StatusForbidden, denied.Code, denied.Body.String())
+	require.Contains(t, denied.Body.String(), "channel:sensitive_write")
+	for _, channel := range storedChannels() {
+		require.Nil(t, channel.HeaderOverride)
+	}
+
+	// Non-sensitive fields, and sensitive fields sent back unchanged, only need channel:write.
+	unchanged := put(writeOnly, `{"tag":"vendor","priority":5,"base_url":"https://upstream.example","header_override":""}`)
+	require.Equal(t, http.StatusOK, unchanged.Code, unchanged.Body.String())
+	require.Contains(t, unchanged.Body.String(), `"success":true`)
+	for _, channel := range storedChannels() {
+		require.NotNil(t, channel.Priority)
+		require.EqualValues(t, 5, *channel.Priority)
+		require.Equal(t, baseURL, channel.GetBaseURL())
+	}
+
+	allowed := put(sensitive, `{"tag":"vendor","base_url":"https://new.example","header_override":"{\"X-Trace\":\"1\"}"}`)
+	require.Equal(t, http.StatusOK, allowed.Code, allowed.Body.String())
+	require.Contains(t, allowed.Body.String(), `"success":true`)
+	for _, channel := range storedChannels() {
+		require.Equal(t, "https://new.example", channel.GetBaseURL())
+		require.NotNil(t, channel.HeaderOverride)
+		require.Equal(t, `{"X-Trace":"1"}`, *channel.HeaderOverride)
+	}
 }

@@ -1,24 +1,24 @@
 import assert from 'node:assert/strict'
-import { describe, test } from 'node:test'
+import { test } from 'node:test'
 import { categorizeModels, getModelCategory } from './model-categories'
 
-describe('model categorization', () => {
-  test('classifies provider-specific model families', () => {
-    assert.equal(getModelCategory('nvidia/llama-3.1-nemotron'), 'NVIDIA')
-    assert.equal(getModelCategory('qwen-tts-1.7b'), 'Qwen')
-    assert.equal(getModelCategory('tts-1'), 'OpenAI')
-    assert.equal(getModelCategory('moonshot-v1-8k'), 'Moonshot')
-    assert.equal(getModelCategory('flux.1-dev'), 'Black Forest Labs')
-    assert.equal(getModelCategory('unrecognised-model'), 'Other')
-  })
-
-  test('preserves input order within each category', () => {
-    assert.deepEqual(
-      categorizeModels(['gpt-4o', 'claude-3-7-sonnet', 'gpt-4.1']),
-      {
-        OpenAI: ['gpt-4o', 'gpt-4.1'],
-        Anthropic: ['claude-3-7-sonnet'],
-      }
-    )
-  })
+test('groups by resolved vendor and keeps request names and order', () => {
+  const data = {
+    'first-alias': {
+      model_name: 'first-alias',
+      vendor_name: '腾讯',
+      icon_candidates: [],
+    },
+    'second-alias': {
+      model_name: 'second-alias',
+      vendor_name: '腾讯',
+      icon_candidates: [],
+    },
+  }
+  assert.equal(getModelCategory('first-alias', data), '腾讯')
+  assert.equal(getModelCategory('unknown', data), 'Other')
+  assert.deepEqual(
+    categorizeModels(['first-alias', 'unknown', 'second-alias'], data),
+    { 腾讯: ['first-alias', 'second-alias'], Other: ['unknown'] }
+  )
 })

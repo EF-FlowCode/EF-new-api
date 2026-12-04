@@ -173,7 +173,7 @@ protocols.openai_responses.renderEvents = function(ctx, task, previous) {
 };`
 	m := management.NewManager(model.SQLTaskPluginStore{DB: func() *gorm.DB { return db }}, map[string]string{"doubao": source})
 	management.Default = m
-	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2-eflow.1", Factory: true, Enabled: true}))
 	oldPrices := ratio_setting.ModelPrice2JSONString()
 	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(oldPrices)) })
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"Movie":0.0123}`))
@@ -276,7 +276,7 @@ protocols.openai_responses.renderEvents = function(ctx, task, previous) {
 		}
 		limited := management.NewManager(model.SQLTaskPluginStore{DB: func() *gorm.DB { return db }}, map[string]string{"doubao": limitedSource})
 		management.Default = limited
-		require.NoError(t, limited.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2", Factory: true, Enabled: true}))
+		require.NoError(t, limited.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2-eflow.1", Factory: true, Enabled: true}))
 		route, err = limited.ResolvePublicRoute(t.Context(), "Movie", "/v1/responses")
 		require.NoError(t, err)
 		stream := client.Responses.NewStreaming(t.Context(), sdkTaskParams(true))
@@ -292,7 +292,7 @@ protocols.openai_responses.renderEvents = function(ctx, task, previous) {
 		require.Zero(t, count)
 	}
 	management.Default = m
-	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2-eflow.1", Factory: true, Enabled: true}))
 	route, err = m.ResolvePublicRoute(t.Context(), "Movie", "/v1/responses")
 	require.NoError(t, err)
 	background, err := client.Responses.New(t.Context(), sdkTaskParams(true), option.WithHeader("Idempotency-Key", "sdk-background"))

@@ -901,16 +901,6 @@ func UpdateUser(c *gin.Context) {
 	if updatedUser.Password == "$I_LOVE_U" {
 		updatedUser.Password = "" // rollback to what it should be
 	}
-	if updatedUser.Email != "" {
-		if err := model.EnsureEmailAvailable(updatedUser.Email, updatedUser.Id); err != nil {
-			if !errors.Is(err, model.ErrEmailAlreadyTaken) {
-				common.ApiError(c, err)
-				return
-			}
-			common.ApiErrorMsg(c, "邮箱已被其他用户使用")
-			return
-		}
-	}
 	updatePassword := updatedUser.Password != ""
 	// eflow: 重置密码、改邮箱（找回密码通道）需要绑定被管理用户的一次性验证凭证；
 	// 只改分组、备注、显示名等不需要（admin-api 整对象回写只改分组时不会触发）。
@@ -920,6 +910,10 @@ func UpdateUser(c *gin.Context) {
 		}
 	}
 	if err := updatedUser.Edit(updatePassword); err != nil {
+		if errors.Is(err, model.ErrEmailAlreadyTaken) {
+			common.ApiErrorMsg(c, "邮箱已被其他用户使用")
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}
@@ -1456,13 +1450,25 @@ func ManageUser(c *gin.Context) {
 			model.RecordLogWithAdminInfo(user.Id, model.LogTypeManage,
 				fmt.Sprintf("管理员减少用户额度 %s", logger.LogQuota(req.Value)), adminInfo)
 		case "override":
-			oldQuota := user.Quota
-			if err := model.DB.Model(&model.User{}).Where("id = ?", user.Id).Update("quota", req.Value).Error; err != nil {
+			oldQuota, applied, err := model.SetUserQuota(user.Id, req.Value)
+			if applied {
+				model.RecordLogWithAdminInfo(user.Id, model.LogTypeManage,
+					fmt.Sprintf("管理员覆盖用户额度从 %s 为 %s", logger.LogQuota(oldQuota), logger.LogQuota(req.Value)), adminInfo)
+			}
+			if applied && err != nil {
+				// The balance is committed; only the cache is stale. Record the
+				// operation as performed so it matches the wallet log, while the
+				// error response still tells the administrator to retry.
+				common.SysError(fmt.Sprintf("failed to invalidate user cache after quota override for user %d: %s", user.Id, err.Error()))
+				recordManageAuditFor(c, user.Id, "user.manage", map[string]any{
+					"action": req.Action, "mode": req.Mode, "id": user.Id, "username": user.Username,
+					"cache_invalidated": false,
+				})
+			}
+			if err != nil {
 				common.ApiError(c, err)
 				return
 			}
-			model.RecordLogWithAdminInfo(user.Id, model.LogTypeManage,
-				fmt.Sprintf("管理员覆盖用户额度从 %s 为 %s", logger.LogQuota(oldQuota), logger.LogQuota(req.Value)), adminInfo)
 		default:
 			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 			return

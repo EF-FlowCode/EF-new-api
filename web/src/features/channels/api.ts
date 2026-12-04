@@ -4,7 +4,9 @@ import {
   type ApiRequestConfig,
 } from '@/lib/api'
 import { securityProofHeaders } from '@/lib/secure-verification'
+import { requireServerSuccess } from '@/lib/server-error-message'
 import { getGroups as getUserGroups } from '@/features/users/api'
+import type { PriorityMove, PriorityOrder } from './lib/channel-priority-order'
 import type {
   AddChannelRequest,
   BatchDeleteParams,
@@ -99,6 +101,55 @@ export async function searchChannels(
 export async function getChannel(id: number): Promise<GetChannelResponse> {
   const res = await api.get(`/api/channel/${id}`)
   return res.data
+}
+
+// Priority drag ordering. Callers report failures, so skip the global toasts.
+const CHANNEL_PRIORITY_REQUEST_CONFIG = {
+  ...CALLER_HANDLED_REQUEST_CONFIG,
+  skipErrorHandler: true,
+}
+
+/**
+ * Get the (id, priority) snapshot and revision of every channel
+ */
+export async function getChannelPriorityOrder(): Promise<PriorityOrder> {
+  const res = await api.get<{ success: boolean; data: PriorityOrder }>(
+    '/api/channel/priority/order',
+    { ...CHANNEL_PRIORITY_REQUEST_CONFIG, disableDuplicate: true }
+  )
+  return requireServerSuccess(res.data).data
+}
+
+/**
+ * Preview (preview: true) or apply a priority drop, or restore a previous move
+ */
+export async function reorderChannelPriority(
+  move: PriorityMove
+): Promise<PriorityOrder> {
+  const res = await api.post<{ success: boolean; data: PriorityOrder }>(
+    '/api/channel/priority/reorder',
+    move,
+    CHANNEL_PRIORITY_REQUEST_CONFIG
+  )
+  return requireServerSuccess(res.data).data
+}
+
+/**
+ * Get built-in default base URLs by channel type (base URL placeholders).
+ * Optional hint: failures resolve to null without notifying the user.
+ */
+export async function getChannelDefaultBaseURLs(): Promise<Partial<
+  Record<number, string>
+> | null> {
+  try {
+    const res = await api.get<{
+      success: boolean
+      data?: Partial<Record<number, string>>
+    }>('/api/channel/default_base_urls', CALLER_HANDLED_REQUEST_CONFIG)
+    return res.data?.success ? (res.data.data ?? null) : null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -211,20 +262,26 @@ export async function probeChannelProtocols(
 }
 
 /**
- * Save the administrator-confirmed upstream protocols. An empty list restores
- * the legacy behavior.
+ * Save the administrator-confirmed protocol states: native protocols and the
+ * ones set to "not served". An empty native list restores the legacy behavior.
  */
 export async function confirmChannelProtocols(
   id: number,
-  protocols: UpstreamProtocol[]
+  selection: {
+    native: readonly UpstreamProtocol[]
+    rejected: readonly UpstreamProtocol[]
+  }
 ): Promise<{
   success: boolean
   message?: string
-  data?: { protocols: UpstreamProtocol[] }
+  data?: {
+    protocols: UpstreamProtocol[]
+    rejected_protocols?: UpstreamProtocol[]
+  }
 }> {
   const res = await api.put(
     `/api/channel/${id}/protocols`,
-    { protocols },
+    { protocols: selection.native, rejected_protocols: selection.rejected },
     CALLER_HANDLED_REQUEST_CONFIG
   )
   return res.data

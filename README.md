@@ -313,6 +313,8 @@ Standard OAuth login (GitHub, Discord, OIDC, LinuxDO, and custom providers) does
 | `SQL_DSN` | MySQL 8 connection string | Required |
 | `REDIS_CONN_STRING` | Redis connection string | - |
 | `RELAY_IDLE_CONN_TIMEOUT` | Idle keep-alive timeout for relay HTTP clients, seconds. Defaults to Go standard library behavior; set `0` to disable | `90` |
+| `RELAY_HTTP2_PING_IDLE_TIMEOUT` | 上游 HTTP/2 连接连续未收到任何帧多少秒后发送 PING 健康探测（含代理与分片连接，与下游 SSE 心跳无关）；`0` 关闭 | `0` |
+| `RELAY_HTTP2_PING_TIMEOUT` | 启用探测后等待 PING 应答的秒数，超时只关闭未应答的连接；`0` 或负数使用 Go 默认 15 秒 | `15` |
 | `RELAY_RESPONSE_HEADER_TIMEOUT` | 等待上游响应头的秒数，不限制响应体/流式生成；`0` 或负数禁用。未设置时兼容旧 `RESPONSE_HEADER_TIMEOUT`，两者都未设置或配置非法时使用默认值 | `1800` |
 | `STREAMING_TIMEOUT` | Streaming timeout (seconds) | `300` |
 | `STREAM_SCANNER_MAX_BUFFER_MB` | Max per-line buffer (MB) for the stream scanner; increase when upstream sends huge image/base64 payloads | `64` |

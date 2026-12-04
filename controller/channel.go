@@ -89,6 +89,12 @@ func buildChannelListQuery(group string, statusFilter int, typeFilter int, addre
 	return applyChannelAddressIDs(query, addressIDs)
 }
 
+// GetChannelDefaultBaseURLs 下发各渠道类型的内置默认 Base URL，
+// 渠道编辑器用作 API 地址占位提示（移植上游 c9a110190）。
+func GetChannelDefaultBaseURLs(c *gin.Context) {
+	common.ApiSuccess(c, constant.DefaultChannelBaseURLs())
+}
+
 func GetAllChannels(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	channelData := make([]*model.Channel, 0)
@@ -555,6 +561,12 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		if regionMap["default"] == nil {
 			return fmt.Errorf("部署地区必须包含default字段")
 		}
+
+		switch channel.GetOtherSettings().VertexAPIVersion {
+		case "", "v1", "v1beta1":
+		default:
+			return fmt.Errorf("Vertex AI API 版本只能是 v1 或 v1beta1")
+		}
 	}
 
 	// Codex OAuth key validation (optional, only when JSON object is provided)
@@ -635,17 +647,20 @@ type AddChannelRequest struct {
 	Channel                   *model.Channel        `json:"channel"`
 }
 
-func getVertexArrayKeys(keys string) ([]string, error) {
+// getVertexArrayKeys returns the non-empty keys of a Vertex JSON array and the
+// index each one had in the submitted array.
+func getVertexArrayKeys(keys string) ([]string, []int, error) {
 	if keys == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	var keyArray []any
 	err := common.Unmarshal([]byte(keys), &keyArray)
 	if err != nil {
-		return nil, fmt.Errorf("批量添加 Vertex AI 必须使用标准的JsonArray格式，例如[{key1}, {key2}...]，请检查输入: %w", err)
+		return nil, nil, fmt.Errorf("批量添加 Vertex AI 必须使用标准的JsonArray格式，例如[{key1}, {key2}...]，请检查输入: %w", err)
 	}
 	cleanKeys := make([]string, 0, len(keyArray))
-	for _, key := range keyArray {
+	inputIndices := make([]int, 0, len(keyArray))
+	for i, key := range keyArray {
 		var keyStr string
 		switch v := key.(type) {
 		case string:
@@ -653,18 +668,19 @@ func getVertexArrayKeys(keys string) ([]string, error) {
 		default:
 			bytes, err := json.Marshal(v)
 			if err != nil {
-				return nil, fmt.Errorf("Vertex AI key JSON 编码失败: %w", err)
+				return nil, nil, fmt.Errorf("Vertex AI key JSON 编码失败: %w", err)
 			}
 			keyStr = string(bytes)
 		}
 		if keyStr != "" {
 			cleanKeys = append(cleanKeys, keyStr)
+			inputIndices = append(inputIndices, i)
 		}
 	}
 	if len(cleanKeys) == 0 {
-		return nil, fmt.Errorf("批量添加 Vertex AI 的 keys 不能为空")
+		return nil, nil, fmt.Errorf("批量添加 Vertex AI 的 keys 不能为空")
 	}
-	return cleanKeys, nil
+	return cleanKeys, inputIndices, nil
 }
 
 func AddChannel(c *gin.Context) {
@@ -686,12 +702,15 @@ func AddChannel(c *gin.Context) {
 
 	addChannelRequest.Channel.CreatedTime = common.GetTimestamp()
 	keys := make([]string, 0)
+	// inputIndices[i] is the position keys[i] had in the submitted key list;
+	// for multi_to_single it lists every input merged into the one channel.
+	inputIndices := make([]int, 0)
 	switch addChannelRequest.Mode {
 	case "multi_to_single":
 		addChannelRequest.Channel.ChannelInfo.IsMultiKey = true
 		addChannelRequest.Channel.ChannelInfo.MultiKeyMode = addChannelRequest.MultiKeyMode
 		if addChannelRequest.Channel.Type == constant.ChannelTypeVertexAi && addChannelRequest.Channel.GetOtherSettings().VertexKeyType != dto.VertexKeyTypeAPIKey {
-			array, err := getVertexArrayKeys(addChannelRequest.Channel.Key)
+			array, indices, err := getVertexArrayKeys(addChannelRequest.Channel.Key)
 			if err != nil {
 				c.JSON(http.StatusOK, gin.H{
 					"success": false,
@@ -701,14 +720,16 @@ func AddChannel(c *gin.Context) {
 			}
 			addChannelRequest.Channel.ChannelInfo.MultiKeySize = len(array)
 			addChannelRequest.Channel.Key = strings.Join(array, "\n")
+			inputIndices = indices
 		} else {
 			cleanKeys := make([]string, 0)
-			for key := range strings.SplitSeq(addChannelRequest.Channel.Key, "\n") {
+			for i, key := range strings.Split(addChannelRequest.Channel.Key, "\n") {
 				if key == "" {
 					continue
 				}
 				key = strings.TrimSpace(key)
 				cleanKeys = append(cleanKeys, key)
+				inputIndices = append(inputIndices, i)
 			}
 			addChannelRequest.Channel.ChannelInfo.MultiKeySize = len(cleanKeys)
 			addChannelRequest.Channel.Key = strings.Join(cleanKeys, "\n")
@@ -717,7 +738,7 @@ func AddChannel(c *gin.Context) {
 	case "batch":
 		if addChannelRequest.Channel.Type == constant.ChannelTypeVertexAi && addChannelRequest.Channel.GetOtherSettings().VertexKeyType != dto.VertexKeyTypeAPIKey {
 			// multi json
-			keys, err = getVertexArrayKeys(addChannelRequest.Channel.Key)
+			keys, inputIndices, err = getVertexArrayKeys(addChannelRequest.Channel.Key)
 			if err != nil {
 				c.JSON(http.StatusOK, gin.H{
 					"success": false,
@@ -727,9 +748,13 @@ func AddChannel(c *gin.Context) {
 			}
 		} else {
 			keys = strings.Split(addChannelRequest.Channel.Key, "\n")
+			for i := range keys {
+				inputIndices = append(inputIndices, i)
+			}
 		}
 	case "single":
 		keys = []string{addChannelRequest.Channel.Key}
+		inputIndices = []int{0}
 	default:
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
@@ -739,7 +764,8 @@ func AddChannel(c *gin.Context) {
 	}
 
 	channels := make([]model.Channel, 0, len(keys))
-	for _, key := range keys {
+	channelInputIndices := make([][]int, 0, len(keys))
+	for i, key := range keys {
 		if key == "" {
 			continue
 		}
@@ -753,15 +779,34 @@ func AddChannel(c *gin.Context) {
 			localChannel.Name = fmt.Sprintf("%s %s", localChannel.Name, keyPrefix)
 		}
 		channels = append(channels, *localChannel)
+		if addChannelRequest.Mode == "multi_to_single" {
+			channelInputIndices = append(channelInputIndices, inputIndices)
+		} else {
+			channelInputIndices = append(channelInputIndices, []int{inputIndices[i]})
+		}
 	}
 	err = model.BatchInsertChannels(channels)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	// Return only IDs and their input positions, never the stored credentials.
+	ids := make([]int, len(channels))
+	results := make([]gin.H, 0, len(inputIndices))
+	for i, channel := range channels {
+		ids[i] = channel.Id
+		for _, inputIndex := range channelInputIndices[i] {
+			results = append(results, gin.H{"input_index": inputIndex, "channel_id": channel.Id})
+		}
+	}
+	data := gin.H{"ids": ids, "results": results}
+	if len(ids) == 1 {
+		data["id"] = ids[0]
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
+		"data":    data,
 	})
 	return
 }
@@ -927,6 +972,19 @@ func EditTagChannels(c *gin.Context) {
 		})
 		return
 	}
+	// eflow: 按标签改地址或请求头覆盖与单渠道更新一样属于敏感写入：带范围的访问令牌
+	// 只有 channel:write 时不能改；浏览器会话与旧令牌不受影响。
+	if (baseURL != nil || channelTag.HeaderOverride != nil) && !accessTokenGrants(c, channelSensitiveWriteScope) {
+		changed, err := tagEditChangesSensitiveFields(channelTag.Tag, baseURL, channelTag.HeaderOverride)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if changed {
+			denyChannelSensitiveWrite(c)
+			return
+		}
+	}
 	err = model.EditChannelByTag(channelTag.Tag, channelTag.NewTag, channelTag.ModelMapping, channelTag.Models, channelTag.Groups, channelTag.Priority, channelTag.Weight, channelTag.ParamOverride, channelTag.HeaderOverride, baseURL)
 	if err != nil {
 		common.ApiError(c, err)
@@ -1020,12 +1078,13 @@ func UpdateChannel(c *gin.Context) {
 		normalizedOriginProxy, originProxyErr := service.NormalizeProxyURL(originProxy)
 		proxyChanged = originProxyErr != nil || normalizedOriginProxy != newProxy
 	}
-	// eflow: 带范围的访问令牌只有 channel:write 时不能改密钥、地址、类型和代理
+	// eflow: 带范围的访问令牌只有 channel:write 时不能改密钥、地址、类型、代理和请求头覆盖
 	// （上游 channel:sensitive_write 的意图）；浏览器会话与旧令牌不受影响。
 	keyChanged := channel.Key != "" && channel.Key != originChannel.Key
 	baseURLChanged := channel.BaseURL != nil && channel.GetBaseURL() != originChannel.GetBaseURL()
-	if (keyChanged || baseURLChanged || channel.Type != originChannel.Type || proxyChanged) && !accessTokenGrants(c, "channel:sensitive_write") {
-		writeSecurityStatusError(c, http.StatusForbidden, "ACCESS_TOKEN_SCOPE_DENIED", "The access token lacks the required permission: channel:sensitive_write")
+	headerOverrideChanged := channelHeaderOverrideChanged(originChannel.HeaderOverride, channel.HeaderOverride)
+	if (keyChanged || baseURLChanged || channel.Type != originChannel.Type || proxyChanged || headerOverrideChanged) && !accessTokenGrants(c, channelSensitiveWriteScope) {
+		denyChannelSensitiveWrite(c)
 		return
 	}
 
@@ -1084,7 +1143,7 @@ func UpdateChannel(c *gin.Context) {
 				if channel.Type == constant.ChannelTypeVertexAi && channel.GetOtherSettings().VertexKeyType != dto.VertexKeyTypeAPIKey {
 					// 尝试解析新密钥为JSON数组
 					if strings.HasPrefix(strings.TrimSpace(channel.Key), "[") {
-						array, err := getVertexArrayKeys(channel.Key)
+						array, _, err := getVertexArrayKeys(channel.Key)
 						if err != nil {
 							c.JSON(http.StatusOK, gin.H{
 								"success": false,
@@ -1444,6 +1503,27 @@ type KeyStatus struct {
 }
 
 // ManageMultiKeys handles multi-key management operations
+// restoreMultiKeyChannelIfAvailable 在重新启用某个 Key 后恢复渠道：渠道只因
+// “所有 Key 都失效”被自动禁用时才恢复；手动禁用或其它原因的自动禁用保持不变。
+func restoreMultiKeyChannelIfAvailable(channel *model.Channel) {
+	if channel.Status != common.ChannelStatusAutoDisabled {
+		return
+	}
+	info := channel.GetOtherInfo()
+	if info["status_reason"] != "All keys are disabled" {
+		return
+	}
+	for i := 0; i < channel.ChannelInfo.MultiKeySize; i++ {
+		if status, ok := channel.ChannelInfo.MultiKeyStatusList[i]; !ok || status == common.ChannelStatusEnabled {
+			channel.Status = common.ChannelStatusEnabled
+			info["status_reason"] = ""
+			info["status_time"] = common.GetTimestamp()
+			channel.SetOtherInfo(info)
+			return
+		}
+	}
+}
+
 func ManageMultiKeys(c *gin.Context) {
 	request := MultiKeyManageRequest{}
 	err := c.ShouldBindJSON(&request)
@@ -1658,6 +1738,7 @@ func ManageMultiKeys(c *gin.Context) {
 		if channel.ChannelInfo.MultiKeyDisabledReason != nil {
 			delete(channel.ChannelInfo.MultiKeyDisabledReason, keyIndex)
 		}
+		restoreMultiKeyChannelIfAvailable(channel)
 
 		err = channel.Update()
 		if err != nil {

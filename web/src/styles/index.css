@@ -14,6 +14,19 @@
 }
 
 @layer base {
+  /* eflow: 按上游 c49972441 / a5bf94022，弹窗按可视视口（dvh + 安全区）居中并限高，
+     手机浏览器工具栏伸缩时底部操作按钮不会被挡到视口外。 */
+  :root {
+    --dialog-inset-top: max(1rem, env(safe-area-inset-top, 0px));
+    --dialog-inset-bottom: max(1rem, env(safe-area-inset-bottom, 0px));
+    --dialog-available-height: calc(
+      100dvh - var(--dialog-inset-top) - var(--dialog-inset-bottom)
+    );
+    --dialog-viewport-center: calc(
+      (100dvh + var(--dialog-inset-top) - var(--dialog-inset-bottom)) / 2
+    );
+  }
+
   * {
     @apply border-border outline-ring/50;
     scrollbar-width: thin;
@@ -445,9 +458,10 @@
     transition: background-color 120ms ease;
   }
 
-  /* Table row stagger-in animation */
+  /* Only fill the entrance delay; completed animations must release transform/opacity
+     (priority drag animates row transforms). */
   [data-slot='table'] tbody tr {
-    animation: tableRowEnter 0.2s cubic-bezier(0.33, 1, 0.68, 1) both;
+    animation: tableRowEnter 0.2s cubic-bezier(0.33, 1, 0.68, 1) backwards;
   }
   [data-slot='table'] tbody tr:nth-child(2) {
     animation-delay: 25ms;

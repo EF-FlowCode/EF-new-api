@@ -212,7 +212,7 @@ func PreviewPluginTaskReview(ctx context.Context, m *management.Manager, actor i
 		if err != nil {
 			return model.TaskPluginReview{}, err
 		}
-		executor, err := NewTaskPluginHTTPExecutorForProxy(ch.GetSetting().Proxy)
+		executor, err := NewTaskPluginHTTPExecutorForChannel(ch.GetSetting().Proxy, ch.GetBaseURL())
 		if err != nil {
 			return model.TaskPluginReview{}, err
 		}

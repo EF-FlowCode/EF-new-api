@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -112,11 +113,17 @@ func NewChannelSortOptions(sortBy string, sortOrder string, idSort bool) Channel
 }
 
 func (options ChannelSortOptions) Apply(query *gorm.DB) *gorm.DB {
+	// Ties sort by id DESC so the channel list matches the priority drag preview.
 	if columnName, ok := channelSortColumns[options.SortBy]; ok {
+		column := clause.Column{Name: columnName}
+		if columnName == "priority" {
+			// Routing treats a missing priority as zero.
+			column = clause.Column{Name: "COALESCE(priority, 0)", Raw: true}
+		}
 		return query.Order(clause.OrderByColumn{
-			Column: clause.Column{Name: columnName},
+			Column: column,
 			Desc:   options.SortOrder != "asc",
-		})
+		}).Order(clause.OrderByColumn{Column: clause.Column{Name: "id"}, Desc: true})
 	}
 	if options.IDSort {
 		return query.Order(clause.OrderByColumn{
@@ -125,9 +132,9 @@ func (options ChannelSortOptions) Apply(query *gorm.DB) *gorm.DB {
 		})
 	}
 	return query.Order(clause.OrderByColumn{
-		Column: clause.Column{Name: "priority"},
+		Column: clause.Column{Name: "COALESCE(priority, 0)", Raw: true},
 		Desc:   true,
-	})
+	}).Order(clause.OrderByColumn{Column: clause.Column{Name: "id"}, Desc: true})
 }
 
 func resolveChannelSortOptions(idSort bool, sortOptions []ChannelSortOptions) ChannelSortOptions {
@@ -534,10 +541,12 @@ func BatchInsertChannels(channels []Channel) error {
 	defer func() {
 		if r := recover(); r != nil {
 			tx.Rollback()
+			panic(r)
 		}
 	}()
 
-	for _, chunk := range lo.Chunk(channels, 50) {
+	// Keep each chunk backed by channels so generated IDs reach the caller.
+	for chunk := range slices.Chunk(channels, 50) {
 		if err := tx.Create(&chunk).Error; err != nil {
 			tx.Rollback()
 			return err
@@ -803,6 +812,10 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 		if channelCache == nil {
 			return false
 		}
+		// 请求失败不能把管理员的手动禁用改成自动禁用，否则自动测试会把它重新启用。
+		if status == common.ChannelStatusAutoDisabled && channelCache.Status == common.ChannelStatusManuallyDisabled {
+			return false
+		}
 		if channelCache.ChannelInfo.IsMultiKey {
 			applyCache = func() {
 				beforeStatus := channelCache.Status
@@ -834,6 +847,10 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 	if err != nil {
 		return false
 	} else {
+		// 本节点缓存可能过期，数据库行也要再判一次手动禁用。
+		if status == common.ChannelStatusAutoDisabled && channel.Status == common.ChannelStatusManuallyDisabled {
+			return false
+		}
 		if channel.Status == status {
 			// 数据库已是目标状态：缓存照旧跟进（与原先先改缓存的行为一致）。
 			applyCache()
@@ -1098,17 +1115,19 @@ func ChannelRequestPathSupport(channel *Channel, requestPath string, modelName s
 		}
 		return RequestPathUnsupported
 	}
-	// Advanced Custom already has an explicit route matcher; ordinary channels
-	// use the optional allow-list override, then the confirmed protocol set,
-	// else their type's capability.
+	// Advanced Custom already has an explicit route matcher. On ordinary
+	// channels the confirmed protocol states alone decide the governed paths
+	// (the manual allow-list does not apply to them); every other path, and
+	// every path of an undeclared channel, uses the optional allow-list
+	// override, else the type's capability.
 	if !constant.SupportsAdvancedCustomRoutes(channel.Type) {
-		configured, supported := channelSupportsConfiguredEndpoint(channel, requestPath)
-		if configured && !supported {
-			return RequestPathUnsupported
-		}
 		protocol := constant.RequestPathUpstreamProtocol(requestPath)
 		if protocol != "" && ProtocolRoutingActive(channel) {
 			return declaredRequestPathSupport(channel, protocol, requestPath, modelName)
+		}
+		configured, supported := channelSupportsConfiguredEndpoint(channel, requestPath)
+		if configured && !supported {
+			return RequestPathUnsupported
 		}
 		if !configured && !channelTypeSupportsRequestPath(channel, requestPath, modelName) {
 			return RequestPathUnsupported

@@ -51,6 +51,9 @@ func (info *RelayInfo) applyProtocolRoute(c *gin.Context, meta *ChannelMeta) {
 			return
 		}
 		route = protocolNativeRoute(requestPath, protocol)
+	case settings.RejectsUpstreamProtocol(protocol):
+		// Selection never picks a channel for a rejected protocol.
+		return
 	case protocol != constant.UpstreamProtocolChat && settings.AllowsUpstreamProtocol(constant.UpstreamProtocolChat) && !passThrough:
 		info.ProtocolAttemptMode = ProtocolAttemptChatFallback
 		route = protocolChatFallbackRoute(requestPath, protocol)

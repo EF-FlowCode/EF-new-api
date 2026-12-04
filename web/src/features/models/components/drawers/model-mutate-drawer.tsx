@@ -65,6 +65,7 @@ import { createModel, updateModel, getModel, getVendors } from '../../api'
 import { getNameRuleOptions, ENDPOINT_TEMPLATES } from '../../constants'
 import { modelsQueryKeys, vendorsQueryKeys, parseModelTags } from '../../lib'
 import type { Model } from '../../types'
+import { ModelCatalogPreview } from '../model-catalog-preview'
 
 // Extended schema for ratio configuration (internal form state only)
 const extendedModelFormSchema = z.object({
@@ -454,6 +455,8 @@ export function ModelMutateDrawer({
           )
           queryClient.invalidateQueries({ queryKey: modelsQueryKeys.lists() })
           queryClient.invalidateQueries({ queryKey: ['system-options'] })
+          queryClient.invalidateQueries({ queryKey: ['model-catalog'] })
+          queryClient.invalidateQueries({ queryKey: ['catalog-audit'] })
           onOpenChange(false)
         } else {
           toast.error(response.message || 'Operation failed')
@@ -534,6 +537,7 @@ export function ModelMutateDrawer({
                 )}
               />
 
+              {open && <ModelCatalogPreview name={form.watch('model_name')} />}
               <FormField
                 control={form.control}
                 name='description'

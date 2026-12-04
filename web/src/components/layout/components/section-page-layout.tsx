@@ -5,9 +5,9 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react'
-import { useLocation } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
-import { isInWorkspace, WORKSPACE_IDS } from '../lib/workspace-registry'
+import { useActiveWorkspaceId } from '@/hooks/use-active-workspace'
+import { WORKSPACE_IDS } from '../lib/workspace-registry'
 import { AppHeader } from './app-header'
 import { Main } from './main'
 import { PageFooterProvider } from './page-footer'
@@ -48,10 +48,11 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
   const [footerContainer, setFooterContainer] = useState<HTMLDivElement | null>(
     null
   )
-  const { pathname } = useLocation()
   // 管理样式跟侧栏 workspace 走：侧栏切到「管理员」的页面才是管理面，
-  // 普通用户的 API 密钥 / 使用日志不再套管理后台的眉标和底色带
-  const isAdminSurface = isInWorkspace(pathname, WORKSPACE_IDS.SYSTEM_SETTINGS)
+  // 普通用户的 API 密钥 / 使用日志不再套管理后台的眉标和底色带。共用页面（日志、
+  // 看板等）从管理工作区进入时同样算管理面。
+  const isAdminSurface =
+    useActiveWorkspaceId() === WORKSPACE_IDS.SYSTEM_SETTINGS
 
   let title: ReactNode = null
   let description: ReactNode = null

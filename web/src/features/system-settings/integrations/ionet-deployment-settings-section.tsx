@@ -19,6 +19,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { testDeploymentConnectionWithKey } from '@/features/models/api'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOptions } from '../hooks/use-update-option'
 
@@ -49,7 +50,7 @@ export function IoNetDeploymentSettingsSection({
     },
   })
 
-  const { isDirty, isSubmitting } = form.formState
+  const { isSubmitting } = form.formState
   const enabled = form.watch('enabled')
 
   const [testState, setTestState] = useState<{
@@ -198,7 +199,11 @@ export function IoNetDeploymentSettingsSection({
                       type='button'
                       variant='outline'
                       onClick={() =>
-                        window.open('https://ai.io.net/ai/api-keys', '_blank')
+                        window.open(
+                          'https://ai.io.net/ai/api-keys',
+                          '_blank',
+                          'noopener,noreferrer'
+                        )
                       }
                     >
                       {t('Go to io.net API Keys')}
@@ -234,14 +239,9 @@ export function IoNetDeploymentSettingsSection({
             </>
           ) : null}
 
-          <Button
-            type='submit'
-            disabled={!isDirty || updateOptions.isPending || isSubmitting}
-          >
-            {updateOptions.isPending || isSubmitting
-              ? t('Saving...')
-              : t('Save io.net settings')}
-          </Button>
+          <SettingsSaveButton
+            isSaving={updateOptions.isPending || isSubmitting}
+          />
         </form>
       </Form>
     </SettingsSection>

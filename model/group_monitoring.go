@@ -229,21 +229,50 @@ func GetMonitoringErrorRows(sinceTimestamp int64) ([]MonitoringErrorRow, error) 
 	return rows, nil
 }
 
-func GetMonitoringSuccessfulRequestIds(sinceTimestamp int64) (map[string]struct{}, error) {
+// monitoringRequestIdBatchSize 是按 request_id 反查成功日志时，每批 IN 列表的 ID 个数。
+const monitoringRequestIdBatchSize = 500
+
+// GetMonitoringSuccessfulRequestIds 返回 requestIds 里、窗口内出现过成功消费日志(type=2)的那些 ID。
+// eflow: 调用方只用它判断「错误行的 request_id 后来有没有成功」，所以只拿错误行的 ID 分批反查
+// (走 idx_logs_request_id)，不再把窗口内全部成功请求的 ID 拉进内存——成本随错误数而不是成功数增长。
+// 空 ID 和重复 ID 在这里去掉；每批查询各自带 logQueryTimeout 兜底。
+func GetMonitoringSuccessfulRequestIds(sinceTimestamp int64, requestIds []string) (map[string]struct{}, error) {
+	candidates := make([]string, 0, len(requestIds))
+	seen := make(map[string]struct{}, len(requestIds))
+	for _, id := range requestIds {
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		candidates = append(candidates, id)
+	}
+
+	result := make(map[string]struct{})
+	for start := 0; start < len(candidates); start += monitoringRequestIdBatchSize {
+		end := min(start+monitoringRequestIdBatchSize, len(candidates))
+		ids, err := queryMonitoringSuccessfulRequestIds(sinceTimestamp, candidates[start:end])
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			result[id] = struct{}{}
+		}
+	}
+	return result, nil
+}
+
+func queryMonitoringSuccessfulRequestIds(sinceTimestamp int64, requestIds []string) ([]string, error) {
 	ctx, cancel := logQueryCtx()
 	defer cancel()
 	var ids []string
-	if err := LOG_DB.WithContext(ctx).Model(&Log{}).
+	err := LOG_DB.WithContext(ctx).Model(&Log{}).
 		Distinct("request_id").
-		Where("created_at >= ? AND type = ? AND request_id <> ''", sinceTimestamp, LogTypeConsume).
-		Pluck("request_id", &ids).Error; err != nil {
-		return nil, err
-	}
-	result := make(map[string]struct{}, len(ids))
-	for _, id := range ids {
-		result[id] = struct{}{}
-	}
-	return result, nil
+		Where("request_id IN ? AND type = ? AND created_at >= ?", requestIds, LogTypeConsume, sinceTimestamp).
+		Pluck("request_id", &ids).Error
+	return ids, err
 }
 
 // ResetStaleChannelMonitoringStats 把本轮聚合窗口内没有数据的渠道统计置为"无数据"：

@@ -4,6 +4,15 @@ package middleware
 // routes (tickets, refunds, risk center, monitoring, invitation codes, task
 // plugin runtime, scheduler, and other private endpoints).
 var accessTokenEflowRouteRules = map[string]accessTokenRouteRule{
+	// model catalog: display metadata for users, full document for administrators.
+	"POST /api/model-catalog/resolve":        accessTokenScopeRule("profile:read"),
+	"GET /api/models/catalog":                accessTokenScopeRule("model:read"),
+	"PUT /api/models/catalog":                accessTokenScopeRule("model:write"),
+	"GET /api/models/catalog/audit":          accessTokenScopeRule("model:read"),
+	"POST /api/models/catalog/resolve":       accessTokenScopeRule("model:read"),
+	"POST /api/models/catalog/preview":       accessTokenScopeRule("model:read"),
+	"GET /api/models/catalog/source-preview": accessTokenScopeRule("model:read"),
+
 	// self-service extras
 	"GET /api/user/self/usage-summary":     accessTokenScopeRule("usage:read"),
 	"GET /api/user/self/refund-records":    accessTokenScopeRule("usage:read"),

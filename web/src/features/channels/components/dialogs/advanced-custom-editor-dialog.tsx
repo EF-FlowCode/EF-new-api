@@ -41,6 +41,7 @@ import {
   type AdvancedCustomConverter,
   type AdvancedCustomRoute,
 } from '../../lib/advanced-custom'
+import { PassthroughWarningDialog } from './passthrough-warning-dialog'
 
 type AdvancedCustomEditorDialogProps = {
   open: boolean
@@ -500,6 +501,7 @@ function RouteCard({
     route.incoming_path
   )
   const [customIncoming, setCustomIncoming] = useState(!isPreset)
+  const [passthroughWarningOpen, setPassthroughWarningOpen] = useState(false)
   const converterOptions = ADVANCED_CUSTOM_CONVERTER_OPTIONS.filter((option) =>
     isAdvancedCustomConverterPathAllowed(route.incoming_path, option.value)
   )
@@ -623,9 +625,19 @@ function RouteCard({
             <Switch
               id={`${id}-passthrough`}
               checked={route.passThroughBody}
-              onCheckedChange={(checked) =>
-                onChange({ passThroughBody: checked })
-              }
+              onCheckedChange={(checked) => {
+                // Turning passthrough on needs an explicit acknowledgement.
+                if (checked) setPassthroughWarningOpen(true)
+                else onChange({ passThroughBody: false })
+              }}
+            />
+            <PassthroughWarningDialog
+              open={passthroughWarningOpen}
+              onOpenChange={setPassthroughWarningOpen}
+              handleConfirm={() => {
+                onChange({ passThroughBody: true })
+                setPassthroughWarningOpen(false)
+              }}
             />
           </div>
         )}

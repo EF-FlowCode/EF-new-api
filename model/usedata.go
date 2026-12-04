@@ -15,9 +15,18 @@ type QuotaData struct {
 	TokenUsed int    `json:"token_used" gorm:"default:0"`
 	Count     int    `json:"count" gorm:"default:0"`
 	Quota     int    `json:"quota" gorm:"default:0"`
+	// 缓存读取 / 写入 token（按上游 603a5ceb5）。新增列只累计升级后的请求，历史桶不回填，保持 0。
+	CacheReadTokens     int64 `json:"cache_read_tokens" gorm:"default:0"`
+	CacheCreationTokens int64 `json:"cache_creation_tokens" gorm:"default:0"`
 }
 
-func LogQuotaData(userId int, username string, modelName string, quota int, createdAt int64, tokenUsed int) error {
+// QuotaDataCacheTokens 是一次消费计入面板桶的缓存用量；负数按 0 处理。
+type QuotaDataCacheTokens struct {
+	Read     int64
+	Creation int64
+}
+
+func LogQuotaData(userId int, username string, modelName string, quota int, createdAt int64, tokenUsed int, cache QuotaDataCacheTokens) error {
 	createdAt = createdAt - (createdAt % 3600)
 	quotaData := &QuotaData{
 		UserID:    userId,
@@ -27,6 +36,9 @@ func LogQuotaData(userId int, username string, modelName string, quota int, crea
 		TokenUsed: tokenUsed,
 		Count:     1,
 		Quota:     quota,
+
+		CacheReadTokens:     max(0, cache.Read),
+		CacheCreationTokens: max(0, cache.Creation),
 	}
 	return DB.Clauses(clause.OnConflict{
 		Columns: []clause.Column{
@@ -39,6 +51,10 @@ func LogQuotaData(userId int, username string, modelName string, quota int, crea
 			"count":      gorm.Expr("quota_data.count + ?", quotaData.Count),
 			"quota":      gorm.Expr("quota_data.quota + ?", quotaData.Quota),
 			"token_used": gorm.Expr("quota_data.token_used + ?", quotaData.TokenUsed),
+			"cache_read_tokens": gorm.Expr(
+				"quota_data.cache_read_tokens + ?", quotaData.CacheReadTokens),
+			"cache_creation_tokens": gorm.Expr(
+				"quota_data.cache_creation_tokens + ?", quotaData.CacheCreationTokens),
 		}),
 	}).Create(quotaData).Error
 }
@@ -60,7 +76,7 @@ func GetQuotaDataByUserId(userId int, startTime int64, endTime int64) (quotaData
 func GetQuotaDataGroupByUser(startTime int64, endTime int64) (quotaData []*QuotaData, err error) {
 	var quotaDatas []*QuotaData
 	err = DB.Table("quota_data").
-		Select("username, created_at, sum(count) as count, sum(quota) as quota, sum(token_used) as token_used").
+		Select("username, created_at, sum(count) as count, sum(quota) as quota, sum(token_used) as token_used, sum(cache_read_tokens) as cache_read_tokens, sum(cache_creation_tokens) as cache_creation_tokens").
 		Where("created_at >= ? and created_at <= ?", startTime, endTime).
 		Group("username, created_at").
 		Find(&quotaDatas).Error
@@ -105,6 +121,6 @@ func GetAllQuotaDates(startTime int64, endTime int64, username string) (quotaDat
 	// 从quota_data表中查询数据
 	// only select model_name, sum(count) as count, sum(quota) as quota, model_name, created_at from quota_data group by model_name, created_at;
 	//err = DB.Table("quota_data").Where("created_at >= ? and created_at <= ?", startTime, endTime).Find(&quotaDatas).Error
-	err = DB.Table("quota_data").Select("model_name, sum(count) as count, sum(quota) as quota, sum(token_used) as token_used, created_at").Where("created_at >= ? and created_at <= ?", startTime, endTime).Group("model_name, created_at").Find(&quotaDatas).Error
+	err = DB.Table("quota_data").Select("model_name, sum(count) as count, sum(quota) as quota, sum(token_used) as token_used, sum(cache_read_tokens) as cache_read_tokens, sum(cache_creation_tokens) as cache_creation_tokens, created_at").Where("created_at >= ? and created_at <= ?", startTime, endTime).Group("model_name, created_at").Find(&quotaDatas).Error
 	return quotaDatas, err
 }

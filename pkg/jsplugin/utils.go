@@ -29,8 +29,24 @@ type volcSignRequest struct {
 	Timestamp int64             `json:"timestamp"`
 }
 
-func injectGlobals(runtime *sobek.Runtime, identity func() string, now func() time.Time, logOutput func(string)) error {
+// injectGlobals installs utils and console. currentCall returns the hook call
+// running on runtime, or nil outside one; utils.fetch reads its fetcher and
+// budget there, so no request data lives in the runtime's globals.
+func injectGlobals(runtime *sobek.Runtime, identity func() string, now func() time.Time, logOutput func(string), currentCall func() *runtimeCall) error {
+	// Captured before the plugin evaluates, so a plugin reassigning
+	// JSON.parse cannot change how utils.fetch decodes bodies.
+	jsonParse, ok := sobek.AssertFunction(runtime.Get("JSON").ToObject(runtime).Get("parse"))
+	if !ok {
+		return fmt.Errorf("JSON.parse is unavailable")
+	}
 	utils := map[string]any{
+		"fetch": func(call sobek.FunctionCall) sobek.Value {
+			current := currentCall()
+			if current == nil {
+				panic(runtime.NewGoError(fmt.Errorf("utils.fetch is not available outside hooks")))
+			}
+			return current.fetch(jsonParse, call.Argument(0))
+		},
 		"hasCapability": HasCapability,
 		"json": map[string]any{
 			"clone": func(call sobek.FunctionCall) sobek.Value {

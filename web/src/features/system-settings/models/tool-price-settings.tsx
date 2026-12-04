@@ -14,6 +14,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { JsonCodeEditor } from '@/components/json-code-editor'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { useUpdateOption } from '../hooks/use-update-option'
 
 const OPTION_KEY = 'tool_price_setting.prices'
@@ -282,7 +283,7 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
                       <Input
                         type='number'
                         min={0}
-                        step={0.5}
+                        step={0.0001}
                         value={row.price}
                         onChange={(e) =>
                           updateRow(
@@ -322,14 +323,13 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
       )}
 
       <div className='flex justify-end'>
-        <Button
+        <SettingsSaveButton
+          type='button'
+          untracked
           onClick={handleSave}
-          disabled={
-            updateOption.isPending || (editMode === 'json' && !!jsonError)
-          }
-        >
-          {t('Save tool prices')}
-        </Button>
+          isSaving={updateOption.isPending}
+          disabled={editMode === 'json' && !!jsonError}
+        />
       </div>
     </div>
   )

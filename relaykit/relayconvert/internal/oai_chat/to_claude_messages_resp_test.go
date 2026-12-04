@@ -5,6 +5,7 @@ import (
 
 	"eflow.local/new-api/relaykit/dto"
 	"eflow.local/new-api/relaykit/relayconvert/convmeta"
+	"eflow.local/new-api/relaykit/relayconvert/kitutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -13,14 +14,17 @@ func TestResponseOpenAI2ClaudeToolUseInputIsObject(t *testing.T) {
 	tests := []struct {
 		name string
 		args string
-		want map[string]any
+		want string
 	}{
-		{name: "object", args: `{"q":"x"}`, want: map[string]any{"q": "x"}},
-		{name: "empty", args: "", want: map[string]any{}},
-		{name: "invalid", args: "{", want: map[string]any{}},
-		{name: "null", args: "null", want: map[string]any{}},
-		{name: "array", args: `["x"]`, want: map[string]any{}},
-		{name: "string", args: `"x"`, want: map[string]any{}},
+		{name: "large integer", args: `{"id":9007199254740993}`, want: `{"id":9007199254740993}`},
+		{name: "nested integer", args: `{"ids":[18446744073709551615]}`, want: `{"ids":[18446744073709551615]}`},
+		{name: "precise decimal", args: `{"value":0.123456789012345678901}`, want: `{"value":0.123456789012345678901}`},
+		{name: "object", args: `{"q":"x"}`, want: `{"q":"x"}`},
+		{name: "empty", args: "", want: `{}`},
+		{name: "invalid", args: "{", want: `{}`},
+		{name: "null", args: "null", want: `{}`},
+		{name: "array", args: `["x"]`, want: `{}`},
+		{name: "string", args: `"x"`, want: `{}`},
 	}
 
 	for _, tt := range tests {
@@ -47,7 +51,9 @@ func TestResponseOpenAI2ClaudeToolUseInputIsObject(t *testing.T) {
 
 			require.Len(t, resp.Content, 1)
 			assert.Equal(t, "tool_use", resp.Content[0].Type)
-			assert.Equal(t, tt.want, resp.Content[0].Input)
+			encoded, err := kitutil.Marshal(resp.Content[0].Input)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, string(encoded))
 		})
 	}
 }
@@ -209,9 +215,31 @@ func TestNormalizeCacheCreationSplit(t *testing.T) {
 	assert.Equal(t, 8, cache5m)
 	assert.Equal(t, 2, cache1h)
 
+	// eflow: a split above the reported total is clamped to it; the overlap
+	// is billed at the cheaper 5m price.
 	cache5m, cache1h = NormalizeCacheCreationSplit(3, 5, 1)
-	assert.Equal(t, 5, cache5m)
-	assert.Equal(t, 1, cache1h)
+	assert.Equal(t, 3, cache5m)
+	assert.Equal(t, 0, cache1h)
+
+	// Same writes labelled both 5m and 1h (seen from a reverse-proxy upstream).
+	cache5m, cache1h = NormalizeCacheCreationSplit(334315, 334315, 334315)
+	assert.Equal(t, 334315, cache5m)
+	assert.Equal(t, 0, cache1h)
+
+	// 1h far above the total; only the unlabelled room left by 5m stays 1h.
+	cache5m, cache1h = NormalizeCacheCreationSplit(500, 300, 11613931)
+	assert.Equal(t, 300, cache5m)
+	assert.Equal(t, 200, cache1h)
+
+	// A consistent 1h-only split is untouched.
+	cache5m, cache1h = NormalizeCacheCreationSplit(451233, 0, 451233)
+	assert.Equal(t, 0, cache5m)
+	assert.Equal(t, 451233, cache1h)
+
+	// Without a total the split is kept as reported.
+	cache5m, cache1h = NormalizeCacheCreationSplit(0, 7, 9)
+	assert.Equal(t, 7, cache5m)
+	assert.Equal(t, 9, cache1h)
 }
 
 func ptr[T any](value T) *T {

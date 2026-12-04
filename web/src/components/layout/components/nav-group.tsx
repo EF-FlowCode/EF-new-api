@@ -129,6 +129,8 @@ function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
       >
         <Link
           to={item.url}
+          // url 是运行时字符串，路由的 search 类型推不出来；各路由的 validateSearch 会校验
+          search={item.search as never}
           preload={isMobile ? false : undefined}
           onClick={() => setOpenMobile(false)}
         >

@@ -71,7 +71,8 @@ Jev / TypeSafe 可通过 [SystemOne 独立中间件](systemone-proxy.md) 接入�
 - 普通渠道：按渠道类型自动推导（`constant/channel_endpoint_capability.go`）。例如 Anthropic、AWS 只接 Chat Completions 和 Messages，不接 Responses；Gemini、Vertex 不接 Responses；Codex 只接 Responses（命中全局 Chat→Responses 策略时也接 Chat 和 Messages）。表里没有的类型（OpenAI 等）接受所有入口。
 - Custom（8）且配置了转发路由：按 `advanced_custom.advanced_routes` 匹配；没有转发路由时接受所有入口。
 - vLLM（62）、SGLang（63）：按内置路由预设。
-- `supported_endpoint_types`：普通渠道的手动覆盖，用于上游支持的入口比渠道类型少的情况（如上游只开放 Responses 的 OpenAI 类型渠道）；Custom、vLLM、SGLang 渠道忽略此字段，前端保存时也会去掉。
+- `supported_endpoint_types`：普通渠道的手动覆盖，用于上游支持的入口比渠道类型少的情况；Custom、vLLM、SGLang 渠道忽略此字段，前端保存时也会去掉。
+- OpenAI（1）、Anthropic（14）渠道的 Chat Completions、Responses、Messages 三个入口由渠道列表里的「上游协议」决定，每个入口三选一：原生、转 Chat（Anthropic 的 Chat 入口为转 Messages）、不接。确认过上游协议的渠道，手动覆盖对这三个入口不再生效，只限制其余入口；编辑页保存手动覆盖时会自动保留渠道类型支持的这三个入口。没确认上游协议的渠道仍按渠道类型处理这三个入口。
 
 自动推导只覆盖 Chat Completions、Responses、Responses Compact、Messages、Gemini、Rerank、图片生成和 Embeddings；音频、视频、实时等其他入口不过滤。
 
@@ -117,4 +118,4 @@ Jev / TypeSafe 可通过 [SystemOne 独立中间件](systemone-proxy.md) 接入�
 
 ### vLLM / SGLang 预置路由
 
-vLLM（类型 62）与 SGLang（类型 63）沿用上游编号，按固定的 Custom 路由转发，读取渠道时总是用预置路由替换 `advanced_custom` 中保存的内容，手工配置不会生效。预置路由把 `/v1/chat/completions`、`/v1/completions`、`/v1/responses`、`/v1/embeddings`、`/v1/messages` 原样转发到同名上游路径，`/v1/models` 用于拉取模型列表，均以 `Authorization: Bearer <api_key>` 鉴权（未开启鉴权的服务可填 `EMPTY`）。这两类渠道没有内置地址，新建时必须填写 API 地址（不带 `/v1`）。SGLang 的 `/v1/rerank` 需要响应转换，暂未提供；上游的推理服务状态面板也未移植。
+vLLM（类型 62）与 SGLang（类型 63）沿用上游编号，按固定的 Custom 路由转发，读取渠道时总是用预置路由替换 `advanced_custom` 中保存的内容，手工配置不会生效。预置路由把 `/v1/chat/completions`、`/v1/completions`、`/v1/responses`、`/v1/embeddings`、`/v1/messages` 原样转发到同名上游路径，`/v1/models` 用于拉取模型列表，均以 `Authorization: Bearer <api_key>` 鉴权（未开启鉴权的服务可填 `EMPTY`）。这两类渠道没有内置地址，新建时必须填写 API 地址（不带 `/v1`）。SGLang 另有 `/v1/rerank`、`/rerank` 两条 Rerank 路由，均转发到上游 `/v1/rerank`，请求体原样透传，响应由转换器 `jina_rerank_to_sglang` 把 SGLang 的结果数组改写成 Jina Rerank 格式，用量按请求估算的 prompt tokens 计。

@@ -34,6 +34,9 @@ const defaultRequestLimitsSettings: RequestLimitsSettings = {
   'runtime_limit_setting.notify_limit_duration_minutes': 10,
   'runtime_limit_setting.response_header_timeout_seconds': 1800,
   'runtime_limit_setting.non_stream_response_header_timeout_seconds': 1800,
+  'runtime_limit_setting.upstream_usage_grace_seconds': 5,
+  'runtime_limit_setting.download_timeout_seconds': 60,
+  'runtime_limit_setting.pre_consume_default_output_tokens': 2048,
 }
 
 export function RequestLimitsSettings() {

@@ -2,6 +2,7 @@ import { useNavigate } from '@tanstack/react-router'
 import i18n from 'i18next'
 import { useAuthStore } from '@/stores/auth-store'
 import { getSelf } from '@/lib/api'
+import { safeRedirectPath } from '@/lib/safe-redirect'
 import type { User } from '@/features/users/types'
 import { saveUserId } from '../lib/storage'
 
@@ -67,8 +68,9 @@ export function useAuthRedirect() {
       console.error('Failed to fetch user data:', error)
     }
 
-    // Navigate to target page
-    const targetPath = redirectTo || '/dashboard'
+    // Navigate to target page; `redirectTo` comes from the URL, so only a
+    // same-site path is accepted.
+    const targetPath = safeRedirectPath(redirectTo, '/dashboard')
     navigate({ to: targetPath, replace: true })
   }
 

@@ -48,9 +48,20 @@ export type Ticket = {
   priority: TicketPriority
   user_id: number
   username?: string
+  /** 当前负责人的用户 ID；0 或缺省表示未指派（待认领） */
   assignee_id?: number
   created_time: number
   updated_time: number
+}
+
+/** 可作为工单负责人的账号（客服 / 财务 / 管理员 / 超管，仅启用状态），来自 GET /api/ticket/admin/staff */
+export type TicketStaffUser = {
+  id: number
+  username: string
+  display_name?: string
+  email?: string
+  role?: number
+  group?: string
 }
 
 export const INVOICE_STATUS = {

@@ -25,6 +25,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption, useUpdateOptions } from '../hooks/use-update-option'
 
@@ -563,9 +564,12 @@ export function TicketSettingsSection({ defaultValues }: Props) {
         </section>
 
         <div className='flex justify-end'>
-          <Button onClick={saveBasic} disabled={updateOptions.isPending}>
-            {t('Save ticket settings')}
-          </Button>
+          <SettingsSaveButton
+            type='button'
+            untracked
+            onClick={saveBasic}
+            isSaving={updateOptions.isPending}
+          />
         </div>
 
         {/* Assignment */}
@@ -717,9 +721,12 @@ export function TicketSettingsSection({ defaultValues }: Props) {
             )
           })}
           <div className='flex justify-end'>
-            <Button onClick={saveAssign} disabled={updateOption.isPending}>
-              {t('Save assign rules')}
-            </Button>
+            <SettingsSaveButton
+              type='button'
+              untracked
+              onClick={saveAssign}
+              isSaving={updateOption.isPending}
+            />
           </div>
         </section>
       </div>

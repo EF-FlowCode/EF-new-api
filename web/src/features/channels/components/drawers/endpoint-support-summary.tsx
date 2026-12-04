@@ -3,7 +3,10 @@ import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { REQUEST_ENDPOINT_TYPE_OPTIONS } from '../../constants'
-import type { EndpointSupport } from '../../lib/endpoint-support'
+import {
+  type EndpointSupport,
+  type GovernedEndpointSummary,
+} from '../../lib/endpoint-support'
 
 const CHANNEL_TYPE_CODEX = 57
 
@@ -12,6 +15,13 @@ type EndpointSupportSummaryProps = {
   /** The manual override is set and replaces the automatic list. */
   overridden: boolean
   currentType: number
+  /**
+   * OpenAI / Anthropic: the three conversation endpoints are set only in the
+   * channel list's Upstream Protocols, so this summary shows nothing for them.
+   */
+  governed?: GovernedEndpointSummary | null
+  /** Governed endpoints a legacy stored override still blocks. */
+  legacyGovernedBlocks?: string[]
   onEditRoutes: () => void
 }
 
@@ -26,10 +36,31 @@ export function EndpointSupportSummary({
   support,
   overridden,
   currentType,
+  governed,
+  legacyGovernedBlocks = [],
   onEditRoutes,
 }: EndpointSupportSummaryProps) {
   const { t } = useTranslation()
 
+  if (governed) {
+    // A pre-three-state override may still block a conversation endpoint on an
+    // undeclared channel; saving drops it, so say so before it happens.
+    if (governed.declared || legacyGovernedBlocks.length === 0) return null
+    return (
+      <p className='text-destructive text-xs'>
+        {t(
+          'The saved manual override also blocks {{endpoints}}. The override no longer covers these entries, so saving removes that restriction; set them to Not served in Upstream Protocols instead.',
+          {
+            endpoints: legacyGovernedBlocks
+              .map((endpoint) => t(endpointLabel(endpoint)))
+              .join(', '),
+          }
+        )}
+      </p>
+    )
+  }
+
+  const endpoints = support.endpoints
   const description = (() => {
     switch (support.source) {
       case 'preset':
@@ -43,9 +74,14 @@ export function EndpointSupportSummary({
           'Custom channels without relay routes accept every endpoint. Add Advanced Custom routes to restrict them.'
         )
       default:
-        return overridden
+        if (overridden) {
+          return t(
+            'Automatic list for this channel type; replaced by the manual override below.'
+          )
+        }
+        return endpoints === null
           ? t(
-              'Automatic list for this channel type; replaced by the manual override below.'
+              'This channel type accepts every endpoint; requests are matched by model.'
             )
           : t(
               'Derived automatically from the channel type. Requests for other endpoints are routed to other channels.'
@@ -56,12 +92,12 @@ export function EndpointSupportSummary({
   return (
     <div className='bg-muted/40 space-y-2 rounded-lg border p-3'>
       <div className='flex flex-wrap items-center gap-1.5'>
-        {support.endpoints === null ? (
+        {endpoints === null ? (
           <Badge variant='secondary'>{t('All endpoints')}</Badge>
-        ) : support.endpoints.length === 0 ? (
+        ) : endpoints.length === 0 ? (
           <Badge variant='outline'>{t('No relay endpoints')}</Badge>
         ) : (
-          support.endpoints.map((endpoint) => (
+          endpoints.map((endpoint) => (
             <Badge
               key={endpoint}
               variant={overridden ? 'outline' : 'secondary'}

@@ -19,16 +19,18 @@ type RequestInput struct {
 // Fields beyond P and C are optional — when absent they default to 0,
 // which means cache-unaware expressions keep working unchanged.
 type TokenParams struct {
-	P    float64 // prompt tokens (text) — auto-excludes sub-categories priced separately
-	C    float64 // completion tokens (text) — auto-excludes sub-categories priced separately
-	Len  float64 // total input context length for tier conditions (non-Claude: raw prompt_tokens; Claude: text + cache read + cache creation)
-	CR   float64 // cache read (hit) tokens
-	CC   float64 // cache creation tokens (5-min TTL for Claude, generic for others)
-	CC1h float64 // cache creation tokens — 1-hour TTL (Claude only)
-	Img  float64 // image input tokens
-	ImgO float64 // image output tokens
-	AI   float64 // audio input tokens
-	AO   float64 // audio output tokens
+	P     float64 // prompt tokens (text) — auto-excludes sub-categories priced separately
+	C     float64 // completion tokens (text) — auto-excludes sub-categories priced separately
+	Len   float64 // total input context length for tier conditions (non-Claude: raw prompt_tokens; Claude: text + cache read + cache creation)
+	CR    float64 // cache read (hit) tokens
+	CC    float64 // cache creation tokens (5-min TTL for Claude, generic for others)
+	CC1h  float64 // cache creation tokens — 1-hour TTL (Claude only)
+	CC12h float64 // cache creation tokens — 12-hour TTL (OpenAI only); split from CC only when the expression prices cc12h
+	Img   float64 // image input tokens
+	ImgCR float64 // image cache read tokens, separated only when the expression prices img_cr
+	ImgO  float64 // image output tokens
+	AI    float64 // audio input tokens
+	AO    float64 // audio output tokens
 }
 
 // TraceResult holds side-channel info captured by the tier() function
@@ -57,6 +59,12 @@ type BillingSnapshot struct {
 	EstimatedTier             string  `json:"estimated_tier"`
 	QuotaPerUnit              float64 `json:"quota_per_unit"`
 	ExprVersion               int     `json:"expr_version"`
+	// eflow: reservation target when the client set no max_tokens: the same
+	// expression evaluated with the default output token count. Zero when it
+	// does not apply. Only a best-effort reservation is made against it; the
+	// Estimated* fields keep their meaning and remain what a request must cover.
+	ReserveQuotaBeforeGroup float64 `json:"reserve_quota_before_group,omitempty"`
+	ReserveQuotaAfterGroup  int     `json:"reserve_quota_after_group,omitempty"`
 }
 
 // TieredResult holds everything needed after running tiered settlement.

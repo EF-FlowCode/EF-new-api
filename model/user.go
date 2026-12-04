@@ -13,6 +13,7 @@ import (
 	"eflow.local/new-api/setting/operation_setting"
 
 	gopool "eflow.local/new-api/internal/drainpool"
+	mysqlDriver "github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -344,6 +345,15 @@ func withNormalizedEmailLock(tx *gorm.DB, email string, fn func(tx *gorm.DB) err
 		return err
 	}
 	return fn(tx)
+}
+
+// emailEditDeadlockAttempts bounds retries of an administrator email edit that
+// InnoDB chose as a deadlock victim; the retry sees the winner's commit.
+const emailEditDeadlockAttempts = 3
+
+func isMySQLDeadlock(err error) bool {
+	var mysqlErr *mysqlDriver.MySQLError
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1213
 }
 
 func GetMaxUserId() int {
@@ -850,7 +860,10 @@ func (user *User) Update(updatePassword bool) error {
 		return err
 	}
 	// eflow/上游安全修复：Omit quota 类字段，防用户经资料更新接口篡改自己额度。
+	// email 只经 Edit / BindEmailToUser / ClearBinding 在邮箱锁内修改；这里排除，
+	// 避免调用方用较早读取的快照把并发绑定或管理员刚改的邮箱写回旧值。
 	if err = DB.Model(&current).Omit(
+		"email",
 		"access_token",
 		"quota",
 		"used_quota",
@@ -892,11 +905,39 @@ func (user *User) Edit(updatePassword bool) error {
 		updates["password"] = newUser.Password
 	}
 
-	current := User{}
-	if err = DB.First(&current, user.Id).Error; err != nil {
-		return err
+	edit := func() error {
+		return DB.Transaction(func(tx *gorm.DB) error {
+			return withNormalizedEmailLock(tx, newUser.Email, func(tx *gorm.DB) error {
+				var current User
+				if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, user.Id).Error; err != nil {
+					return err
+				}
+				email := NormalizeEmail(newUser.Email)
+				if email != NormalizeEmail(current.Email) {
+					if err := ensureEmailAvailableWithTx(tx, email, user.Id); err != nil {
+						return err
+					}
+					updates["email"] = email
+				} else {
+					// Editing other profile fields must also work for legacy duplicate
+					// addresses; only a change of address claims a new identity. A
+					// case-only change keeps that identity and is stored as submitted.
+					updates["email"] = newUser.Email
+				}
+				return tx.Model(&current).Updates(updates).Error
+			})
+		})
 	}
-	if err = DB.Model(&current).Updates(updates).Error; err != nil {
+	// Two transactions claiming the same unused address hold compatible gap
+	// locks and InnoDB rolls one back as a deadlock victim. Retrying lets the
+	// loser observe the committed claim and report ErrEmailAlreadyTaken.
+	for attempt := 1; ; attempt++ {
+		err = edit()
+		if err == nil || attempt >= emailEditDeadlockAttempts || !isMySQLDeadlock(err) {
+			break
+		}
+	}
+	if err != nil {
 		return err
 	}
 	if err = DB.First(user, user.Id).Error; err != nil {

@@ -123,15 +123,21 @@ type ChannelOtherSettings struct {
 	// UpstreamProtocols is the administrator-confirmed set of upstream
 	// protocols (messages/chat/responses) the channel may use. Empty keeps the
 	// legacy adaptor behavior. Probe results never write it directly.
-	UpstreamProtocols                     []string                     `json:"upstream_protocols,omitempty"`
+	UpstreamProtocols []string `json:"upstream_protocols,omitempty"`
+	// RejectedProtocols lists governed protocols whose inbound requests are
+	// never routed to this channel. It only applies alongside a non-empty
+	// UpstreamProtocols; a protocol in neither list keeps the fallback rules.
+	RejectedProtocols                     []string                     `json:"rejected_protocols,omitempty"`
 	UpstreamProtocolsConfirmedAt          int64                        `json:"upstream_protocols_confirmed_at,omitempty"`
 	UpstreamProtocolsConfirmedBy          int                          `json:"upstream_protocols_confirmed_by,omitempty"`
 	UpstreamProtocolProbe                 *UpstreamProtocolProbeResult `json:"upstream_protocol_probe,omitempty"`
 	AzureResponsesVersion                 string                       `json:"azure_responses_version,omitempty"`
-	VertexKeyType                         VertexKeyType                `json:"vertex_key_type,omitempty"`   // "json" or "api_key"
-	VertexProjectID                       string                       `json:"vertex_project_id,omitempty"` // 仅 vertex_key_type=api_key 时使用；JSON 模式从 service account 解析
+	VertexKeyType                         VertexKeyType                `json:"vertex_key_type,omitempty"`    // "json" or "api_key"
+	VertexProjectID                       string                       `json:"vertex_project_id,omitempty"`  // 仅 vertex_key_type=api_key 时使用；JSON 模式从 service account 解析
+	VertexAPIVersion                      string                       `json:"vertex_api_version,omitempty"` // Google 模型（Gemini、Imagen）请求路径版本："v1"（默认）或 "v1beta1"
 	OpenRouterEnterprise                  *bool                        `json:"openrouter_enterprise,omitempty"`
 	ClaudeBetaQuery                       bool                         `json:"claude_beta_query,omitempty"`         // Claude 渠道是否强制追加 ?beta=true
+	OllamaOpenAIChat                      bool                         `json:"ollama_openai_chat,omitempty"`        // Ollama 对话补全改走 OpenAI 兼容的 /v1/chat/completions（默认原生 /api/chat）
 	AllowServiceTier                      bool                         `json:"allow_service_tier,omitempty"`        // 是否允许 service_tier 透传（默认过滤以避免额外计费）
 	AllowInferenceGeo                     bool                         `json:"allow_inference_geo,omitempty"`       // 是否允许 inference_geo 透传（仅 Claude，默认过滤以满足数据驻留合规
 	AllowSpeed                            bool                         `json:"allow_speed,omitempty"`               // 是否允许 speed 透传（仅 Claude，默认过滤以避免意外切换推理速度模式）

@@ -13,3 +13,7 @@ export const THEMES = [
 ] as const
 
 export type Theme = (typeof THEMES)[number]
+
+export const DEFAULT_THEME: Theme = 'cinnabar'
+// index.html 的首帧主题脚本读同一个 cookie。
+export const THEME_COOKIE_NAME = 'atelier-theme'

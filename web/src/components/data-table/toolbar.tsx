@@ -37,6 +37,8 @@ type DataTableToolbarProps<TData> = {
   searchMode?: 'instant' | 'manual'
   /** Apply additional search fields together with the main search field. */
   onSearch?: () => void
+  /** eflow: 工具栏右侧、列显隐按钮之前的自定义操作（如刷新按钮）。 */
+  actions?: React.ReactNode
 }
 
 export function DataTableToolbar<TData>({
@@ -50,6 +52,7 @@ export function DataTableToolbar<TData>({
   onReset,
   searchMode = 'instant',
   onSearch,
+  actions,
 }: DataTableToolbarProps<TData>) {
   const { t } = useTranslation()
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
@@ -210,7 +213,14 @@ export function DataTableToolbar<TData>({
           </Button>
         )}
 
-        <DataTableViewOptions table={table} />
+        {actions != null ? (
+          <div className='ms-auto flex shrink-0 items-center gap-1.5 sm:gap-2'>
+            {actions}
+            <DataTableViewOptions table={table} />
+          </div>
+        ) : (
+          <DataTableViewOptions table={table} />
+        )}
       </div>
 
       {/* Mobile: collapsible filter area */}

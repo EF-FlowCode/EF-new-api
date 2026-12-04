@@ -16,16 +16,16 @@ import {
   type LazyExoticComponent,
   type ReactNode,
 } from 'react'
-import toc from '@lobehub/icons/es/toc'
+import { toc } from '@lobehub/icons/es/toc'
+import typeSafeIcon from '@/assets/brand-icons/typesafe.png'
 import { parseLobeIconSpec, type LobeIconVariant } from './lobe-icon-spec'
 
 type IconComponent = ComponentType<Record<string, unknown>>
-type IconModule = { default: IconComponent }
+export type IconModule = { default: IconComponent }
 
 const ICON_IDS = new Set(toc.map((icon) => icon.id))
 const LAZY_ICONS = new Map<string, LazyExoticComponent<IconComponent>>()
-
-function renderLobeIconFallback(
+export function renderLobeIconFallback(
   name: string,
   size: number | string
 ): ReactNode {
@@ -39,7 +39,7 @@ function renderLobeIconFallback(
   )
 }
 
-function importIconVariant(
+export function importIconVariant(
   baseKey: string,
   variant: LobeIconVariant
 ): Promise<IconModule> {
@@ -99,6 +99,11 @@ export function getLobeIcon(
 ): ReactNode {
   const trimmedName = typeof iconName === 'string' ? iconName.trim() : ''
   if (!trimmedName) return renderLobeIconFallback('', size)
+
+  // Official TypeSafe mark; the installed LobeHub catalog does not include it.
+  if (trimmedName === 'TypeSafe') {
+    return <img src={typeSafeIcon} alt='' width={size} height={size} />
+  }
 
   const spec = parseLobeIconSpec(trimmedName, size, (id) => ICON_IDS.has(id))
   if (!spec) return renderLobeIconFallback(trimmedName, size)

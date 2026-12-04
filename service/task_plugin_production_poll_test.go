@@ -133,6 +133,12 @@ func testPluginProductionPolling(t *testing.T, provider, name string, channelTyp
 			if tc.name == "success" {
 				require.Equal(t, "https://result.example/video.mp4", persisted.PrivateData.ResultURL)
 			}
+			// Both workers polled the same stale snapshot; only the first CAS records a failure.
+			wantFailures := 0
+			if tc.wantError && !tc.disabled {
+				wantFailures = 1
+			}
+			require.Equal(t, wantFailures, persisted.PrivateData.PollFailures)
 		})
 	}
 }

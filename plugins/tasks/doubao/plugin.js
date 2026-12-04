@@ -7,9 +7,13 @@ export const meta = {
     en: "Volcengine Doubao Seedance video generation (text-to-video, image-to-video, and video-to-video)",
     zh: "火山引擎豆包 Seedance 视频生成（文生视频、图生视频、视频生视频）",
   },
-  version: "1.0.2",
+  version: "1.0.2-eflow.1",
   author: { name: "QuantumNous" },
   channelTypes: [54, 45], // VolcEngine-type channels serve Ark video models with the same wire format
+  // eflow: "*" also accepts a model a bound channel advertises once it has an
+  // explicit doubao task price; the (mapped) name is sent upstream unchanged, for
+  // Ark-compatible resellers whose model names differ (e.g. "seedance-2.5").
+  // Such models must send an integer duration and an explicit resolution.
   models: [
     "doubao-seedance-1-0-pro-250528",
     "doubao-seedance-1-0-lite-t2v",
@@ -19,6 +23,7 @@ export const meta = {
     "doubao-seedance-2-0-fast-260128",
     "doubao-seedance-2-0-mini-260615",
     "doubao-seedance-2-5-260628",
+    "*",
   ],
   fetchMode: "per_task",
   usageSchema: {
@@ -27,6 +32,12 @@ export const meta = {
       type: "number",
       unit: "token",
       description: { en: "Billing token unit price", zh: "计费 Token 单价" },
+    },
+    // Requested output duration; per-second prices (resolution × seconds) use it.
+    seconds: {
+      type: "number",
+      unit: "second",
+      description: { en: "Requested video duration", zh: "请求的视频时长" },
     },
     // Output video resolution; Seedance token unit price varies by resolution tier.
     resolution: {
@@ -49,12 +60,12 @@ export const meta = {
   // Official Ark formula tokens = (input + output seconds) × W × H × 24 / 1024,
   // 16:9 max-pixel sizes, cross-checked against Volcengine price examples.
   usageExamples: [
-    { label: "480p · 5s", facts: { tokens: 48038, resolution: "480p", video_input: "none" } },
-    { label: "720p · 5s", facts: { tokens: 108000, resolution: "720p", video_input: "none" } },
-    { label: "1080p · 5s", facts: { tokens: 243000, resolution: "1080p", video_input: "none" } },
-    { label: "4k · 5s", facts: { tokens: 972000, resolution: "4k", video_input: "none" } },
-    { label: "720p · 10s", facts: { tokens: 216000, resolution: "720p", video_input: "none" } },
-    { label: "720p · 5s (+4s 输入视频)", facts: { tokens: 194400, resolution: "720p", video_input: "video" } },
+    { label: "480p · 5s", facts: { tokens: 48038, seconds: 5, resolution: "480p", video_input: "none" } },
+    { label: "720p · 5s", facts: { tokens: 108000, seconds: 5, resolution: "720p", video_input: "none" } },
+    { label: "1080p · 5s", facts: { tokens: 243000, seconds: 5, resolution: "1080p", video_input: "none" } },
+    { label: "4k · 5s", facts: { tokens: 972000, seconds: 5, resolution: "4k", video_input: "none" } },
+    { label: "720p · 10s", facts: { tokens: 216000, seconds: 10, resolution: "720p", video_input: "none" } },
+    { label: "720p · 5s (+4s 输入视频)", facts: { tokens: 194400, seconds: 5, resolution: "720p", video_input: "video" } },
   ],
   routes: [
     { method: "POST", path: "/doubao/api/v3/contents/generations/tasks", type: "submit", decode: "createTask", render: "taskCreated" },
@@ -65,6 +76,30 @@ export const meta = {
 
 function trimmed(value) {
   return String(value || "").trim();
+}
+
+// eflow: true for the Ark models declared above; false for names accepted only
+// through the "*" declaration.
+function isOfficialModel(name) {
+  return trimmed(name) !== "*" && meta.models.includes(trimmed(name));
+}
+
+// eflow: public task payloads must not expose the provider download link (it
+// reveals the supplier and expires). The video is served through the site's
+// owner-authenticated /v1/videos/{id}/content proxy; last_frame_url has no
+// public proxy route, so it is dropped.
+function publicTaskData(ctx, data) {
+  const content = data.content;
+  if (!content || typeof content !== "object" || Array.isArray(content)) return data;
+  const publicContent = Object.assign({}, content);
+  delete publicContent.last_frame_url;
+  if (trimmed(publicContent.video_url)) {
+    const artifact = ctx && ctx.artifacts && ctx.artifacts.video;
+    const url = trimmed(artifact && (artifact.absoluteUrl || artifact.url));
+    if (url) publicContent.video_url = url;
+    else delete publicContent.video_url;
+  }
+  return Object.assign({}, data, { content: publicContent });
 }
 
 function draftTaskIds(content) {
@@ -232,10 +267,10 @@ export const native = {
   },
   taskCreated: function (ctx, task) {
     const data = task.data && typeof task.data === "object" && !Array.isArray(task.data) ? task.data : {};
-    return Object.assign({}, data, { id: task.task_id });
+    return Object.assign({}, publicTaskData(ctx, data), { id: task.task_id });
   },
   taskStatus: function (ctx, task) {
-    if (task.data && typeof task.data === "object" && !Array.isArray(task.data)) return Object.assign({}, task.data, { id: task.task_id });
+    if (task.data && typeof task.data === "object" && !Array.isArray(task.data)) return Object.assign({}, publicTaskData(ctx, task.data), { id: task.task_id });
     const statusMap = { NOT_START: "queued", SUBMITTED: "queued", QUEUED: "queued", IN_PROGRESS: "running", SUCCESS: "succeeded", FAILURE: "failed" };
     const output = { id: task.task_id, status: statusMap[task.status] || "queued" };
     if (task.fail_reason) output.error = { message: task.fail_reason };
@@ -284,18 +319,25 @@ export function extractUsage(ctx) {
     return ratio === 1 ? null : { video_input_ratio: ratio };
   }
   let seconds = Number(req.seconds || req.duration || metadata.duration || 0);
+  const rawResolution = metadata.resolution || req.size;
+  const raw = trimmed(rawResolution).toLowerCase();
+  const recognized = ["480p", "720p", "1080p", "4k"].includes(raw) || raw.replace("*", "x").split("x").length === 2;
+  // eflow: an undeclared ("*") model has no known provider default, so the
+  // price must come from the request itself instead of the 15s/1080p estimate.
+  if (!isOfficialModel(ctx.upstreamModel)) {
+    if (!Number.isInteger(seconds) || seconds <= 0) throw new Error("duration is required and must be a positive integer (seconds)");
+    if (!recognized) throw new Error("resolution is required: 480p, 720p, 1080p or 4k");
+  }
   if (!Number.isFinite(seconds) || seconds <= 0) {
     const frames = Number(metadata.frames);
     seconds = Number.isFinite(frames) && frames > 0 ? Math.floor(frames / 24) : 15;
   }
   if (seconds <= 0) seconds = 5;
   seconds = Math.min(seconds, 3600);
-  const rawResolution = metadata.resolution || req.size;
-  const raw = trimmed(rawResolution).toLowerCase();
-  const recognized = ["480p", "720p", "1080p", "4k"].includes(raw) || raw.replace("*", "x").split("x").length === 2;
   const resolution = recognized ? normalizeResolution(rawResolution) : "1080p";
   return {
     tokens: estimateTokens(seconds, resolution),
+    seconds: seconds,
     resolution: resolution,
     video_input: hasVideo(metadata.content) ? "video" : "none",
   };

@@ -35,7 +35,7 @@ func TestPublicProtocolRoutingAndPermissions(t *testing.T) {
 	ch := model.Channel{Id: 54, Type: 54, Key: "test-only", Status: common.ChannelStatusEnabled, Models: "Movie", ModelMapping: &mapping, Group: "default"}
 	require.NoError(t, db.Create(&ch).Error)
 	require.NoError(t, ch.AddAbilities(db))
-	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2-eflow.1", Factory: true, Enabled: true}))
 	for _, entry := range []struct {
 		path, body string
 		pin        gin.HandlerFunc

@@ -13,6 +13,7 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
+	"eflow.local/new-api/logger"
 	"eflow.local/new-api/model"
 	host "eflow.local/new-api/relay/channel/task/jsplugin"
 	relaycommon "eflow.local/new-api/relay/common"
@@ -151,6 +152,15 @@ func submitDurablePluginTask(c *gin.Context, info *relaycommon.RelayInfo, platfo
 		defer cancel()
 		_ = model.RejectUnsentPluginSubmission(finishCtx, task.ID)
 		return nil, service.TaskErrorWrapperLocal(errors.New("plugin task was not sent"), "plugin_not_sent", 503)
+	}
+	// eflow: an outbound-policy rejection happens before any network I/O, so it
+	// is refunded as unsent rather than held as an unknown submission.
+	if err := prepared.Preflight(executor, info.ChannelBaseUrl); err != nil {
+		logger.LogError(c.Request.Context(), fmt.Sprintf("plugin task %s rejected before send on channel #%d: %s", task.TaskID, info.ChannelId, err.Error()))
+		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 10*time.Second)
+		defer cancel()
+		_ = model.RejectUnsentPluginSubmission(finishCtx, task.ID)
+		return nil, service.TaskErrorWrapperLocal(errors.New("plugin task was not sent: upstream address rejected by outbound policy"), "plugin_not_sent", 503)
 	}
 	if err := model.ClaimPluginSubmission(c.Request.Context(), task.ID); err != nil {
 		return pluginSavedResult(c, task, true)

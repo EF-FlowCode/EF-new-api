@@ -3,6 +3,7 @@ package jsplugin
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"eflow.local/new-api/plugins"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -162,4 +164,80 @@ func TestDifferenceReportDoesNotExposeKeysOrValues(t *testing.T) {
 	require.NotContains(t, string(raw), "signed.example")
 	require.NotContains(t, string(raw), "private prompt")
 	require.Contains(t, paths, "/body/prompt")
+}
+
+// utils.fetch reaches the hosts a credentialed descriptor may use, through the
+// executor's URL policy; redirects come back as they are. Only
+// buildContentRequest may fetch.
+func TestHostHookFetchReachesRequestHostsOnly(t *testing.T) {
+	extra := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"from":"extra"}`)
+	}))
+	defer extra.Close()
+	var baseCalls atomic.Int32
+	base := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		baseCalls.Add(1)
+		switch r.URL.Path {
+		case "/info":
+			assert.Equal(t, http.MethodGet, r.Method)
+			assert.Equal(t, "Bearer key", r.Header.Get("Authorization"))
+			_, _ = io.WriteString(w, `{"from":"base"}`)
+		case "/moved":
+			http.Redirect(w, r, extra.URL+"/elsewhere", http.StatusFound)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+		}
+	}))
+	defer base.Close()
+	// localhost and 127.0.0.1 reach the same machine but are different hosts.
+	extraURL := strings.Replace(extra.URL, "127.0.0.1", "localhost", 1)
+	source, err := plugins.Source("sora")
+	require.NoError(t, err)
+	source = strings.Replace(source, `fetchMode: "per_task",`, `fetchMode: "per_task", allowedHosts: ["localhost"],`, 1)
+	source = strings.Replace(source, "export function buildContentRequest(ctx) {", `export function buildContentRequest(ctx) {
+  if (ctx.artifactKey === "probe") {
+    const base = utils.fetch({url: ctx.baseUrl + "/info", headers: {Authorization: "Bearer " + ctx.apiKey}});
+    const extra = utils.fetch({url: ctx.extraUrl + "/info"});
+    const moved = utils.fetch({url: ctx.baseUrl + "/moved"});
+    let denied = "";
+    try { utils.fetch({url: "https://other.example/info"}); } catch (e) { denied = e.message; }
+    return {url: ctx.baseUrl + "/content", method: "GET", headers: {
+      "X-Base": base.body.from, "X-Extra": extra.body.from, "X-Moved": moved.status + " " + moved.headers.Location, "X-Denied": denied,
+    }};
+  }`, 1)
+	source = strings.Replace(source, "export function buildQueryRequest(ctx) {", `export function buildQueryRequest(ctx) {
+  if (ctx.probe) utils.fetch({url: ctx.baseUrl + "/info"});`, 1)
+	h, err := Compile(source)
+	require.NoError(t, err)
+	var validated []string
+	executor := Executor{Client: base.Client(), ValidateURL: func(raw string) error {
+		validated = append(validated, raw)
+		return nil
+	}}
+	input := map[string]any{"baseUrl": base.URL, "extraUrl": extraURL, "apiKey": "key", "artifactKey": "probe", "upstreamTaskId": "task", "clientRequest": map[string]any{"method": "GET"}}
+
+	d, err := h.Build(executor.WithHookFetch(t.Context(), h, base.URL), "buildContentRequest", input)
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{
+		"X-Base":   "base",
+		"X-Extra":  "extra",
+		"X-Moved":  "302 " + extra.URL + "/elsewhere",
+		"X-Denied": `utils.fetch to other.example failed: plugin request host "other.example" is not allowed`,
+	}, d.Headers)
+	require.Equal(t, []string{base.URL + "/info", extraURL + "/info", base.URL + "/moved"}, validated, "every fetch passes the URL policy")
+	require.EqualValues(t, 2, baseCalls.Load(), "the redirect is not followed")
+
+	// The URL policy refuses without telling the plugin why.
+	refusing := Executor{Client: base.Client(), ValidateURL: func(string) error { return errors.New("10.0.0.1 is private") }}
+	_, err = h.Build(refusing.WithHookFetch(t.Context(), h, base.URL), "buildContentRequest", input)
+	require.ErrorContains(t, err, "utils.fetch to "+strings.TrimPrefix(base.URL, "http://")+" failed: request refused by the outbound URL policy")
+	require.NotContains(t, err.Error(), "10.0.0.1")
+	require.EqualValues(t, 2, baseCalls.Load())
+
+	// Other hooks throw even when handed a fetching context.
+	_, err = h.Build(executor.WithHookFetch(t.Context(), h, base.URL), "buildQueryRequest", map[string]any{"baseUrl": base.URL, "taskId": "task", "probe": true})
+	require.ErrorContains(t, err, "utils.fetch is not available in buildQueryRequest")
+	_, err = h.Build(t.Context(), "buildContentRequest", input)
+	require.ErrorContains(t, err, "utils.fetch is not available in buildContentRequest")
+	require.EqualValues(t, 2, baseCalls.Load())
 }

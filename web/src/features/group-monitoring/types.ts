@@ -82,6 +82,8 @@ export type ModelPerformancePoint = {
 export type MonitoringModel = Omit<ModelPerformancePoint, 'ts'> & {
   model_name: string
   group: string
+  /** 24 小时窗口缓存命中率（%），无样本为 -1；旧后端无此字段。 */
+  cache_hit_rate?: number
   series: ModelPerformancePoint[]
 }
 

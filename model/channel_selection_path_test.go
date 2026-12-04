@@ -124,3 +124,63 @@ func TestGetChannelForRequestFiltersConfiguredStandardEndpoints(t *testing.T) {
 	require.NotNil(t, selected)
 	require.Equal(t, messagesChannel.Id, selected.Id)
 }
+
+func TestGetChannelForRequestSkipsRejectedProtocol(t *testing.T) {
+	db := useModelIntegrationTestDB(t, &Channel{}, &Ability{})
+
+	rejectingSettings, err := common.Marshal(dto.ChannelOtherSettings{
+		UpstreamProtocols: []string{"chat"},
+		RejectedProtocols: []string{"messages"},
+	})
+	require.NoError(t, err)
+	fallbackSettings, err := common.Marshal(dto.ChannelOtherSettings{
+		UpstreamProtocols: []string{"chat"},
+	})
+	require.NoError(t, err)
+
+	highPriority := int64(100)
+	lowPriority := int64(10)
+	weight := uint(100)
+	rejecting := Channel{
+		Type:          constant.ChannelTypeOpenAI,
+		Key:           "rejecting-key",
+		Status:        common.ChannelStatusEnabled,
+		Name:          "rejecting-channel",
+		Models:        "state-model",
+		Group:         "state-group",
+		Priority:      &highPriority,
+		Weight:        &weight,
+		OtherSettings: string(rejectingSettings),
+	}
+	fallback := Channel{
+		Type:          constant.ChannelTypeOpenAI,
+		Key:           "fallback-key",
+		Status:        common.ChannelStatusEnabled,
+		Name:          "fallback-channel",
+		Models:        "state-model",
+		Group:         "state-group",
+		Priority:      &lowPriority,
+		Weight:        &weight,
+		OtherSettings: string(fallbackSettings),
+	}
+	require.NoError(t, db.Create(&rejecting).Error)
+	require.NoError(t, db.Create(&fallback).Error)
+	require.NoError(t, db.Create(&Ability{Group: "state-group", Model: "state-model", ChannelId: rejecting.Id, Enabled: true, Priority: &highPriority, Weight: weight}).Error)
+	require.NoError(t, db.Create(&Ability{Group: "state-group", Model: "state-model", ChannelId: fallback.Id, Enabled: true, Priority: &lowPriority, Weight: weight}).Error)
+
+	// Messages: the rejecting channel is never a candidate, even on retry;
+	// the lower-priority channel still serves it through Chat fallback.
+	for retry := 0; retry < 3; retry++ {
+		selected, err := GetChannelForRequest("state-group", "state-model", retry, "/v1/messages")
+		require.NoError(t, err)
+		require.NotNil(t, selected)
+		require.Equal(t, fallback.Id, selected.Id)
+	}
+	_, err = GetChannelForRequestExcluding("state-group", "state-model", 1, "/v1/messages", map[int]struct{}{fallback.Id: {}})
+	require.ErrorIs(t, err, ErrChannelsExhausted)
+
+	selected, err := GetChannelForRequest("state-group", "state-model", 0, "/v1/chat/completions")
+	require.NoError(t, err)
+	require.NotNil(t, selected)
+	require.Equal(t, rejecting.Id, selected.Id)
+}

@@ -36,7 +36,7 @@ func TestBuildTestRequestKeepsOpenAIChatShape(t *testing.T) {
 }
 
 func TestBuildTestRequestUsesModelCapabilities(t *testing.T) {
-	for _, model := range []string{"gpt-6-sol", "gpt-6-luna-2026-09-30", "gpt-6-astra", "gpt-5.2", "o3"} {
+	for _, model := range []string{"gpt-6-sol", "gpt-6-luna-2026-09-30", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-5.2", "o3"} {
 		req := buildTestRequest(model, string(constant.EndpointTypeOpenAI), nil, false).(*dto.GeneralOpenAIRequest)
 		require.NotNil(t, req.MaxCompletionTokens, model)
 		require.Nil(t, req.MaxTokens, model)

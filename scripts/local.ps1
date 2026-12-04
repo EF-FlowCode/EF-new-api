@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param([Parameter(Position = 0)][ValidateSet('stop', 'status', 'build')][string]$Action = 'status')
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'build-version.ps1')
+. (Join-Path $PSScriptRoot 'dev/build-version.ps1')
 $repo = Split-Path -Parent $PSScriptRoot
 Push-Location $repo
 try {

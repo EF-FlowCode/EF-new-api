@@ -74,9 +74,12 @@ const LazyUserCharts = lazy(() =>
 function LogStatCardsFallback() {
   return (
     <div className='overflow-hidden rounded-lg border'>
-      <div className='divide-border/60 grid grid-cols-2 divide-x sm:grid-cols-3 lg:grid-cols-5'>
-        {Array.from({ length: 5 }).map((_, i) => (
-          <div key={i} className='px-4 py-3.5 sm:px-5 sm:py-4'>
+      <div className='divide-border/60 grid grid-cols-2 divide-x sm:grid-cols-4 lg:grid-cols-7'>
+        {Array.from({ length: 7 }).map((_, i) => (
+          <div
+            key={i}
+            className={`min-w-0 px-3 py-2.5 sm:px-4 sm:py-4 xl:px-5 ${i === 6 ? 'col-span-2 sm:col-span-1' : ''}`}
+          >
             <Skeleton className='h-3.5 w-16' />
             <Skeleton className='mt-2 h-7 w-20' />
             <Skeleton className='mt-1.5 h-3.5 w-28' />

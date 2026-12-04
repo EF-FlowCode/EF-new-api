@@ -106,6 +106,15 @@ type Meta struct {
 	Auth                 AuthMeta                    `json:"auth"`
 }
 
+// AnyModel is an eflow meta.models entry for Ark-style resellers whose model
+// names are not known in advance. Through a channel's own production binding it
+// declares an advertised name (sent upstream as mapped) only when that name has
+// an explicit task rule for the plugin; unpriced names on the same channel stay
+// ordinary models. Global and factory declarations (denial of the ordinary
+// relay, storage-failure fencing) ignore it, so unbound channels of a shared
+// channel type are unaffected.
+const AnyModel = "*"
+
 // UsageProfile replaces the plugin's default usage metadata for its models.
 type UsageProfile struct {
 	Models   []string                    `json:"models"`

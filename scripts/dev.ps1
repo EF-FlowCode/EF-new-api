@@ -25,7 +25,7 @@ $AdminPassword = if ($env:NEW_API_LOCAL_ADMIN_PASSWORD) {
     '123456789'
 }
 
-. (Join-Path $PSScriptRoot 'build-version.ps1')
+. (Join-Path $PSScriptRoot 'dev/build-version.ps1')
 
 function Invoke-Checked {
     param(

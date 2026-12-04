@@ -10,6 +10,7 @@ import (
 	appconstant "eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
 	"eflow.local/new-api/logger"
+	"eflow.local/new-api/relay/channel"
 	relaycommon "eflow.local/new-api/relay/common"
 	relayconstant "eflow.local/new-api/relay/constant"
 	"eflow.local/new-api/relay/helper"
@@ -84,6 +85,11 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
+	// eflow: 新一代 Claude 不收采样参数，原样转发的协议路由也要去掉
+	if claudeSamplingRejected(info) {
+		request.Temperature = nil
+		request.TopP = nil
+	}
 
 	adaptor := GetAdaptorForInfo(info)
 	if adaptor == nil {
@@ -124,7 +130,14 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
 		}
-		requestBody = common.NewReplayableBodyReader(storage)
+		body, closer, err := passThroughRequestBody(info, storage)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
+		}
+		if closer != nil {
+			defer closer.Close()
+		}
+		requestBody = body
 	} else {
 		convertedRequest, err := adaptor.ConvertOpenAIResponsesRequest(c, info, *request)
 		if err != nil {
@@ -148,6 +161,11 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 			if err != nil {
 				return newAPIErrorFromParamOverride(err)
 			}
+		}
+
+		jsonData, err = finalizeResponsesRequest(adaptor, info, jsonData)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 
 		logger.LogDebug(c, "requestBody: %s", jsonData)
@@ -210,4 +228,15 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		service.PostTextConsumeQuota(c, info, usageDto, nil)
 	}
 	return nil
+}
+
+// finalizeResponsesRequest lets the channel adjust the effective Responses
+// wire body after parameter overrides (upstream a3fd673bb). Passthrough never
+// reaches this hook.
+func finalizeResponsesRequest(adaptor channel.Adaptor, info *relaycommon.RelayInfo, jsonData []byte) ([]byte, error) {
+	finalizer, ok := adaptor.(channel.ResponsesRequestFinalizer)
+	if !ok {
+		return jsonData, nil
+	}
+	return finalizer.FinalizeResponsesRequest(info, jsonData)
 }

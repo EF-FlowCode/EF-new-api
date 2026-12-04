@@ -21,8 +21,14 @@ func PrepareCustomTools(req *dto.OpenAIResponsesRequest) (*dto.OpenAIResponsesRe
 	out := *req
 	state := &convmeta.ResponsesToolState{CustomToolNames: map[string]struct{}{}}
 	var tools []map[string]any
+	// rawTools keeps every tool as the client wrote it: only custom tools are
+	// rewritten, so function parameters keep their schema property order.
+	var rawTools []json.RawMessage
 	if rawJSONPresent(req.Tools) {
 		if err := decodeCustomJSON(req.Tools, &tools); err != nil {
+			return nil, nil, fmt.Errorf("invalid tools: %w", err)
+		}
+		if err := json.Unmarshal(req.Tools, &rawTools); err != nil {
 			return nil, nil, fmt.Errorf("invalid tools: %w", err)
 		}
 	}
@@ -55,11 +61,15 @@ func PrepareCustomTools(req *dto.OpenAIResponsesRequest) (*dto.OpenAIResponsesRe
 				parts = append(parts, fmt.Sprintf("The input must match this %s grammar:\n%s", customString(format["syntax"]), definition))
 			}
 		}
-		tools[i] = map[string]any{"type": "function", "name": name, "description": strings.Join(parts, "\n\n"),
-			"parameters": map[string]any{"type": "object", "properties": map[string]any{"input": map[string]any{"type": "string"}}, "required": []string{"input"}, "additionalProperties": false}}
+		rewritten, err := json.Marshal(map[string]any{"type": "function", "name": name, "description": strings.Join(parts, "\n\n"),
+			"parameters": map[string]any{"type": "object", "properties": map[string]any{"input": map[string]any{"type": "string"}}, "required": []string{"input"}, "additionalProperties": false}})
+		if err != nil {
+			return nil, nil, err
+		}
+		rawTools[i] = rewritten
 	}
 	if len(state.CustomToolNames) > 0 {
-		encoded, err := json.Marshal(tools)
+		encoded, err := json.Marshal(rawTools)
 		if err != nil {
 			return nil, nil, err
 		}

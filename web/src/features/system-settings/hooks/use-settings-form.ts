@@ -7,45 +7,16 @@ import {
 } from 'react-hook-form'
 import i18next from 'i18next'
 import { toast } from 'sonner'
+import {
+  expandDotPaths,
+  flattenValues,
+  isPlainObject,
+} from '../utils/dot-path-values'
+import { useReportUnsavedChanges } from './use-unsaved-changes'
 
 type SettingsFormOptions<T extends FieldValues> = UseFormProps<T> & {
   onSubmit: (data: T, changedFields: Record<string, unknown>) => Promise<void>
   compareValues?: (a: unknown, b: unknown) => boolean
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function flattenValues<T extends FieldValues>(
-  values: T,
-  parentKey?: string,
-  result: Record<string, unknown> = {}
-): Record<string, unknown> {
-  if (!isPlainObject(values)) {
-    if (typeof parentKey === 'string') {
-      result[parentKey] = values
-    }
-    return result
-  }
-
-  Object.entries(values).forEach(([key, value]) => {
-    const nextKey = parentKey ? `${parentKey}.${key}` : key
-
-    if (isPlainObject(value)) {
-      flattenValues(value as FieldValues, nextKey, result)
-      return
-    }
-
-    if (Array.isArray(value)) {
-      result[nextKey] = value
-      return
-    }
-
-    result[nextKey] = value
-  })
-
-  return result
 }
 
 function collectDirtyValues<TFieldValues extends FieldValues>(
@@ -88,58 +59,6 @@ function collectDirtyValues<TFieldValues extends FieldValues>(
   })
 
   return result
-}
-
-function setDeepValue(
-  target: Record<string, unknown>,
-  path: string,
-  value: unknown
-) {
-  const segments = path.split('.')
-  let current: Record<string, unknown> = target
-
-  segments.forEach((segment, index) => {
-    const isLast = index === segments.length - 1
-    if (isLast) {
-      current[segment] = value
-      return
-    }
-
-    const next = current[segment]
-    if (isPlainObject(next)) {
-      current = next as Record<string, unknown>
-      return
-    }
-
-    current[segment] = {}
-    current = current[segment] as Record<string, unknown>
-  })
-}
-
-function expandDotPaths<T extends FieldValues>(
-  values: T | undefined
-): T | undefined {
-  if (!values || !isPlainObject(values)) {
-    return values
-  }
-
-  const result: Record<string, unknown> = {}
-
-  Object.entries(values).forEach(([key, value]) => {
-    if (key.includes('.')) {
-      setDeepValue(result, key, value)
-      return
-    }
-
-    if (isPlainObject(value)) {
-      result[key] = expandDotPaths(value as FieldValues)
-      return
-    }
-
-    result[key] = value
-  })
-
-  return result as T
 }
 
 /**
@@ -258,6 +177,9 @@ export function useSettingsForm<T extends FieldValues>({
     form.reset(defaultValuesRef.current)
     toast.success(i18next.t('Form reset to saved values'))
   }
+
+  // eflow: 用这个 hook 的表单自动登记未保存状态，离开页面前的确认由布局统一弹。
+  useReportUnsavedChanges(form.formState.isDirty)
 
   return {
     form,

@@ -157,6 +157,7 @@ func UsageFromResponsesUsage(src *dto.Usage) *dto.Usage {
 		usage.PromptTokensDetails.CachedTokens = src.InputTokensDetails.CachedTokens
 		usage.PromptTokensDetails.CachedCreationTokens = src.InputTokensDetails.CachedCreationTokens
 		usage.PromptTokensDetails.CacheWriteTokens = src.InputTokensDetails.CacheWriteTokens
+		usage.PromptTokensDetails.CacheWriteTokensDetails = src.InputTokensDetails.Clone().CacheWriteTokensDetails
 		usage.PromptTokensDetails.TextTokens = src.InputTokensDetails.TextTokens
 		usage.PromptTokensDetails.ImageTokens = src.InputTokensDetails.ImageTokens
 		usage.PromptTokensDetails.VideoTokens = src.InputTokensDetails.VideoTokens

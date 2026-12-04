@@ -51,16 +51,11 @@ export const SIDEBAR_MODULES_DEFAULT: SidebarModulesAdminConfig = {
     topup: true,
     personal: true,
   },
-  admin: {
-    enabled: true,
-    channel: true,
-    models: true,
-    redemption: true,
-    user: true,
-    setting: true,
-    monitoring: true,
-  },
 }
+
+// eflow: “管理员区域”这组开关已从设置页去掉——管理工作区的菜单可见性只由角色（minRole）
+// 决定。库里可能还存着这一段，读取时丢弃；下次保存会写回不含这一段的配置。
+const LEGACY_ADMIN_SIDEBAR_SECTION = 'admin'
 
 export const DEFAULT_MAINTENANCE_SETTINGS: MaintenanceSettings = {
   Notice: '',
@@ -168,6 +163,7 @@ export function parseSidebarModulesAdmin(
     const result: SidebarModulesAdminConfig = {}
 
     Object.entries(parsed).forEach(([sectionKey, raw]) => {
+      if (sectionKey === LEGACY_ADMIN_SIDEBAR_SECTION) return
       if (!raw || typeof raw !== 'object') return
 
       const defaultSection = defaults[sectionKey] ?? { enabled: true }
@@ -181,7 +177,6 @@ export function parseSidebarModulesAdmin(
       Object.entries(raw as Record<string, unknown>).forEach(
         ([moduleKey, moduleValue]) => {
           if (moduleKey === 'enabled') return
-          if (sectionKey === 'admin' && moduleKey === 'subscription') return
           sectionConfig[moduleKey] = toBoolean(
             moduleValue,
             defaultSection[moduleKey] ?? true

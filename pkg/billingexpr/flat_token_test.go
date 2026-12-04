@@ -17,6 +17,7 @@ func TestParseFlatTokenBillingExprAcceptsStrictSingleTier(t *testing.T) {
 		{name: "default label", expression: `tier("default", c * 0 + p * 0)`, label: "default"},
 		{name: "version prefix", expression: `v1:tier("legacy", p * 1e-3 + c * 2.5)`, label: "legacy"},
 		{name: "multimodal", expression: `tier("media", p * 0 + c * 2 + img * 0 + img_o * 4 + ai * 5 + ao * 6)`, label: "media"},
+		{name: "openai 12h cache write", expression: `tier("default", p * 10 + c * 50 + cr * 1 + cc * 12.5 + cc12h * 25)`, label: "default"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -37,4 +37,5 @@ type GeminiEmbeddingRequest = relaydto.GeminiEmbeddingRequest
 type GeminiBatchEmbeddingRequest = relaydto.GeminiBatchEmbeddingRequest
 type GeminiEmbeddingResponse = relaydto.GeminiEmbeddingResponse
 type GeminiBatchEmbeddingResponse = relaydto.GeminiBatchEmbeddingResponse
+type GeminiEmbeddingUsageMetadata = relaydto.GeminiEmbeddingUsageMetadata
 type ContentEmbedding = relaydto.ContentEmbedding

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Eye, RotateCcw, Save } from 'lucide-react'
+import { Eye, RotateCcw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { api, CALLER_HANDLED_REQUEST_CONFIG } from '@/lib/api'
@@ -30,6 +30,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOptions } from '../hooks/use-update-option'
 
@@ -359,10 +360,12 @@ export function EmailTemplateSettingsSection() {
               </div>
 
               <div className='flex flex-wrap gap-2'>
-                <Button type='button' onClick={handleSave} disabled={saving}>
-                  <Save className='mr-1.5 h-3.5 w-3.5' />
-                  {t('Save template')}
-                </Button>
+                <SettingsSaveButton
+                  type='button'
+                  untracked
+                  onClick={handleSave}
+                  isSaving={saving}
+                />
                 <Button
                   type='button'
                   variant='outline'

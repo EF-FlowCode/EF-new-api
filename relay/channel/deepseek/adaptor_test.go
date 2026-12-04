@@ -51,3 +51,22 @@ func TestDeepSeekV4SuffixKeptForReservedModel(t *testing.T) {
 		t.Fatalf("upstream model name changed: %q", info.UpstreamModelName)
 	}
 }
+
+func TestConvertOpenAIRequestMapsDeveloperRoleToSystem(t *testing.T) {
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "deepseek-chat"}}
+	request := &dto.GeneralOpenAIRequest{
+		Model: "deepseek-chat",
+		Messages: []dto.Message{
+			{Role: "developer", Content: "be brief"},
+			{Role: "user", Content: "hi"},
+		},
+	}
+	got, err := (&Adaptor{}).ConvertOpenAIRequest(nil, info, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	converted := got.(*dto.GeneralOpenAIRequest)
+	if converted.Messages[0].Role != "system" || converted.Messages[1].Role != "user" {
+		t.Fatalf("unexpected roles: %q %q", converted.Messages[0].Role, converted.Messages[1].Role)
+	}
+}

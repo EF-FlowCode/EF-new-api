@@ -2,14 +2,68 @@ package taskplugin
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/internal/testdb"
 	"eflow.local/new-api/model"
+	"eflow.local/new-api/pkg/jsplugin"
 	host "eflow.local/new-api/relay/channel/task/jsplugin"
 	"github.com/stretchr/testify/require"
 )
+
+// AnyModel declares only names that a binding's own channel advertises and that
+// carry an explicit task rule for the plugin. Unpriced names on the same channel
+// (chat models on a shared VolcEngine channel) and factory declarations, which
+// fence unbound channels, must never claim arbitrary names.
+func TestAnyModelDeclarationIsBindingScoped(t *testing.T) {
+	models := []string{"doubao-seedance-2-5-260628", jsplugin.AnyModel}
+	priced := func(names ...string) pricedFunc {
+		return func(name string) bool { return slices.Contains(names, name) }
+	}
+	tail, declared, err := declaredTarget(models, "seedance-2.5", nil, priced("seedance-2.5"))
+	require.NoError(t, err)
+	require.True(t, declared)
+	require.Equal(t, "seedance-2.5", tail)
+	// The rule may be keyed by the advertised alias or by the mapped name.
+	mapping := `{"public-video":"seedance-2.5"}`
+	for _, rule := range []string{"public-video", "seedance-2.5"} {
+		tail, declared, err = declaredTarget(models, "public-video", &mapping, priced(rule))
+		require.NoError(t, err)
+		require.True(t, declared, rule)
+		require.Equal(t, "seedance-2.5", tail)
+	}
+	_, declared, err = declaredTarget(models, "chat-model", nil, priced("seedance-2.5"))
+	require.NoError(t, err)
+	require.False(t, declared, "an unpriced name on a * binding stays an ordinary model")
+	// An explicit declaration still resolves to its canonical spelling, priced or not.
+	tail, declared, err = declaredTarget(models, "DOUBAO-SEEDANCE-2-5-260628", nil, priced())
+	require.NoError(t, err)
+	require.True(t, declared)
+	require.Equal(t, "doubao-seedance-2-5-260628", tail)
+	_, declared, err = declaredTarget(models, jsplugin.AnyModel, nil, editablePriced)
+	require.NoError(t, err)
+	require.False(t, declared)
+	_, declared, err = declaredTarget(models[:1], "seedance-2.5", nil, editablePriced)
+	require.NoError(t, err)
+	require.False(t, declared)
+
+	var document model.ModelPricingConfig
+	require.NoError(t, json.Unmarshal([]byte(`{"version":2,"models":{"seedance-2.5":{"task_expressions":{"doubao":{"version":1,"kind":"amount","expression":"v2:1"}}}}}`), &document))
+	require.True(t, documentPriced(document, "doubao")("seedance-2.5"))
+	require.False(t, documentPriced(document, "sora")("seedance-2.5"))
+	require.False(t, documentPriced(document, "doubao")("chat-model"))
+
+	m := NewManager(nil, factorySources())
+	factory, err := m.factoryModels("doubao")
+	require.NoError(t, err)
+	require.Contains(t, factory, "doubao-seedance-2-5-260628")
+	require.NotContains(t, factory, jsplugin.AnyModel)
+	_, declared, err = declaredTarget(factory, "doubao-seed-1-6-chat", nil, editablePriced)
+	require.NoError(t, err)
+	require.False(t, declared)
+}
 
 func TestTaskPricingUnboundInventoryPreservesPrices(t *testing.T) {
 	m := NewManager(nil, factorySources())

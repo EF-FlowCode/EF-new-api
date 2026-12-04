@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Edit, FileText, Plus, RefreshCw, Trash2, X } from 'lucide-react'
+import { Edit, Eraser, FileText, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { getRequestErrorMessage } from '@/lib/api'
@@ -27,6 +27,7 @@ import {
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { JsonCodeEditor } from '@/components/json-code-editor'
 import { StatusBadge } from '@/components/status-badge'
+import { SettingsSaveButton } from '../../components/settings-save-button'
 import { SettingsSection } from '../../components/settings-section'
 import { useUpdateOptions } from '../../hooks/use-update-option'
 import {
@@ -96,6 +97,7 @@ export function ChannelAffinitySection(props: Props) {
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
   const [cacheLoading, setCacheLoading] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [clearingCache, setClearingCache] = useState(false)
 
   const [ruleEditorOpen, setRuleEditorOpen] = useState(false)
   const [editingRule, setEditingRule] = useState<AffinityRule | null>(null)
@@ -261,6 +263,10 @@ export function ChannelAffinitySection(props: Props) {
       }
 
       await updateOptions.mutateAsync(updates)
+      if (updates.some((u) => u.key === 'channel_affinity_setting.rules')) {
+        // Per-rule counts follow the saved rule list.
+        void refreshCache()
+      }
     } catch {
       // The mutation owns request error feedback.
     } finally {
@@ -290,38 +296,29 @@ export function ChannelAffinitySection(props: Props) {
     toast.success(t('Deleted successfully'))
   }
 
-  const handleClearAll = async () => {
+  const clearCache = async (ruleName: string | null) => {
+    setClearingCache(true)
     try {
-      const res = await clearAllCache()
+      const res =
+        ruleName === null
+          ? await clearAllCache()
+          : await clearRuleCache(ruleName)
       if (res.success) {
-        toast.success(t('Cleared'))
-        refreshCache()
+        toast.success(t('Cleared channel affinity cache'))
+        void refreshCache()
       } else {
         toast.error(res.message || t('Request failed'))
       }
     } catch (error: unknown) {
       toast.error(getRequestErrorMessage(error, t('Request failed')))
     } finally {
+      setClearingCache(false)
       setClearAllDialogOpen(false)
-    }
-  }
-
-  const handleClearRule = async () => {
-    if (!clearRuleName) return
-    try {
-      const res = await clearRuleCache(clearRuleName)
-      if (res.success) {
-        toast.success(t('Cleared'))
-        refreshCache()
-      } else {
-        toast.error(res.message || t('Request failed'))
-      }
-    } catch (error: unknown) {
-      toast.error(getRequestErrorMessage(error, t('Request failed')))
-    } finally {
       setClearRuleName(null)
     }
   }
+
+  const cacheBusy = cacheLoading || clearingCache
 
   const groupOptions = useMemo<ComboboxOption[]>(() => {
     const byGroup = cacheStats?.by_using_group ?? {}
@@ -509,25 +506,32 @@ export function ChannelAffinitySection(props: Props) {
             <FileText className='mr-1 h-3 w-3' />
             {t('Fill Templates')}
           </Button>
-          <Button size='sm' onClick={handleSave} disabled={saving}>
-            {saving ? t('Saving...') : t('Save')}
-          </Button>
+          <SettingsSaveButton
+            type='button'
+            untracked
+            size='sm'
+            onClick={handleSave}
+            isSaving={saving}
+          />
           <Button
             variant='outline'
             size='sm'
             onClick={refreshCache}
-            disabled={cacheLoading}
+            disabled={cacheBusy}
+            aria-busy={cacheLoading}
           >
             <RefreshCw
               className={`mr-1 h-3 w-3 ${cacheLoading ? 'animate-spin' : ''}`}
             />
-            {t('Refresh Cache')}
+            {t('Refresh cache statistics')}
           </Button>
           <Button
             variant='destructive'
             size='sm'
             onClick={() => setClearAllDialogOpen(true)}
+            disabled={clearingCache}
           >
+            <Eraser className='mr-1 h-3 w-3' />
             {t('Clear All Cache')}
           </Button>
           <div className='flex items-center gap-1.5'>
@@ -557,6 +561,11 @@ export function ChannelAffinitySection(props: Props) {
             </span>
           )}
         </div>
+        <p className='text-muted-foreground text-xs'>
+          {t(
+            'Refreshing updates the counts. Clearing cache makes subsequent requests select channels again.'
+          )}
+        </p>
 
         {/* Rules Table or JSON Editor */}
         {editMode === 'visual' ? (
@@ -570,7 +579,7 @@ export function ChannelAffinitySection(props: Props) {
                   <TableHead>{t('TTL')}</TableHead>
                   <TableHead>{t('Retry')}</TableHead>
                   <TableHead>{t('Scope')}</TableHead>
-                  <TableHead>{t('Cache')}</TableHead>
+                  <TableHead>{t('Cache Entries')}</TableHead>
                   <TableHead className='text-right'>{t('Actions')}</TableHead>
                 </TableRow>
               </TableHeader>
@@ -697,23 +706,60 @@ export function ChannelAffinitySection(props: Props) {
                         })()}
                       </TableCell>
                       <TableCell>
-                        {rule.include_rule_name && cacheStats?.by_rule_name
-                          ? cacheStats.by_rule_name[rule.name] || 0
-                          : 'N/A'}
+                        {(() => {
+                          const ruleName = (rule.name || '').trim()
+                          const count = cacheStats?.by_rule_name?.[ruleName]
+                          let unavailableReason = ''
+                          if (!rule.include_rule_name) {
+                            unavailableReason = t(
+                              'This rule shares its cache and cannot be cleared separately.'
+                            )
+                          } else if (!cacheStats) {
+                            unavailableReason = t(
+                              'Cache statistics are unavailable. Refresh to try again.'
+                            )
+                          } else if (count === undefined) {
+                            unavailableReason = t(
+                              'Save this rule before clearing its cache.'
+                            )
+                          }
+                          let countLabel = '—'
+                          if (!rule.include_rule_name) countLabel = t('N/A')
+                          else if (count !== undefined) {
+                            countLabel = String(count)
+                          }
+                          return (
+                            <div className='flex items-center gap-2 whitespace-nowrap'>
+                              <span className='tabular-nums'>{countLabel}</span>
+                              <span
+                                className='inline-flex'
+                                title={
+                                  unavailableReason ||
+                                  t('Clear cache for this rule')
+                                }
+                              >
+                                <Button
+                                  variant='outline'
+                                  size='sm'
+                                  className='h-7 px-2 text-xs'
+                                  aria-label={t('Clear cache for {{name}}', {
+                                    name: ruleName,
+                                  })}
+                                  disabled={
+                                    Boolean(unavailableReason) || cacheBusy
+                                  }
+                                  onClick={() => setClearRuleName(ruleName)}
+                                >
+                                  <Eraser className='mr-1 h-3 w-3' />
+                                  {t('Clear cache')}
+                                </Button>
+                              </span>
+                            </div>
+                          )
+                        })()}
                       </TableCell>
                       <TableCell className='text-right'>
                         <div className='flex justify-end gap-1'>
-                          {rule.include_rule_name && (
-                            <Button
-                              variant='ghost'
-                              size='icon'
-                              className='h-7 w-7'
-                              onClick={() => setClearRuleName(rule.name)}
-                              title={t('Clear cache for this rule')}
-                            >
-                              <X className='h-3 w-3' />
-                            </Button>
-                          )}
                           <Button
                             variant='ghost'
                             size='icon'
@@ -767,12 +813,16 @@ export function ChannelAffinitySection(props: Props) {
 
       <ConfirmDialog
         open={clearAllDialogOpen}
-        onOpenChange={setClearAllDialogOpen}
+        onOpenChange={(open) => {
+          if (!clearingCache) setClearAllDialogOpen(open)
+        }}
         title={t('Confirm clearing all channel affinity cache')}
         desc={t(
-          'This will delete all channel affinity cache entries still in memory.'
+          'Clear all cached session bindings? Subsequent requests will select channels again.'
         )}
-        handleConfirm={handleClearAll}
+        confirmText={t('Clear All Cache')}
+        isLoading={clearingCache}
+        handleConfirm={() => void clearCache(null)}
         destructive
       />
 
@@ -790,10 +840,17 @@ export function ChannelAffinitySection(props: Props) {
       {clearRuleName !== null && (
         <ConfirmDialog
           open
-          onOpenChange={(v) => !v && setClearRuleName(null)}
+          onOpenChange={(open) => {
+            if (!open && !clearingCache) setClearRuleName(null)
+          }}
           title={t('Confirm clearing cache for this rule')}
-          desc={`${t('Rule')}: ${clearRuleName}`}
-          handleConfirm={handleClearRule}
+          desc={t(
+            'Clear cached session bindings for "{{name}}"? Subsequent requests will select channels again.',
+            { name: clearRuleName }
+          )}
+          confirmText={t('Clear cache')}
+          isLoading={clearingCache}
+          handleConfirm={() => void clearCache(clearRuleName)}
           destructive
         />
       )}

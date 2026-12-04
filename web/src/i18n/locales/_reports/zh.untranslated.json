@@ -103,7 +103,6 @@
   "Rerank": "Rerank",
   "Responses": "Responses",
   "Responses Compact": "Responses Compact",
-  "Select a time range to export (for reimbursement). Other filters in the bar still apply.": "选择要导出的时间段（报账用）。筛选栏里的模型/分组/Token/类型等条件仍然生效。",
   "SiliconFlow": "SiliconFlow",
   "smtp.example.com": "smtp.example.com",
   "socks5://user:pass@host:port": "socks5://user:pass@host:port",

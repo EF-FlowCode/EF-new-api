@@ -51,6 +51,25 @@ describe('resolveModelIcon', () => {
       undefined
     )
   })
+
+  test('uses resolved candidates and honors explicit hidden icons', () => {
+    assert.equal(
+      resolveModelIcon({
+        model_name: 'hy4flash',
+        icon_candidates: ['Hunyuan.Color'],
+      } as PricingModel),
+      'Hunyuan.Color'
+    )
+    assert.equal(
+      resolveModelIcon({
+        model_name: 'hy4flash',
+        icon: 'Hunyuan.Color',
+        vendor_icon: 'OpenAI',
+        icon_candidates: [],
+      } as unknown as PricingModel),
+      undefined
+    )
+  })
 })
 
 describe('pricing endpoint resolution', () => {

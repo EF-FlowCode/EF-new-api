@@ -25,7 +25,9 @@ const extras = {
   cacheReadTokens: 0,
   cacheCreateTokens: 0,
   cacheCreate1hTokens: 0,
+  cacheCreate12hTokens: 0,
   imageTokens: 0,
+  imageCacheReadTokens: 0,
   imageOutputTokens: 0,
   audioInputTokens: 0,
   audioOutputTokens: 0,
@@ -146,5 +148,21 @@ describe('amount expressions', () => {
     assert.throws(() => expressionAmount(1, 3))
     assert.ok(evalExprLocally('v2:1/0', 0, 0, extras).error)
     assert.ok(evalExprLocally('v2:u("seconds") * 0.01', 0, 0, extras).error)
+  })
+  test('estimator and visual editor price OpenAI 12h cache writes', () => {
+    const expression = toAmountExpression(
+      'tier("base", p * 10 + c * 50 + cc * 12.5 + cc12h * 25)'
+    )
+    const result = evalExprLocally(expression, 700, 100, {
+      ...extras,
+      cacheCreateTokens: 200,
+      cacheCreate12hTokens: 100,
+    })
+    assert.equal(result.error, null)
+    // (700*10 + 100*50 + 200*12.5 + 100*25) / 1M = $0.017
+    assert.ok(Math.abs(result.cost - 0.017) < 1e-12)
+    const config = tryParseVisualConfig(expression)
+    assert.equal(config?.tiers[0]?.cache_create_12h_unit_cost, 25)
+    assert.equal(generateExprFromVisualConfig(config), expression)
   })
 })

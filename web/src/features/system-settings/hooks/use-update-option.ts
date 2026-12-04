@@ -6,7 +6,13 @@ import {
   updateSystemOption,
   updateSystemOptionsBulk,
 } from '../api'
-import type { UpdateOptionRequest } from '../types'
+import type { SystemOptionsResponse, UpdateOptionRequest } from '../types'
+import {
+  SaveCancelledError,
+  findRiskyChanges,
+  riskConfirmStore,
+} from '../utils/risky-options'
+import { unsavedRegistry } from '../utils/unsaved-changes'
 
 // Configuration keys that feed /api/status and so require a status refresh.
 const STATUS_RELATED_KEYS = new Set([
@@ -130,12 +136,25 @@ function useOptionMutation<T>(
   }
 
   return useMutation({
-    mutationFn,
+    mutationFn: async (variables: T) => {
+      // eflow: 高危设置项往危险方向变化时先弹二次确认，取消则不提交。
+      const saved = queryClient.getQueryData<SystemOptionsResponse>([
+        'system-options',
+      ])?.data
+      const risky = findRiskyChanges(toOptions(variables), saved)
+      if (risky.length > 0 && !(await riskConfirmStore.request(risky))) {
+        throw new SaveCancelledError()
+      }
+      return mutationFn(variables)
+    },
     onSuccess: (_data, variables) => {
+      unsavedRegistry.markSaved()
       invalidate(variables)
       toast.success(i18next.t('Setting updated successfully'))
     },
     onError: (error: Error, variables) => {
+      // 用户自己在确认框里取消的，不算保存失败
+      if (error instanceof SaveCancelledError) return
       // The database now holds the new values but this process rejected them;
       // retrying the sync would reuse the same values, so ask for a corrected
       // save instead of promising it applies later. Refetch so the form stops

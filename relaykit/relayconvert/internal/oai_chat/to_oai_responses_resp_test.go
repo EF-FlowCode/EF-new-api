@@ -732,3 +732,13 @@ func TestChatCompletionsStreamToResponsesIgnoresToolDeltaAfterCompletion(t *test
 	require.Len(t, output, 1)
 	assert.Equal(t, `"{}"`, string(output[0].Arguments))
 }
+
+func TestUsageFromChatUsagePreservesCacheCreationInputTokensAlone(t *testing.T) {
+	usage := dto.Usage{PromptTokens: 12, TotalTokens: 12}
+	usage.PromptTokensDetails.CacheCreationInputTokens = 9
+
+	converted := UsageFromChatUsage(&usage)
+
+	require.NotNil(t, converted.InputTokensDetails)
+	assert.Equal(t, 9, converted.InputTokensDetails.CacheCreationInputTokens)
+}

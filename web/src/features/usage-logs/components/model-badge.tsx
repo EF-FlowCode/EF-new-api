@@ -1,7 +1,7 @@
 import { AlertTriangle, Route } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { IconWan } from '@/assets/custom/icon-wan'
-import { getLobeIcon } from '@/lib/lobe-icon'
+import { useModelCatalog } from '@/lib/model-catalog'
+import { ModelIcon } from '@/lib/model-icon'
 import { resolveModelProvider } from '@/lib/model-provider'
 import { cn } from '@/lib/utils'
 import {
@@ -9,6 +9,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
+import { CopyButton } from '@/components/copy-button'
 import { StatusBadge } from '@/components/status-badge'
 import {
   hasResponseModelDetails,
@@ -24,28 +25,16 @@ interface ModelBadgeProps {
   className?: string
 }
 
-// eflow: @lobehub/icons 没有的供应商图标在这里补（按上游 d92612038 的 Wan 图标）。
-// 不改 @/lib/lobe-icon，免得与图标按需加载的改造冲突。
-const CUSTOM_PROVIDER_ICONS: Record<
-  string,
-  (props: { size?: number }) => React.ReactNode
-> = {
-  Wan: IconWan,
-}
-
-function renderProviderIcon(icon: string, size: number): React.ReactNode {
-  const Custom = CUSTOM_PROVIDER_ICONS[icon]
-  return Custom ? <Custom size={size} /> : getLobeIcon(icon, size)
-}
-
 function ModelBadgeContent(props: ModelBadgeProps) {
-  const provider = resolveModelProvider(props.modelName)
+  const catalog = useModelCatalog([props.modelName])
+  const provider = resolveModelProvider(props.modelName, catalog.data)
+  const icons = catalog.data?.[props.modelName]?.icon_candidates ?? []
 
   return (
     <StatusBadge
       copyText={props.modelName}
       size='sm'
-      showDot={!provider}
+      showDot={icons.length === 0}
       autoColor={provider ? undefined : props.modelName}
       className={cn(
         'border-border/60 bg-muted/30 rounded-md border px-1.5 py-0.5 font-mono',
@@ -54,13 +43,13 @@ function ModelBadgeContent(props: ModelBadgeProps) {
       )}
     >
       <span className='flex items-center gap-1.5'>
-        {provider && (
+        {icons.length > 0 && (
           <span
             className='flex size-3.5 shrink-0 items-center justify-center'
-            title={provider.label ?? provider.name}
-            aria-label={provider.label ?? provider.name}
+            title={provider?.label ?? provider?.name ?? props.modelName}
+            aria-label={provider?.label ?? provider?.name ?? props.modelName}
           >
-            {renderProviderIcon(provider.icon, 14)}
+            <ModelIcon candidates={icons} size={14} />
           </span>
         )}
         <span>{props.modelName}</span>
@@ -71,8 +60,10 @@ function ModelBadgeContent(props: ModelBadgeProps) {
 
 export function ModelBadge(props: ModelBadgeProps) {
   const { t } = useTranslation()
-  // eflow: 按上游 ed7c4e35d + 972aed197，响应模型与请求不一致时在徽章旁警示；
+  // eflow: 按上游 ed7c4e35d + 972aed197，响应模型与请求不一致时提示；
   // 不一致按名称现算（isResponseModelMismatch），不读存储的标志位。
+  // 列表里只留一个小警示图标，模型名放到悬停提示与弹层里，不再整段铺在徽章旁
+  // （response_model 只下发给管理员，普通用户看不到）。
   const mismatch = isResponseModelMismatch(props.responseModel)
   const responseModelLabel =
     mismatch && props.responseModel
@@ -91,17 +82,12 @@ export function ModelBadge(props: ModelBadgeProps) {
         <button
           type='button'
           className='inline-flex flex-wrap items-center gap-1'
+          title={responseModelLabel || undefined}
           aria-label={`${t('Model')}: ${props.modelName}${responseModelLabel ? `, ${responseModelLabel}` : ''}`}
         >
           <ModelBadgeContent {...props} />
           {mismatch ? (
-            <StatusBadge
-              icon={AlertTriangle}
-              label={responseModelLabel}
-              variant='warning'
-              showDot={false}
-              copyable={false}
-            />
+            <AlertTriangle className='size-3 shrink-0 text-amber-500' />
           ) : (
             <Route className='text-muted-foreground size-3 shrink-0' />
           )}
@@ -122,13 +108,25 @@ export function ModelBadge(props: ModelBadgeProps) {
 }
 
 function ModelRow(props: { label: string; value?: string }) {
+  const { t } = useTranslation()
   return (
     <div className='flex items-start justify-between gap-3'>
       <span className='text-muted-foreground shrink-0 text-xs'>
         {props.label}
       </span>
-      <span className='min-w-0 font-mono text-xs font-medium break-all'>
-        {props.value || '-'}
+      {/* eflow: 按上游 d8e65613c，各行模型名旁带复制按钮。 */}
+      <span className='inline-flex min-w-0 items-start gap-1'>
+        <span className='min-w-0 font-mono text-xs leading-5 font-medium break-all'>
+          {props.value || '-'}
+        </span>
+        {props.value && (
+          <CopyButton
+            value={props.value}
+            className='size-5'
+            iconClassName='size-3'
+            aria-label={`${t('Copy model name')}: ${props.label}`}
+          />
+        )}
       </span>
     </div>
   )

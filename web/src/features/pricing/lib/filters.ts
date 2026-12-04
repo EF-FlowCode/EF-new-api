@@ -4,9 +4,11 @@ import {
   QUOTA_TYPES,
   QUOTA_TYPE_VALUES,
   ENDPOINT_TYPES,
+  type QuotaTypeOption,
   type SortOption,
 } from '../constants'
 import type { PricingEndpointOverride, PricingModel } from '../types'
+import { isPerRequestBillingExpr } from './billing-expr'
 import { isDimensionalPricingModel } from './dimensional-price'
 import { getDynamicPricingSummary } from './dynamic-price'
 import {
@@ -14,6 +16,7 @@ import {
   isFlatTokenPriceModel,
 } from './flat-token-price'
 import { getEffectiveEndpointTypes, isTokenBasedModel } from './model-helpers'
+import { getTaskPriceRows, isTaskPricedModel } from './task-price'
 
 // ----------------------------------------------------------------------------
 // Filter Utilities
@@ -68,11 +71,27 @@ export function filterByQuotaType(
   quotaType: string
 ): PricingModel[] {
   if (quotaType === QUOTA_TYPES.ALL) return models
-  const targetType =
-    quotaType === QUOTA_TYPES.TOKEN
-      ? QUOTA_TYPE_VALUES.TOKEN
-      : QUOTA_TYPE_VALUES.REQUEST
-  return models.filter((m) => m.quota_type === targetType)
+  return models.filter((model) => getModelQuotaType(model) === quotaType)
+}
+
+/**
+ * Pricing category shared by the quota filter and its counts. A dynamic
+ * expression whose tiers all charge a fixed amount is per-request even though
+ * the backend reports expression models as token-based (upstream f1569d1ea).
+ */
+export function getModelQuotaType(
+  model: PricingModel
+): Exclude<QuotaTypeOption, 'all'> | undefined {
+  if (model.billing_mode === 'tiered_expr' && model.billing_expr) {
+    return isPerRequestBillingExpr(model.billing_expr)
+      ? QUOTA_TYPES.REQUEST
+      : QUOTA_TYPES.TOKEN
+  }
+  if (model.quota_type === QUOTA_TYPE_VALUES.TOKEN) return QUOTA_TYPES.TOKEN
+  if (model.quota_type === QUOTA_TYPE_VALUES.REQUEST) {
+    return QUOTA_TYPES.REQUEST
+  }
+  return undefined
 }
 
 /**
@@ -131,6 +150,12 @@ export function getSortPrice(
   kind: SortPriceKind
 ): number | undefined {
   const dynamic = getDynamicPricingSummary(model, { tokenUnit: 'M' })
+  // eflow: task-plugin models sort by their cheapest example request.
+  if (isTaskPricedModel(model)) {
+    if (kind !== 'request') return undefined
+    const prices = getTaskPriceRows(model).map((row) => row.price)
+    return prices.length > 0 ? finitePrice(Math.min(...prices)) : undefined
+  }
   if (kind === 'request') {
     if (
       dynamic ||

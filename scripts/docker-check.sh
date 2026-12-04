@@ -19,6 +19,8 @@
 #   scripts/docker-check.sh web              # 只跑前端（tsc + eslint + bun test）
 #   scripts/docker-check.sh task-review-test # 任务价格核对表单定向类型/lint/浏览器验收
 #   scripts/docker-check.sh pricing-editor-test # 计费规则定向测试 + 实际组件浏览器验收
+#   scripts/docker-check.sh catalog-test # 模型资料局部测试 + 实际组件浏览器验收
+#   scripts/docker-check.sh api-keys-test    # API Key 表格选择/删除目标的实际组件浏览器验收
 #   scripts/docker-check.sh go-test ./model/ ./service/ -run Foo   # 指定包/参数
 #   scripts/docker-check.sh fmt              # 容器内 gofmt/prettier 改动文件并写回工作区
 #   scripts/docker-check.sh routes           # 容器内重新生成 web/src/routeTree.gen.ts 并写回工作区
@@ -36,7 +38,7 @@ ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
 
 GO_IMAGE='golang:1.26.10-alpine@sha256:27f2d3b83cfc5803c8078f8e730af0f7c431bf067afaec8f60a36fb763187cba'
-BUN_IMAGE='oven/bun:1.4.0@sha256:5ff609364c049b54eb0ff560ec96319729a972078ef2c755d758f0c6ef89c2d6'
+BUN_IMAGE='oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d'
 MYSQL_IMAGE='mysql:8.4.8'
 NETWORK='newapi-check'
 MYSQL='newapi-check-mysql'
@@ -50,6 +52,12 @@ GO_BUILD_P="${GO_BUILD_P:-}"
 log() { printf '\n==> %s\n' "$*"; }
 
 sync_src() {
+	# eflow: parallel release lanes sync once up front, then set this so no
+	# later step deletes files a running drill is reading from the volume.
+	if [ "${NEWAPI_SKIP_SRC_SYNC:-}" = 1 ]; then
+		log "source volume ${SRC_VOL} already synced for this release"
+		return 0
+	fi
 	log "sync source -> volume ${SRC_VOL}"
 	docker volume create "$SRC_VOL" >/dev/null
 	git ls-files -z --cached --others --exclude-standard |
@@ -163,7 +171,21 @@ run_pricing_editor_test() {
 			bun build tests/pricing-editor.tsx --target browser --outdir /src/.pricing-editor-test
 		'
 	docker run --rm --network none -v "${SRC_VOL}:/src" -w /src "$ui_image" \
-		node scripts/pricing-editor.test.cjs
+		node scripts/checks/ui/pricing-editor.test.cjs
+}
+
+# Catalog component checks: no application server, database or provider calls.
+run_catalog_test() {
+ local ui_image='new-api-release-ui:pw1.58.2'
+ docker image inspect "$ui_image" >/dev/null 2>&1 || { echo "missing $ui_image; build only after approval" >&2; return 1; }
+ docker run --rm -v "${SRC_VOL}:/src" -v "${WEB_MODULES_VOL}:/src/web/node_modules" -w /src/web "$BUN_IMAGE" sh -c '
+   set -e
+   bun scripts/catalog-icon-manifest.mjs
+   bun test src/lib/model-provider.test.ts src/lib/lobe-icon-spec.test.ts src/features/pricing/lib/model-helpers.test.ts src/features/channels/lib/model-categories.test.ts
+   bunx eslint src/lib/model-catalog.ts src/lib/model-icon.tsx src/lib/model-provider.ts src/lib/lobe-icon.tsx src/features/models/components/model-catalog-manager.tsx src/features/models/components/model-catalog-preview.tsx tests/model-catalog.tsx
+   bun build tests/model-catalog.tsx --target browser --outdir /src/.model-catalog-test
+ '
+ docker run --rm --network none -v "${SRC_VOL}:/src" -w /src "$ui_image" node scripts/checks/ui/model-catalog.test.cjs
 }
 
 # Isolated review form: no backend, application build, database or provider calls.
@@ -177,7 +199,27 @@ run_task_review_test() {
    bunx eslint src/features/usage-logs/components/dialogs/task-review-dialog.tsx tests/task-review.tsx
    bun build tests/task-review.tsx --target browser --outdir /src/.task-review-test
   '
- docker run --rm --network none -v "${SRC_VOL}:/src" -w /src "$ui_image" node scripts/task-review.test.cjs
+ docker run --rm --network none -v "${SRC_VOL}:/src" -w /src "$ui_image" node scripts/checks/ui/task-review.test.cjs
+}
+
+# API Key 表格真实组件回归：模拟 API，只覆盖翻页/排序/筛选/刷新时的选择与删除确认目标。
+run_api_keys_selection_test() {
+	local ui_image='new-api-release-ui:pw1.58.2'
+	if ! docker image inspect "$ui_image" >/dev/null 2>&1; then
+		echo "missing ${ui_image}; build with ui-image only after approval" >&2
+		return 1
+	fi
+	log "api keys selection: lint and browser fixture"
+	docker run --rm -v "${SRC_VOL}:/src" -v "${WEB_MODULES_VOL}:/src/web/node_modules" \
+		-v newapi-bun-cache:/root/.bun/install/cache -w /src/web "$BUN_IMAGE" sh -c '
+			set -e
+			bun install --frozen-lockfile
+			bunx tsc --noEmit -p tsconfig.app.json
+			bunx eslint src/features/keys/components tests/api-keys-selection.tsx tests/api-keys-selection.test.cjs
+			bun build tests/api-keys-selection.tsx --target browser --outdir /src/.api-keys-selection-test
+		'
+	docker run --rm --network none -v "${SRC_VOL}:/src" -w /src "$ui_image" \
+		node web/tests/api-keys-selection.test.cjs
 }
 
 # 复用发布备份工具中的 Python 3.11，不在宿主机安装/运行测试依赖。
@@ -193,27 +235,24 @@ run_release_tests() {
 	done
 	log "release contracts: Python 3.11 in Docker"
 	if ! docker image inspect new-api-backup-client:8.4.8 >/dev/null 2>&1; then
-		echo "missing new-api-backup-client:8.4.8 (Python 3.11); build scripts/backup-client.Dockerfile with approval" >&2
+		echo "missing new-api-backup-client:8.4.8 (Python 3.11); build scripts/images/backup-client.Dockerfile with approval" >&2
 		return 1
 	fi
-	git show '7114a494663d0e24f212005215f496a75fd55f01:router/api-router.go' |
-		docker run --rm -i -v "${SRC_VOL}:/src" alpine:3.20 sh -c '
-			mkdir -p /src/.release-test-fixtures
-			cat > /src/.release-test-fixtures/oauth-router.go'
 	docker run --rm --network none -v "${SRC_VOL}:/src" -w /src \
-		-e RELEASE_OAUTH_BASELINE_FILE=/src/.release-test-fixtures/oauth-router.go \
 		--entrypoint sh new-api-backup-client:8.4.8 -c '
 			set -e
-			python3.11 scripts/release.test.py
-			python3.11 scripts/rolling-deploy.test.py
-			python3.11 scripts/static-assets.test.py
-			python3.11 scripts/backup-chain.test.py
-			python3.11 -m py_compile scripts/baseline-snapshot.py scripts/release_baseline.py scripts/release_local.py scripts/release_ui.py scripts/maintenance-integration.py scripts/billing-integration.py scripts/backup-restore.py'
+			python3.11 scripts/checks/release/release.test.py
+			python3.11 scripts/checks/release/rolling-deploy.test.py
+			python3.11 scripts/checks/release/static-assets.test.py
+			python3.11 scripts/checks/release/backup-chain.test.py
+			python3.11 scripts/checks/release/layout.test.py
+			python3.11 -m py_compile scripts/release/baseline-snapshot.py scripts/release/release_baseline.py scripts/release/release_local.py scripts/release/release_ui.py scripts/checks/release/maintenance-integration.py scripts/checks/release/billing-check.py scripts/checks/release/bluegreen-integration.py scripts/release/backup-restore.py'
 	# Debian dash, like the server's /bin/sh, runs the supervisor contract.
-	docker run --rm --network none -v "${SRC_VOL}:/src" -w /src node:20-bookworm sh scripts/rolling-remote.test.sh
-	docker run --rm --network none -v "${SRC_VOL}:/src" -w /src node:20-bookworm node --check scripts/release-ui.cjs
-	docker run --rm --network none -v "${SRC_VOL}:/src" -w /src node:20-bookworm node --check scripts/task-pricing-preflight.cjs
-	docker run --rm --network none -v "${SRC_VOL}:/src" -w /src node:20-bookworm node --check scripts/task-pricing-matrix.cjs
+	docker run --rm --network none -v "${SRC_VOL}:/src" -w /src node:20-bookworm sh scripts/checks/release/rolling-remote.test.sh
+	docker run --rm --network none -v "${SRC_VOL}:/src" -w /src node:20-bookworm node --check scripts/checks/ui/release-ui.cjs
+	docker run --rm --network none -v "${SRC_VOL}:/src" -w /src node:20-bookworm node --check scripts/checks/ui/bluegreen-probe.cjs
+	docker run --rm --network none -v "${SRC_VOL}:/src" -w /src node:20-bookworm node --check scripts/checks/ui/task-pricing-preflight.cjs
+	docker run --rm --network none -v "${SRC_VOL}:/src" -w /src node:20-bookworm node --check scripts/checks/ui/task-pricing-matrix.cjs
 	if "$check_go"; then
 		run_go_test
 		log "relaykit: go test ./..."
@@ -268,12 +307,14 @@ case "$cmd" in
 	web) sync_src; run_web ;;
 	routes) sync_src; run_routes ;;
 	pricing-editor-test) sync_src; run_pricing_editor_test ;;
+	catalog-test) sync_src; run_catalog_test ;;
 	task-review-test) sync_src; run_task_review_test ;;
+	api-keys-test) sync_src; run_api_keys_selection_test ;;
 	release-tests) sync_src; run_release_tests "$@" ;;
-	ui-image) docker build -f scripts/release-ui.Dockerfile -t new-api-release-ui:pw1.58.2 \
-		--label "cc.e-flowcode.ui-tools=$(sha256sum scripts/release-ui.Dockerfile | cut -d ' ' -f 1)" scripts ;;
-	release-ui) sync_src; "${NEW_API_PYTHON:-E:/path/python/python.exe}" scripts/release_ui.py "$@" ;;
-	task-pricing-preflight) sync_src; "${NEW_API_PYTHON:-E:/path/python/python.exe}" scripts/release_ui.py "$@" --task-pricing-preflight ;;
+	ui-image) docker build -f scripts/images/release-ui.Dockerfile -t new-api-release-ui:pw1.58.2 \
+		--label "cc.e-flowcode.ui-tools=$(sha256sum scripts/images/release-ui.Dockerfile | cut -d ' ' -f 1)" scripts/images ;;
+	release-ui) sync_src; "${NEW_API_PYTHON:-E:/path/python/python.exe}" scripts/release/release_ui.py "$@" ;;
+	task-pricing-preflight) sync_src; "${NEW_API_PYTHON:-E:/path/python/python.exe}" scripts/release/release_ui.py "$@" --task-pricing-preflight ;;
 	all) sync_src; run_go_vet; run_go_test; run_go_build; run_web ;;
 	*) echo "unknown command: $cmd" >&2; exit 2 ;;
 esac

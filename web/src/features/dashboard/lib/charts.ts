@@ -55,6 +55,11 @@ function renderQuotaCompat(rawQuota: number, digits = 4): string {
  */
 export type ChartMetric = 'quota' | 'tokens' | 'requests'
 
+/** 时间标签按各自最早的时间戳排序。 */
+function sortByTimestamp(timeTimestamps: Map<string, number>): string[] {
+  return [...timeTimestamps].sort((a, b) => a[1] - b[1]).map(([time]) => time)
+}
+
 export function processChartData(
   data: QuotaDataItem[],
   timeGranularity: TimeGranularity = 'day',
@@ -222,9 +227,16 @@ export function processChartData(
     { quota: number; count: number; tokens: number }
   >()
 
+  // eflow: 按上游 56758edf9，时间点按真实时间戳排序；MM-DD 字符串排序跨年会把 01-02 排到 12-30 前面。
+  const timeTimestamps = new Map<string, number>()
+
   data.forEach((item) => {
     const timestamp = Number(item.created_at)
     const timeKey = formatChartTime(timestamp, timeGranularity)
+    timeTimestamps.set(
+      timeKey,
+      Math.min(timeTimestamps.get(timeKey) ?? timestamp, timestamp)
+    )
     const model = item.model_name || 'Unknown'
     const quota = Number(item.quota) || 0
     const count = Number(item.count) || 0
@@ -256,7 +268,7 @@ export function processChartData(
   })
 
   const allModels = Array.from(modelTotalsMap.keys())
-  const sortedTimes = Array.from(timeModelMap.keys()).sort()
+  const sortedTimes = sortByTimestamp(timeTimestamps)
   const sortedModels = [...allModels].sort()
   const modelColorDomain = Array.from(new Set([...sortedModels, otherLabel]))
   const modelColorRange = getVChartDefaultColors(modelColorDomain.length)
@@ -363,7 +375,6 @@ export function processChartData(
     timeData = timeData.map((item) => ({ ...item, TimeSum: timeSum }))
     lineValues.push(...timeData)
   })
-  lineValues.sort((a, b) => a.Time.localeCompare(b.Time))
 
   // Area chart: top models by quota + "Other" bucket (too many series = unreadable)
   const MAX_AREA_MODELS = 15
@@ -420,7 +431,6 @@ export function processChartData(
       })
     }
   })
-  areaValues.sort((a, b) => a.Time.localeCompare(b.Time))
 
   // Line chart: model call trend (top models + "Other" bucket)
   const MAX_TREND_MODELS = 20
@@ -464,7 +474,6 @@ export function processChartData(
     }
     modelLineValues.push(...timeData)
   })
-  modelLineValues.sort((a, b) => a.Time.localeCompare(b.Time))
 
   // Rank bar: model call count ranking (top 20 + "Other" bucket)
   const MAX_RANK_MODELS = 20
@@ -814,12 +823,12 @@ export function processUserChartData(
   )
 
   const timeUserMap = new Map<string, Map<string, number>>()
-  const allTimePoints = new Set<string>()
+  const timeTimestamps = new Map<string, number>()
 
   data.forEach((item) => {
     const ts = Number(item.created_at)
     const timeKey = formatChartTime(ts, timeGranularity)
-    allTimePoints.add(timeKey)
+    timeTimestamps.set(timeKey, Math.min(timeTimestamps.get(timeKey) ?? ts, ts))
     const user = item.username || 'unknown'
     if (!topUserSet.has(user)) return
     if (!timeUserMap.has(timeKey)) timeUserMap.set(timeKey, new Map())
@@ -827,7 +836,7 @@ export function processUserChartData(
     map.set(user, (map.get(user) || 0) + (Number(item.quota) || 0))
   })
 
-  const sortedTimePoints = Array.from(allTimePoints).sort()
+  const sortedTimePoints = sortByTimestamp(timeTimestamps)
   const trendValues: Array<{
     Time: string
     User: string

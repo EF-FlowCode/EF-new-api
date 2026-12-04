@@ -56,10 +56,13 @@ func ProbeChannelProtocols(c *gin.Context) {
 
 type confirmChannelProtocolsRequest struct {
 	Protocols []string `json:"protocols"`
+	// RejectedProtocols are the governed protocols set to "not served". Any
+	// protocol in neither list follows the fallback rules.
+	RejectedProtocols []string `json:"rejected_protocols"`
 }
 
-// ConfirmChannelProtocols writes the administrator-confirmed protocol set. An
-// empty list clears it and restores the legacy adaptor behavior.
+// ConfirmChannelProtocols writes the administrator-confirmed protocol states.
+// An empty native list clears them and restores the legacy adaptor behavior.
 func ConfirmChannelProtocols(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -81,9 +84,11 @@ func ConfirmChannelProtocols(c *gin.Context) {
 		return
 	}
 	protocols := dto.NormalizeUpstreamProtocols(req.Protocols)
+	rejected := dto.NormalizeRejectedProtocols(protocols, req.RejectedProtocols)
 	operator := c.GetInt("id")
 	if err := model.UpdateChannelOtherSettings(id, func(settings *dto.ChannelOtherSettings) {
 		settings.UpstreamProtocols = protocols
+		settings.RejectedProtocols = rejected
 		if len(protocols) == 0 {
 			settings.UpstreamProtocolsConfirmedAt = 0
 			settings.UpstreamProtocolsConfirmedBy = 0
@@ -96,5 +101,5 @@ func ConfirmChannelProtocols(c *gin.Context) {
 		return
 	}
 	model.InitChannelCache()
-	common.ApiSuccess(c, gin.H{"protocols": protocols})
+	common.ApiSuccess(c, gin.H{"protocols": protocols, "rejected_protocols": rejected})
 }

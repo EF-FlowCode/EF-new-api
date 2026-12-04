@@ -17,7 +17,8 @@ type OllamaChatMessage struct {
 type OllamaToolFunction struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
-	Parameters  any    `json:"parameters,omitempty"`
+	// Parameters keeps the client's schema bytes and property order.
+	Parameters json.RawMessage `json:"parameters,omitempty"`
 }
 
 type OllamaTool struct {

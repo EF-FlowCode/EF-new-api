@@ -100,6 +100,13 @@ func RecordMonitoringMetric(group string, channelId int, isSuccess bool, promptT
 	if !excludeCache {
 		pipe.HIncrBy(ctx, key, "ct", int64(cacheTokens))
 		pipe.HIncrBy(ctx, key, "pt", int64(promptTokens))
+		// eflow: 同一份输入/缓存 token 再按模型累加到小时桶，分组状态页按模型显示近 24 小时命中率。
+		if modelName != "" && promptTokens > 0 {
+			modelKey := modelCacheKey(now-now%modelCacheBucketSeconds, group)
+			pipe.HIncrBy(ctx, modelKey, modelCacheField("ct", modelName), int64(cacheTokens))
+			pipe.HIncrBy(ctx, modelKey, modelCacheField("pt", modelName), int64(promptTokens))
+			pipe.Expire(ctx, modelKey, modelCacheTTL)
+		}
 	}
 
 	// rt 对全部请求累加，n 是它的分母；t 只计入未被可用率排除的请求，不能当分母。

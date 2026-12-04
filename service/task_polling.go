@@ -10,7 +10,6 @@ import (
 
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
-	"eflow.local/new-api/dto"
 	"eflow.local/new-api/logger"
 	"eflow.local/new-api/model"
 	pluginhost "eflow.local/new-api/relay/channel/task/jsplugin"
@@ -196,7 +195,7 @@ func updateVideoTasks(ctx context.Context, channelId int, taskIds []string, task
 }
 
 func updateVideoSingleTask(ctx context.Context, ch *model.Channel, taskId string, taskM map[string]*model.Task) error {
-	executor, err := NewTaskPluginHTTPExecutorForProxy(ch.GetSetting().Proxy)
+	executor, err := NewTaskPluginHTTPExecutorForChannel(ch.GetSetting().Proxy, ch.GetBaseURL())
 	if err != nil {
 		return err
 	}
@@ -229,15 +228,19 @@ func updateVideoSingleTaskWithExecutor(ctx context.Context, ch *model.Channel, t
 	if task.PrivateData.Plugin == nil {
 		return fmt.Errorf("legacy task %s requires explicit plugin identity migration", task.TaskID)
 	}
-	taskResult, responseBody, err := pollPluginTask(ctx, task, ch, taskId, executor)
+	taskResult, responseBody, httpStatus, err := pollPluginTask(ctx, task, ch, taskId, executor)
 	if err != nil {
+		var pollErr *taskPollError
+		if errors.As(err, &pollErr) {
+			return handleTaskPollError(ctx, task, ch.Id, pollErr)
+		}
 		return fmt.Errorf("parse task result failed for task %s: %w", taskId, err)
 	}
 
-	return applyPluginTaskResult(ctx, task, taskResult, responseBody)
+	return applyPluginTaskResult(ctx, task, taskResult, responseBody, httpStatus, ch.Id)
 }
 
-func applyPluginTaskResult(ctx context.Context, task *model.Task, taskResult *relaycommon.TaskInfo, responseBody []byte) error {
+func applyPluginTaskResult(ctx context.Context, task *model.Task, taskResult *relaycommon.TaskInfo, responseBody []byte, httpStatus int, channelID int) error {
 	taskId := task.GetUpstreamTaskID()
 	snap := task.Snapshot()
 	if snap.Status == model.TaskStatusSuccess || snap.Status == model.TaskStatusFailure {
@@ -245,6 +248,14 @@ func applyPluginTaskResult(ctx context.Context, task *model.Task, taskResult *re
 	}
 	if snap.Status == model.TaskStatusBillingPending && taskResult.Status != model.TaskStatusSuccess {
 		return nil
+	}
+	// 插件报 UNKNOWN / 空状态，或非 2xx 的 4xx 上插件仍报非终态：不覆盖 Task.Data，按无法识别计次。
+	parsedStatus := model.TaskStatus(taskResult.Status)
+	if !knownPollStatus(parsedStatus) || (classifyPollHTTP(httpStatus) == pollClassOtherClient && isNonTerminalPollStatus(parsedStatus)) {
+		return handleTaskPollError(ctx, task, channelID, &taskPollError{class: pollClassUnrecognized, status: httpStatus, detail: unrecognizedPollDetail(taskResult.Reason, responseBody)})
+	}
+	if isNonTerminalPollStatus(parsedStatus) {
+		task.PrivateData.PollFailures = 0
 	}
 	if taskResult.SubmitTime > 0 {
 		task.SubmitTime = taskResult.SubmitTime
@@ -265,32 +276,10 @@ func applyPluginTaskResult(ctx context.Context, task *model.Task, taskResult *re
 	logger.LogDebug(ctx, "updateVideoSingleTask taskResult: %+v", taskResult)
 
 	now := time.Now().Unix()
-	if taskResult.Status == "" {
-		//taskResult = relaycommon.FailTaskInfo("upstream returned empty status")
-		errorResult := &dto.GeneralErrorResponse{}
-		if err := common.Unmarshal(responseBody, &errorResult); err == nil {
-			openaiError := errorResult.TryToOpenAIError()
-			if openaiError != nil {
-				// 返回规范的 OpenAI 错误格式，提取错误信息，判断错误是否为任务失败
-				if openaiError.Code == "429" {
-					// 429 错误通常表示请求过多或速率限制，暂时不认为是任务失败，保持原状态等待下一轮轮询
-					return nil
-				}
-
-				// 其他错误认为是任务失败，记录错误信息并更新任务状态
-				taskResult = relaycommon.FailTaskInfo("upstream returned error")
-			} else {
-				// unknown error format, log original response
-				logger.LogError(ctx, fmt.Sprintf("Task %s returned empty status with unrecognized error format, response: %s", taskId, string(responseBody)))
-				taskResult = relaycommon.FailTaskInfo("upstream returned unrecognized message")
-			}
-		}
-	}
-
 	quota := task.Quota
 
-	task.Status = model.TaskStatus(taskResult.Status)
-	switch taskResult.Status {
+	task.Status = parsedStatus
+	switch parsedStatus {
 	case model.TaskStatusSubmitted:
 		task.Progress = taskcommon.ProgressSubmitted
 	case model.TaskStatusQueued:
@@ -325,8 +314,6 @@ func applyPluginTaskResult(ctx context.Context, task *model.Task, taskResult *re
 		task.FailReason = taskResult.Reason
 		logger.LogInfo(ctx, fmt.Sprintf("Task %s failed: %s", task.TaskID, task.FailReason))
 		taskResult.Progress = taskcommon.ProgressComplete
-	default:
-		return fmt.Errorf("unknown task status %s for task %s", taskResult.Status, task.TaskID)
 	}
 	if taskResult.Progress != "" {
 		task.Progress = taskResult.Progress
@@ -375,7 +362,9 @@ func applyPluginTaskResult(ctx context.Context, task *model.Task, taskResult *re
 	return nil
 }
 
-func pollPluginTask(ctx context.Context, task *model.Task, ch *model.Channel, taskID string, executor pluginhost.Executor) (*relaycommon.TaskInfo, []byte, error) {
+// pollPluginTask 查询一次上游并交给插件解析。上游交换层面的失败以 *taskPollError 返回
+// （由调用方按 404/410 立即失败、其余计次处理）；本地控制面错误原样返回，不计次数。
+func pollPluginTask(ctx context.Context, task *model.Task, ch *model.Channel, taskID string, executor pluginhost.Executor) (*relaycommon.TaskInfo, []byte, int, error) {
 	baseURL := constant.GetChannelBaseURL(ch.Type)
 	if ch.GetBaseURL() != "" {
 		baseURL = ch.GetBaseURL()
@@ -385,33 +374,36 @@ func pollPluginTask(ctx context.Context, task *model.Task, ch *model.Channel, ta
 		key = strings.TrimSpace(task.PrivateData.Key)
 	}
 	if err := management.Default.CheckProductionEnabled(ctx, ch.Id); err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	env, err := PrepareTaskPluginAuth(ctx, ch.Type, baseURL, key, ch.Other, executor)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	baseURL = env.BaseURL
 	plan, err := management.Default.PrepareTaskQueries(ctx, []int64{task.ID}, map[int]management.TaskQueryEnvironment{ch.Id: env})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	if len(plan.LegacyTaskIDs) != 0 || len(plan.Queries) != 1 || len(plan.Queries[0].TaskIDs()) != 1 {
-		return nil, nil, fmt.Errorf("plugin task %s produced invalid query plan", taskID)
+		return nil, nil, 0, fmt.Errorf("plugin task %s produced invalid query plan", taskID)
 	}
 	response, err := plan.Queries[0].Execute(ctx, executor, baseURL, nil)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, response.Status, classifyPollExecuteError(ctx, response.Status, err)
 	}
-	if response.Status < 200 || response.Status >= 300 {
-		return nil, nil, fmt.Errorf("plugin query returned HTTP %d", response.Status)
+	if err := classifyPollStatus(response.Status); err != nil {
+		return nil, nil, response.Status, err
 	}
 	candidates, err := plan.Queries[0].ParseProduction(ctx, response)
 	if err != nil {
-		return nil, nil, err
+		if ctx.Err() == nil && errors.Is(err, management.ErrTaskQueryHook) {
+			return nil, nil, response.Status, &taskPollError{class: pollClassHookError, status: response.Status, detail: err.Error()}
+		}
+		return nil, nil, 0, err
 	}
 	if len(candidates) != 1 || candidates[0].TaskID != task.ID || candidates[0].Identity != *task.PrivateData.Plugin {
-		return nil, nil, fmt.Errorf("plugin task %s returned unexpected candidate count or identity", taskID)
+		return nil, nil, 0, fmt.Errorf("plugin task %s returned unexpected candidate count or identity", taskID)
 	}
 	result := candidates[0].Result
 	getString := func(name string) string { value, _ := result[name].(string); return value }
@@ -422,7 +414,7 @@ func pollPluginTask(ctx context.Context, task *model.Task, ch *model.Channel, ta
 	}
 	if n, ok := result["totalTokens"].(float64); ok {
 		if math.IsNaN(n) || math.IsInf(n, 0) || n < 0 || n >= float64(int(^uint(0)>>1)) {
-			return nil, nil, errors.New("invalid plugin completion tokens")
+			return nil, nil, response.Status, &taskPollError{class: pollClassHookError, status: response.Status, detail: "invalid plugin completion tokens"}
 		}
 		taskResult.TotalTokens = int(n)
 	}
@@ -435,9 +427,9 @@ func pollPluginTask(ctx context.Context, task *model.Task, ch *model.Channel, ta
 	}
 	body, err := common.Marshal(data)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
-	return taskResult, body, nil
+	return taskResult, body, response.Status, nil
 }
 
 func redactVideoResponseBody(body []byte) []byte {

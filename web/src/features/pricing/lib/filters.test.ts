@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { ENDPOINT_TYPES } from '../constants'
+import { ENDPOINT_TYPES, QUOTA_TYPES } from '../constants'
 import type { PricingModel } from '../types'
-import { countModelsByEndpointType, filterByEndpointType } from './filters'
+import {
+  countModelsByEndpointType,
+  filterByEndpointType,
+  filterByQuotaType,
+  getModelQuotaType,
+} from './filters'
 
 const models: PricingModel[] = [
   {
@@ -95,6 +100,57 @@ describe('group endpoint overrides', () => {
         {}
       ),
       1
+    )
+  })
+})
+
+describe('quota type classification', () => {
+  const base = { model_ratio: 0, completion_ratio: 0, enable_groups: [] }
+  const expressionModel = (name: string, expr: string): PricingModel => ({
+    ...base,
+    id: name.length,
+    model_name: name,
+    quota_type: 0,
+    billing_mode: 'tiered_expr',
+    billing_expr: expr,
+  })
+  const perCall = expressionModel('per-call', 'v2:tier("call", 0.03)')
+  const conditionalPerCall = expressionModel(
+    'conditional-per-call',
+    'v2:len <= 1000 ? tier("short", 0.01) : tier("long", 0.02)'
+  )
+  const tokens = expressionModel(
+    'tokens',
+    'v2:(tier("base", p * 2 + c * 10)\n) / 1000000'
+  )
+  const mixed = expressionModel(
+    'mixed',
+    'v2:len <= 1000 ? tier("short", 0.01) : tier("long", p * 2 / 1000000)'
+  )
+  const perSecond = expressionModel(
+    'per-second',
+    'v2:tier("video", u("seconds") * 0.01)'
+  )
+  const fixedPrice: PricingModel = {
+    ...base,
+    id: 9,
+    model_name: 'fixed',
+    quota_type: 1,
+  }
+
+  test('dynamic expressions with only fixed tiers count as per-request', () => {
+    assert.equal(getModelQuotaType(perCall), QUOTA_TYPES.REQUEST)
+    assert.equal(getModelQuotaType(conditionalPerCall), QUOTA_TYPES.REQUEST)
+    assert.equal(getModelQuotaType(tokens), QUOTA_TYPES.TOKEN)
+    assert.equal(getModelQuotaType(mixed), QUOTA_TYPES.TOKEN)
+    assert.equal(getModelQuotaType(perSecond), QUOTA_TYPES.TOKEN)
+    assert.equal(getModelQuotaType(fixedPrice), QUOTA_TYPES.REQUEST)
+    assert.deepEqual(
+      filterByQuotaType(
+        [perCall, tokens, mixed, fixedPrice],
+        QUOTA_TYPES.REQUEST
+      ).map((model) => model.model_name),
+      ['per-call', 'fixed']
     )
   })
 })

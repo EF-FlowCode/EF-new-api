@@ -15,14 +15,14 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { FormDirtyIndicator } from '../components/form-dirty-indicator'
-import { FormNavigationGuard } from '../components/form-navigation-guard'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useSettingsForm } from '../hooks/use-settings-form'
 import { useUpdateOptions } from '../hooks/use-update-option'
 
+// eflow: 全站公告（选项 Notice）只在「站点设置 ▸ 系统公告」分区编辑（maintenance/notice-section.tsx），
+// 这里不再重复放一个字段。本表单只提交改动过的字段，去掉后不会把 Notice 写成空。
 const _systemInfoSchema = z.object({
-  Notice: z.string().optional(),
   SystemName: z.string().min(1),
   ServerAddress: z.string().optional(),
   GroupMonitoringURL: z.string().optional(),
@@ -52,7 +52,6 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
   const updateOptions = useUpdateOptions()
 
   const normalizedDefaults: SystemInfoFormValues = {
-    Notice: normalizeValue(defaultValues.Notice),
     SystemName: normalizeValue(defaultValues.SystemName),
     ServerAddress: normalizeValue(defaultValues.ServerAddress),
     GroupMonitoringURL: normalizeValue(defaultValues.GroupMonitoringURL),
@@ -67,7 +66,6 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
   }
 
   const systemInfoSchemaWithI18n = z.object({
-    Notice: z.string().optional(),
     SystemName: z.string().min(1, {
       error: () => t('System name is required'),
     }),
@@ -106,40 +104,12 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
 
   return (
     <>
-      <FormNavigationGuard when={isDirty} />
-
       <SettingsSection
         title={t('System Information')}
         description={t('Configure basic system information and branding')}
       >
         <Form {...form}>
           <form onSubmit={handleSubmit} className='space-y-6'>
-            <FormDirtyIndicator isDirty={isDirty} />
-            <FormField
-              control={form.control}
-              name='Notice'
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t('Notice')}</FormLabel>
-                  <FormControl>
-                    <Textarea
-                      placeholder={t(
-                        'Enter announcement content (supports Markdown & HTML)'
-                      )}
-                      rows={6}
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormDescription>
-                    {t(
-                      'Announcement displayed to users (supports Markdown & HTML)'
-                    )}
-                  </FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
             <FormField
               control={form.control}
               name='SystemName'
@@ -338,12 +308,10 @@ export function SystemInfoSection({ defaultValues }: SystemInfoSectionProps) {
             />
 
             <div className='flex gap-2'>
-              <Button
-                type='submit'
-                disabled={isSubmitting || updateOptions.isPending}
-              >
-                {updateOptions.isPending ? t('Saving...') : t('Save Changes')}
-              </Button>
+              <SettingsSaveButton
+                isSaving={updateOptions.isPending || isSubmitting}
+                dirty={isDirty}
+              />
               <Button
                 type='button'
                 variant='outline'

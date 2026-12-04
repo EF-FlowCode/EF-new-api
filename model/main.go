@@ -14,7 +14,6 @@ import (
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/internal/mysqlversion"
 
-	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
 
@@ -80,7 +79,7 @@ func openMySQLDB(envName string) (*gorm.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", envName, err)
 	}
-	db, err := gorm.Open(mysql.Open(dsn), newGormConfig(true))
+	db, err := gorm.Open(newMySQLMigrationDialector(dsn), newGormConfig(true))
 	if err != nil {
 		return nil, err
 	}

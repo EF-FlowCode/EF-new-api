@@ -95,7 +95,11 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *common.RelayInfo, requestBody 
 				break
 			}
 		}
-		time.Sleep(time.Second * 1)
+		select {
+		case <-common.ClientRequestContext(c).Done():
+			return nil, fmt.Errorf("coze chat polling cancelled: %w", c.Request.Context().Err())
+		case <-time.After(time.Second):
+		}
 	}
 	// 发送获取消息请求
 	return getChatDetail(a, c, info)

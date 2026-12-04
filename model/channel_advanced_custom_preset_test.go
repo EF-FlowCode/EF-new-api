@@ -57,3 +57,19 @@ func TestAdvancedCustomPresetKeepsOtherSettings(t *testing.T) {
 	require.NotNil(t, settings.AdvancedCustom)
 	require.Equal(t, dto.AdvancedCustomConverterNone, settings.AdvancedCustom.Routes[0].Converter)
 }
+
+func TestSGLangPresetServesRerank(t *testing.T) {
+	channel := &Channel{Id: 8, Type: constant.ChannelTypeSGLang}
+	for _, path := range []string{"/v1/rerank", "/rerank"} {
+		require.True(t, ChannelSupportsRequestPath(channel, path, "bge-reranker"), path)
+		route, ok := channel.GetOtherSettings().AdvancedCustom.MatchPathForModel(path, "bge-reranker")
+		require.True(t, ok)
+		require.Equal(t, "/v1/rerank", route.UpstreamPath)
+		require.Equal(t, dto.AdvancedCustomConverterSGLangRerank, route.Converter)
+	}
+	endpoints := getPricingEndpointTypesForAbility(
+		AbilityWithChannel{Ability: Ability{ChannelId: channel.Id, Model: "bge-reranker"}, ChannelType: constant.ChannelTypeSGLang},
+		map[int]*Channel{channel.Id: channel},
+	)
+	require.Contains(t, endpoints, constant.EndpointTypeJinaRerank)
+}

@@ -15,6 +15,7 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { JsonCodeEditor } from '@/components/json-code-editor'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { AmountDiscountVisualEditor } from '../integrations/amount-discount-visual-editor'
 import { GroupRatioVisualEditor } from './group-ratio-visual-editor'
 
@@ -172,11 +173,12 @@ export const GroupRatioForm = memo(function GroupRatioForm({
               </TabsContent>
             </Tabs>
 
-            <Button onClick={form.handleSubmit(onSave)} disabled={isSaving}>
-              {isSaving
-                ? t('Saving...')
-                : t('Save customer tiers and discounts')}
-            </Button>
+            <SettingsSaveButton
+              type='button'
+              untracked
+              onClick={form.handleSubmit(onSave)}
+              isSaving={isSaving}
+            />
           </div>
         ) : (
           <form onSubmit={form.handleSubmit(onSave)} className='space-y-6'>
@@ -385,11 +387,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
               )}
             />
 
-            <Button type='submit' disabled={isSaving}>
-              {isSaving
-                ? t('Saving...')
-                : t('Save customer tiers and discounts')}
-            </Button>
+            <SettingsSaveButton untracked isSaving={isSaving} />
           </form>
         )}
       </Form>

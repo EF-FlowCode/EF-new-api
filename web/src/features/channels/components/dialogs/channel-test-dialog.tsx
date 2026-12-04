@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   type ColumnDef,
   type RowSelectionState,
@@ -8,7 +8,7 @@ import {
   getPaginationRowModel,
   useReactTable,
 } from '@tanstack/react-table'
-import { Loader2, Settings } from 'lucide-react'
+import { Clock, Loader2, Settings } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -48,6 +48,15 @@ import { DataTablePagination } from '@/components/data-table/pagination'
 import { StatusBadge } from '@/components/status-badge'
 import { pricingSettingsUrl } from '@/features/system-settings/models/lib/pricing-settings-link'
 import { formatResponseTime, handleTestChannel } from '../../lib'
+import {
+  CLAUDE_CODE_TEST_CONCURRENCY,
+  type TestSlots,
+  acquireSlot,
+  createTestSlots,
+  drainSlots,
+  isClaudeCodeProbeBusy,
+  releaseSlot,
+} from '../../lib/test-queue'
 import { useChannels } from '../channels-provider'
 
 type ChannelTestDialogProps = {
@@ -59,7 +68,7 @@ type ModelRow = {
   model: string
 }
 
-type TestStatus = 'idle' | 'testing' | 'success' | 'error'
+type TestStatus = 'idle' | 'queued' | 'testing' | 'success' | 'error'
 
 type TestResult = {
   status: TestStatus
@@ -67,6 +76,15 @@ type TestResult = {
   error?: string
   errorCode?: string
 }
+
+// eflow: Claude Code tests queue locally (see lib/test-queue.ts). If the probe
+// is still busy (another tab or admin testing), the test goes back to the queue
+// and retries instead of showing a failure.
+const PROBE_BUSY_RETRY_MS = 3000
+const PROBE_BUSY_MAX_RETRIES = 100
+
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 const endpointTypeOptions: Array<{ value: string; label: string }> = [
   { value: 'auto', label: 'Auto detect (default)' },
@@ -116,8 +134,18 @@ export function ChannelTestDialog({
     pageIndex: 0,
     pageSize: 10,
   })
+  // Queue state lives in refs: it must not trigger renders, and a reset swaps
+  // in a fresh queue so tests from a closed dialog can't consume new slots.
+  const slotsRef = useRef<TestSlots>(createTestSlots())
+  const generationRef = useRef(0)
 
   const resetState = useCallback(() => {
+    generationRef.current += 1
+    const stale = slotsRef.current
+    slotsRef.current = createTestSlots()
+    // Wake queued tests from the previous session; they see the generation
+    // change and exit without running.
+    drainSlots(stale)
     setEndpointType('auto')
     setIsStreamTest(false)
     setSearchTerm('')
@@ -197,33 +225,74 @@ export function ChannelTestDialog({
     async (model: string) => {
       if (!currentRow) return
 
+      const generation = generationRef.current
+      const slots = slotsRef.current
+      const isStale = () => generationRef.current !== generation
+      const useQueue = endpointType === 'claude-code'
+
       markModelTesting(model, true)
-      updateTestResult(model, { status: 'testing' })
+      updateTestResult(model, { status: useQueue ? 'queued' : 'testing' })
 
       try {
-        await handleTestChannel(
-          currentRow.id,
-          {
-            testModel: model,
-            endpointType: endpointType === 'auto' ? undefined : endpointType,
-            stream: isStreamTest || undefined,
-          },
-          (success, responseTime, error, errorCode) => {
-            updateTestResult(model, {
-              status: success ? 'success' : 'error',
-              responseTime,
-              error,
-              errorCode,
-            })
+        for (let attempt = 0; ; attempt++) {
+          if (useQueue) {
+            await acquireSlot(slots, CLAUDE_CODE_TEST_CONCURRENCY)
+            if (isStale()) {
+              releaseSlot(slots)
+              return
+            }
+            updateTestResult(model, { status: 'testing' })
           }
-        )
+
+          // Object field: a `let` assigned inside the callback would be
+          // narrowed to `false` by TypeScript at the check below.
+          const outcome = { probeBusy: false }
+          try {
+            await handleTestChannel(
+              currentRow.id,
+              {
+                testModel: model,
+                endpointType:
+                  endpointType === 'auto' ? undefined : endpointType,
+                stream: isStreamTest || undefined,
+              },
+              (success, responseTime, error, errorCode) => {
+                if (isStale()) return
+                if (
+                  !success &&
+                  useQueue &&
+                  isClaudeCodeProbeBusy(error) &&
+                  attempt < PROBE_BUSY_MAX_RETRIES
+                ) {
+                  outcome.probeBusy = true
+                  return
+                }
+                updateTestResult(model, {
+                  status: success ? 'success' : 'error',
+                  responseTime,
+                  error,
+                  errorCode,
+                })
+              }
+            )
+          } finally {
+            if (useQueue) releaseSlot(slots)
+          }
+
+          if (!outcome.probeBusy) return
+          // The probe was taken by someone else: back to the queue, retry later.
+          updateTestResult(model, { status: 'queued' })
+          await sleep(PROBE_BUSY_RETRY_MS)
+          if (isStale()) return
+        }
       } catch (error: unknown) {
+        if (isStale()) return
         updateTestResult(model, {
           status: 'error',
           error: error instanceof Error ? error.message : 'Test failed',
         })
       } finally {
-        markModelTesting(model, false)
+        if (!isStale()) markModelTesting(model, false)
       }
     },
     [currentRow, endpointType, isStreamTest, markModelTesting, updateTestResult]
@@ -316,6 +385,15 @@ export function ChannelTestDialog({
                 variant='neutral'
                 copyable={false}
               />
+            )
+          }
+
+          if (result.status === 'queued') {
+            return (
+              <div className='text-muted-foreground flex items-center gap-2 text-sm'>
+                <Clock className='h-4 w-4' />
+                {t('Queued')}
+              </div>
             )
           }
 

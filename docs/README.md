@@ -25,6 +25,7 @@
 
 | 我想了解什么 | 文档 |
 | --- | --- |
+| 找到源码、脚本、测试和本地产物 | [仓库目录地图](development/repository-layout.md)、[脚本导航](../scripts/README.md) |
 | 开发环境、Docker 检查、计费编辑器局部验收 | [本地开发](development/local-development.md) |
 | 单前端及 RelayKit 的职责边界 | [架构约束](development/architecture.md) |
 | Chat / Responses / Claude / Gemini 转换兼容范围 | [协议兼容](development/relay-protocol-compatibility.md) |

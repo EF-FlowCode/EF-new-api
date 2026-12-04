@@ -47,6 +47,15 @@ func mergeResponsesUsage(dst *dto.Usage, src *dto.Usage) {
 	if src.PromptTokensDetails.CacheWriteTokens != 0 {
 		dst.PromptTokensDetails.CacheWriteTokens = src.PromptTokensDetails.CacheWriteTokens
 	}
+	if src.PromptTokensDetails.CacheCreationInputTokens != 0 {
+		dst.PromptTokensDetails.CacheCreationInputTokens = src.PromptTokensDetails.CacheCreationInputTokens
+	}
+	if src.PromptTokensDetails.CacheWriteTokensDetails.HasTokens() {
+		dst.PromptTokensDetails.CacheWriteTokensDetails = src.PromptTokensDetails.Clone().CacheWriteTokensDetails
+	}
+	if src.PromptTokensDetails.CachedTokensDetails != nil {
+		dst.PromptTokensDetails.CachedTokensDetails = src.PromptTokensDetails.Clone().CachedTokensDetails
+	}
 	if src.PromptTokensDetails.TextTokens != 0 {
 		dst.PromptTokensDetails.TextTokens = src.PromptTokensDetails.TextTokens
 	}
@@ -63,7 +72,7 @@ func mergeResponsesUsage(dst *dto.Usage, src *dto.Usage) {
 		dst.CompletionTokenDetails = src.CompletionTokenDetails
 	}
 	if src.InputTokensDetails != nil {
-		details := *src.InputTokensDetails
+		details := src.InputTokensDetails.Clone()
 		dst.InputTokensDetails = &details
 		if dst.PromptTokensDetails.CachedTokens == 0 {
 			dst.PromptTokensDetails.CachedTokens = details.CachedTokens
@@ -73,6 +82,15 @@ func mergeResponsesUsage(dst *dto.Usage, src *dto.Usage) {
 		}
 		if dst.PromptTokensDetails.CacheWriteTokens == 0 {
 			dst.PromptTokensDetails.CacheWriteTokens = details.CacheWriteTokens
+		}
+		if dst.PromptTokensDetails.CacheCreationInputTokens == 0 {
+			dst.PromptTokensDetails.CacheCreationInputTokens = details.CacheCreationInputTokens
+		}
+		if !dst.PromptTokensDetails.CacheWriteTokensDetails.HasTokens() && details.CacheWriteTokensDetails.HasTokens() {
+			dst.PromptTokensDetails.CacheWriteTokensDetails = details.Clone().CacheWriteTokensDetails
+		}
+		if dst.PromptTokensDetails.CachedTokensDetails == nil && details.CachedTokensDetails != nil {
+			dst.PromptTokensDetails.CachedTokensDetails = details.Clone().CachedTokensDetails
 		}
 		if dst.PromptTokensDetails.TextTokens == 0 {
 			dst.PromptTokensDetails.TextTokens = details.TextTokens

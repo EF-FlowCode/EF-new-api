@@ -128,14 +128,14 @@ func (m *Manager) rejectUnavailablePublicTask(ctx context.Context, channels []mo
 			if err != nil && !errors.Is(err, model.ErrTaskPluginDisabled) {
 				// Unreadable bindings fence only what the factory declares.
 				factory, factoryErr := m.factoryModels(key)
-				if _, declared, _ := declaredTarget(factory, advertised, ch.ModelMapping); factoryErr == nil && !declared {
+				if _, declared, _ := declaredTarget(factory, advertised, ch.ModelMapping, livePriced(key)); factoryErr == nil && !declared {
 					continue
 				}
 			}
 			if err != nil {
 				return err
 			}
-			_, declared, err := declaredTarget(models, advertised, ch.ModelMapping)
+			_, declared, err := declaredTarget(models, advertised, ch.ModelMapping, livePriced(key))
 			if err != nil {
 				return err
 			}
@@ -191,7 +191,9 @@ func (m *Manager) factoryModels(key string) ([]string, error) {
 				m.factoryDecl[k] = factoryDeclaration{err: err}
 				continue
 			}
-			m.factoryDecl[k] = factoryDeclaration{models: h.Meta().Models}
+			// Factory declarations only deny or fence; AnyModel must not claim
+			// every model of an unbound channel that shares the channel type.
+			m.factoryDecl[k] = factoryDeclaration{models: slices.DeleteFunc(h.Meta().Models, func(name string) bool { return name == jsplugin.AnyModel })}
 		}
 	})
 	d := m.factoryDecl[key]

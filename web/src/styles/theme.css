@@ -161,6 +161,8 @@
 /* ---------- 夜阑 midnight — 冷青灰暗色（上游 slate 暗原值，全套唯一暗档） ----------
    theme-provider 的 .dark 类、各图表的 dark 判定都靠这个 slug。朱印改亮红在冷底上更跳。 */
 :root[data-theme='midnight'] {
+  /* 原生控件跟随暗档；Dark Reader 也靠它识别站点自带暗色（上游 b0a98ac49）。 */
+  color-scheme: dark;
   --background: oklch(0.245 0.018 265);
   --foreground: oklch(0.88 0.014 252);
   --card: oklch(0.275 0.017 265);

@@ -152,6 +152,7 @@ test('serializes optional endpoint capabilities and clears them when empty', () 
   const configured = JSON.parse(
     transformFormDataToCreatePayload({
       ...CHANNEL_FORM_DEFAULT_VALUES,
+      type: 3,
       supported_endpoint_types: ['openai-response', 'anthropic'],
     }).channel.settings as string
   )

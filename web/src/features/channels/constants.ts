@@ -1,5 +1,8 @@
 import { hasAdvancedCustomModelListRoute } from './lib/advanced-custom'
 
+// Remembers that the priority drag guide was shown (same key as upstream's table view).
+export const CHANNEL_PRIORITY_GUIDE_KEY = 'channels:priority-drag-guide:v1'
+
 // ============================================================================
 // Channel Types (from constant/channel.go)
 // All label/name values are i18n keys; use t(value) when displaying.
@@ -69,6 +72,8 @@ export const CHANNEL_TYPES = {
   1003: 'AliASR',
   1004: 'AliASRRealtime',
 } as const
+
+export const CHANNEL_TYPE_OLLAMA = 4
 
 export const CHANNEL_TYPE_VLLM = 62
 export const CHANNEL_TYPE_SGLANG = 63

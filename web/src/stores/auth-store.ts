@@ -30,6 +30,11 @@ export interface AuthUser {
   stripe_customer?: string
   sidebar_modules?: string
   permissions?: UserPermissions
+  /**
+   * eflow: 账号触发了风控且用户还没确认过。只由 /api/user/self 返回，后端刻意不给
+   * 时间和命中的规则；确认（POST /api/user/risk_warning/ack）后变回 false。
+   */
+  risk_warning_pending?: boolean
 }
 
 interface AuthState {

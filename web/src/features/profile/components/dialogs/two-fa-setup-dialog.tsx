@@ -156,7 +156,11 @@ export function TwoFASetupDialog({
         <DialogHeader>
           <DialogTitle>{t('Setup Two-Factor Authentication')}</DialogTitle>
           <DialogDescription>
-            {t('Step')} {step + 1} {t('of 3:')} {stepLabels[step]}
+            {t('Step {{current}} of {{total}}: {{label}}', {
+              current: step + 1,
+              total: stepLabels.length,
+              label: stepLabels[step],
+            })}
           </DialogDescription>
         </DialogHeader>
 

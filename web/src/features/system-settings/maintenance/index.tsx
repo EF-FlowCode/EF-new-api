@@ -3,6 +3,7 @@ import { useParams } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { useStatus } from '@/hooks/use-status'
 import { getDomainTabItems } from '@/components/layout/config/admin-domains'
+import { SettingsLoadFallback } from '../components/settings-load-fallback'
 import { SettingsWorkbench } from '../components/settings-workbench'
 import { getOptionValue, useSystemOptions } from '../hooks/use-system-options'
 import { DEFAULT_MAINTENANCE_SETTINGS } from './config'
@@ -14,7 +15,7 @@ import {
 
 export function MaintenanceSettings() {
   const { t } = useTranslation()
-  const { data, isLoading } = useSystemOptions()
+  const { data, isError, refetch } = useSystemOptions()
   const { status } = useStatus()
   const params = useParams({
     from: '/_authenticated/system-settings/maintenance/$section',
@@ -25,11 +26,12 @@ export function MaintenanceSettings() {
     [data?.data]
   )
 
-  if (isLoading) {
+  if (!data?.data) {
     return (
-      <div className='text-muted-foreground flex h-full w-full flex-1 items-center justify-center'>
-        {t('Loading maintenance settings...')}
-      </div>
+      <SettingsLoadFallback
+        failed={isError || Boolean(data)}
+        onRetry={() => void refetch()}
+      />
     )
   }
 

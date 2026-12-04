@@ -94,6 +94,7 @@ import {
   fetchModels,
   getAllModels,
   getChannel,
+  getChannelDefaultBaseURLs,
   getChannelKey,
   getGroups,
   getPrefillGroups,
@@ -103,6 +104,7 @@ import {
 import {
   ADD_MODE_OPTIONS,
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
+  CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_OPTIONS,
   CHANNEL_TYPE_WARNINGS,
   ERROR_MESSAGES,
@@ -111,7 +113,6 @@ import {
   FIELD_PASSTHROUGH_TYPES,
   isModelFetchableChannel,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
-  REQUEST_ENDPOINT_TYPE_OPTIONS,
   SUCCESS_MESSAGES,
 } from '../../constants'
 import {
@@ -128,6 +129,11 @@ import {
   extractRedirectModels,
   extractMappingSourceModels,
   getChannelEndpointSupport,
+  endpointOverrideOptions,
+  getGovernedEndpointSummary,
+  legacyGovernedOverrideBlocks,
+  parseChannelOtherSettings,
+  visibleEndpointOverride,
 } from '../../lib'
 import {
   cancelPendingChannelMutationConfirmations,
@@ -149,6 +155,7 @@ import {
   type MissingModelsAction,
 } from '../dialogs/missing-models-confirmation-dialog'
 import { ParamOverrideEditorDialog } from '../dialogs/param-override-editor-dialog'
+import { PassthroughWarningDialog } from '../dialogs/passthrough-warning-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
 import { ChannelRateLimitEditor } from '../editors/channel-rate-limit-editor'
 import { ErrorFilterRulesEditor } from '../editors/error-filter-rules-editor'
@@ -239,6 +246,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     (values.supported_endpoint_types &&
       values.supported_endpoint_types.length > 0) ||
     values.claude_beta_query ||
+    (values.type === CHANNEL_TYPE_OLLAMA && values.ollama_openai_chat) ||
     values.upstream_model_update_check_enabled ||
     values.upstream_model_update_auto_sync_enabled ||
     values.upstream_model_update_ignored_models?.trim() ||
@@ -304,6 +312,8 @@ export function ChannelMutateDrawer({
   const queryClient = useQueryClient()
   const { setOpen } = useChannels()
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [bodyPassthroughWarningOpen, setBodyPassthroughWarningOpen] =
+    useState(false)
   const [customModel, setCustomModel] = useState('')
   const [isFetchingModels, setIsFetchingModels] = useState(false)
   const [fetchModelsDialogOpen, setFetchModelsDialogOpen] = useState(false)
@@ -362,6 +372,14 @@ export function ChannelMutateDrawer({
     queryKey: channelsQueryKeys.detail(currentRow?.id || 0),
     queryFn: () => getChannel(currentRow!.id),
     enabled: isEditing && Boolean(currentRow?.id),
+  })
+
+  // Built-in default base URLs, shown as base URL placeholders
+  const { data: defaultBaseURLs } = useQuery({
+    queryKey: channelsQueryKeys.defaultBaseURLs(),
+    queryFn: getChannelDefaultBaseURLs,
+    enabled: open,
+    staleTime: 5 * 60 * 1000,
   })
 
   // Fetch available groups
@@ -426,6 +444,8 @@ export function ChannelMutateDrawer({
     [currentType, currentAdvancedCustom]
   )
   const currentBaseUrl = form.watch('base_url')
+  const baseUrlPlaceholder =
+    defaultBaseURLs?.[currentType] || t(FIELD_PLACEHOLDERS.BASE_URL)
   const currentModels = form.watch('models')
   const currentModelMapping = form.watch('model_mapping')
   const currentHttpProtocol = form.watch('http_protocol')
@@ -434,6 +454,22 @@ export function ChannelMutateDrawer({
     'upstream_model_update_check_enabled'
   )
   const currentSettings = form.watch('settings')
+  const currentPassThroughBody = form.watch('pass_through_body_enabled')
+  // OpenAI / Anthropic: the confirmed protocol states decide the governed
+  // endpoints; the manual override only covers the other endpoints.
+  const governedEndpointSummary = useMemo(
+    () =>
+      getGovernedEndpointSummary(
+        currentType,
+        parseChannelOtherSettings(currentSettings),
+        Boolean(currentPassThroughBody)
+      ),
+    [currentType, currentSettings, currentPassThroughBody]
+  )
+  const visibleSupportedEndpointTypes = visibleEndpointOverride(
+    currentType,
+    currentSupportedEndpointTypes
+  )
   const {
     unlocked: doubaoApiEditUnlocked,
     handleClick: handleApiConfigSecretClick,
@@ -1527,12 +1563,7 @@ export function ChannelMutateDrawer({
                       <FormItem>
                         <FormLabel>{t('Private Deployment URL')}</FormLabel>
                         <FormControl>
-                          <Input
-                            placeholder={t(
-                              'e.g., https://fastgpt.run/api/openapi'
-                            )}
-                            {...field}
-                          />
+                          <Input placeholder={baseUrlPlaceholder} {...field} />
                         </FormControl>
                         <FormDescription>
                           {t(
@@ -1649,6 +1680,32 @@ export function ChannelMutateDrawer({
                                 )}
                           </FormDescription>
                           <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name='vertex_api_version'
+                      render={({ field }) => (
+                        <FormItem className='flex items-center justify-between rounded-lg border px-4 py-3'>
+                          <div className='space-y-0.5'>
+                            <FormLabel>
+                              {t('Use Vertex AI v1beta1 endpoint')}
+                            </FormLabel>
+                            <FormDescription className='text-xs'>
+                              {t(
+                                'Switches Gemini and Imagen requests on this Vertex channel from v1 to v1beta1. Some features require v1beta1; check the Vertex AI documentation.'
+                              )}
+                            </FormDescription>
+                          </div>
+                          <FormControl>
+                            <Switch
+                              checked={field.value === 'v1beta1'}
+                              onCheckedChange={(checked) =>
+                                field.onChange(checked ? 'v1beta1' : 'v1')
+                              }
+                            />
+                          </FormControl>
                         </FormItem>
                       )}
                     />
@@ -1825,12 +1882,7 @@ export function ChannelMutateDrawer({
                       <FormItem>
                         <FormLabel>{t('API Base URL *')}</FormLabel>
                         <FormControl>
-                          <Input
-                            placeholder={t(
-                              'e.g., https://ark.cn-beijing.volces.com'
-                            )}
-                            {...field}
-                          />
+                          <Input placeholder={baseUrlPlaceholder} {...field} />
                         </FormControl>
                         <FormDescription>
                           {t('Enter custom API endpoint URL')}
@@ -1873,10 +1925,7 @@ export function ChannelMutateDrawer({
                       <FormItem>
                         <FormLabel>{t('Base URL')}</FormLabel>
                         <FormControl>
-                          <Input
-                            placeholder={t(FIELD_PLACEHOLDERS.BASE_URL)}
-                            {...field}
-                          />
+                          <Input placeholder={baseUrlPlaceholder} {...field} />
                         </FormControl>
                         <FormDescription>
                           {t(
@@ -2906,16 +2955,26 @@ export function ChannelMutateDrawer({
                       icon={<Settings className='h-4 w-4' />}
                     />
                     <div className='space-y-2'>
-                      <div className='text-sm font-medium'>
-                        {t('Supported request endpoints')}
-                      </div>
+                      {/* OpenAI / Anthropic: the three conversation endpoints
+                          are set only in Upstream Protocols of the channel list. */}
+                      {!governedEndpointSummary && (
+                        <div className='text-sm font-medium'>
+                          {t('Supported request endpoints')}
+                        </div>
+                      )}
                       <EndpointSupportSummary
                         support={endpointSupport}
                         overridden={
                           endpointSupport.source === 'type' &&
-                          (currentSupportedEndpointTypes?.length ?? 0) > 0
+                          visibleSupportedEndpointTypes.length > 0
                         }
                         currentType={currentType}
+                        governed={governedEndpointSummary}
+                        legacyGovernedBlocks={legacyGovernedOverrideBlocks(
+                          currentType,
+                          parseChannelOtherSettings(currentSettings)
+                            .supported_endpoint_types
+                        )}
                         onEditRoutes={() => setAdvancedCustomEditorOpen(true)}
                       />
                     </div>
@@ -2929,19 +2988,26 @@ export function ChannelMutateDrawer({
                               {t('Manual endpoint override (optional)')}
                             </FormLabel>
                             <FormDescription>
-                              {t(
-                                'Only needed when the upstream supports fewer endpoints than the channel type. When set, it replaces the automatic list.'
-                              )}
+                              {governedEndpointSummary
+                                ? t(
+                                    'Only needed when the upstream supports fewer of the other endpoints than the channel type. Chat Completions, Responses and Anthropic Messages are not affected; use Upstream Protocols for them.'
+                                  )
+                                : t(
+                                    'Only needed when the upstream supports fewer endpoints than the channel type. When set, it replaces the automatic list.'
+                                  )}
                             </FormDescription>
                             <FormControl>
                               <MultiSelect
-                                options={REQUEST_ENDPOINT_TYPE_OPTIONS.map(
-                                  (option) => ({
-                                    ...option,
-                                    label: t(option.label),
-                                  })
+                                options={endpointOverrideOptions(
+                                  currentType
+                                ).map((option) => ({
+                                  ...option,
+                                  label: t(option.label),
+                                }))}
+                                selected={visibleEndpointOverride(
+                                  currentType,
+                                  field.value
                                 )}
-                                selected={field.value || []}
                                 onChange={field.onChange}
                                 placeholder={t('Select supported endpoints')}
                               />
@@ -3202,6 +3268,33 @@ export function ChannelMutateDrawer({
                         />
                       )}
 
+                      {currentType === CHANNEL_TYPE_OLLAMA && (
+                        <FormField
+                          control={form.control}
+                          name='ollama_openai_chat'
+                          render={({ field }) => (
+                            <FormItem className='flex items-center justify-between px-4 py-3'>
+                              <div className='space-y-0.5'>
+                                <FormLabel>
+                                  {t('Use OpenAI-compatible Ollama chat API')}
+                                </FormLabel>
+                                <FormDescription>
+                                  {t(
+                                    'Send chat completions to the OpenAI-compatible /v1/chat/completions instead of the native Ollama /api/chat'
+                                  )}
+                                </FormDescription>
+                              </div>
+                              <FormControl>
+                                <Switch
+                                  checked={field.value === true}
+                                  onCheckedChange={field.onChange}
+                                />
+                              </FormControl>
+                            </FormItem>
+                          )}
+                        />
+                      )}
+
                       <FormField
                         control={form.control}
                         name='thinking_to_content'
@@ -3239,9 +3332,22 @@ export function ChannelMutateDrawer({
                             <FormControl>
                               <Switch
                                 checked={field.value}
-                                onCheckedChange={field.onChange}
+                                onCheckedChange={(checked) => {
+                                  // Turning passthrough on needs an explicit acknowledgement.
+                                  if (checked)
+                                    setBodyPassthroughWarningOpen(true)
+                                  else field.onChange(false)
+                                }}
                               />
                             </FormControl>
+                            <PassthroughWarningDialog
+                              open={bodyPassthroughWarningOpen}
+                              onOpenChange={setBodyPassthroughWarningOpen}
+                              handleConfirm={() => {
+                                field.onChange(true)
+                                setBodyPassthroughWarningOpen(false)
+                              }}
+                            />
                           </FormItem>
                         )}
                       />

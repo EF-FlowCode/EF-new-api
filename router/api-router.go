@@ -27,6 +27,8 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/status", controller.GetStatus)
 		apiRouter.GET("/uptime/status", controller.GetUptimeKumaStatus)
 		apiRouter.GET("/models", middleware.UserAuth(), controller.DashboardListModels)
+		apiRouter.POST("/model-catalog/resolve", middleware.UserAuth(), controller.ResolveModelCatalog)
+		apiRouter.GET("/model-catalog/assets/:id", controller.GetModelCatalogAsset)
 		apiRouter.GET("/status/test", middleware.AdminAuth(), controller.TestStatus)
 		apiRouter.GET("/notice", controller.GetNotice)
 		apiRouter.GET("/user-agreement", controller.GetUserAgreement)
@@ -355,10 +357,13 @@ func SetApiRouter(router *gin.Engine) {
 		channelRoute := apiRouter.Group("/channel")
 		channelRoute.Use(middleware.AdminAuth())
 		{
+			channelRoute.GET("/priority/order", controller.GetChannelPriorityOrder)
+			channelRoute.POST("/priority/reorder", controller.ReorderChannelPriority)
 			channelRoute.GET("/", controller.GetAllChannels)
 			channelRoute.GET("/search", controller.SearchChannels)
 			channelRoute.GET("/models", controller.ChannelListModels)
 			channelRoute.GET("/models_enabled", controller.EnabledListModels)
+			channelRoute.GET("/default_base_urls", controller.GetChannelDefaultBaseURLs)
 			channelRoute.GET("/:id", controller.GetChannel)
 			channelRoute.POST("/:id/key", middleware.RootAuth(), middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.SecureVerificationRequired(), controller.GetChannelKey)
 			channelRoute.GET("/test", controller.TestAllChannels)
@@ -375,6 +380,9 @@ func SetApiRouter(router *gin.Engine) {
 			channelRoute.POST("/batch", controller.DeleteChannelBatch)
 			channelRoute.POST("/fix", controller.FixChannelsAbilities)
 			channelRoute.GET("/fetch_models/:id", controller.FetchUpstreamModels)
+			// vLLM / SGLang inference server health, version, models and metrics.
+			channelRoute.GET("/:id/vllm/status", controller.GetVLLMChannelStatus)
+			channelRoute.GET("/:id/sglang/status", controller.GetSGLangChannelStatus)
 			channelRoute.POST("/fetch_models", middleware.RootAuth(), controller.FetchModels)
 			channelRoute.POST("/codex/oauth/start", controller.StartCodexOAuth)
 			channelRoute.POST("/codex/oauth/complete", controller.CompleteCodexOAuth)
@@ -473,14 +481,17 @@ func SetApiRouter(router *gin.Engine) {
 		logRoute.GET("/self", middleware.UserAuth(), middleware.SearchRateLimitWithMark("SR"), middleware.UserConcurrencyLimit("log-self", 3), controller.GetUserLogs)
 		// eflow: 普通用户自助导出使用日志（报账明细，ZIP 双 CSV）。
 		// 导出是一次取最多 10w 行，并发上限收紧到 1（同一时刻每用户只准开一个导出）。
-		logRoute.GET("/self/export", middleware.UserAuth(), middleware.SearchRateLimitWithMark("SRX"), middleware.UserConcurrencyLimit("log-self-export", 1), controller.ExportUserLogs)
+		// 另有全站上限：自助导出与管理员导出合计同时最多 2 个在跑（与离线导出的全局并发各自独立），
+		// 防止很多用户同时各开一个导出把内存和数据库顶高。挂在每用户上限之后，被每用户上限挡下的请求不占全站名额。
+		logExportGlobalLimit := middleware.GlobalConcurrencyLimit("log-export-global", 2)
+		logRoute.GET("/self/export", middleware.UserAuth(), middleware.SearchRateLimitWithMark("SRX"), middleware.UserConcurrencyLimit("log-self-export", 1), logExportGlobalLimit, controller.ExportUserLogs)
 		// eflow: 离线导出——后台异步跑（最多 30w 行）+ 把 ZIP 发到邮箱，避免大区间同步导出卡死。
 		// 入队很轻，真正的并发控制在任务级锁（见 controller/log_export_async.go），这里只用 SRX 防刷。
 		logRoute.GET("/self/export-async", middleware.UserAuth(), middleware.SearchRateLimitWithMark("SRX"), controller.ExportUserLogsAsync)
 		logRoute.GET("/self/search", middleware.UserAuth(), middleware.SearchRateLimitWithMark("SRQ"), controller.SearchUserLogs)
 		// eflow: 超级管理员导出指定用户日志（user_id 必填，仅 root），格式与用户自助导出一致；
 		// 同步导出同样限流 + 单并发，离线导出发到发起人自己的邮箱。
-		logRoute.GET("/export", middleware.RootAuth(), middleware.SearchRateLimitWithMark("SRX"), middleware.UserConcurrencyLimit("log-admin-export", 1), controller.ExportLogsForUser)
+		logRoute.GET("/export", middleware.RootAuth(), middleware.SearchRateLimitWithMark("SRX"), middleware.UserConcurrencyLimit("log-admin-export", 1), logExportGlobalLimit, controller.ExportLogsForUser)
 		logRoute.GET("/export-async", middleware.RootAuth(), middleware.SearchRateLimitWithMark("SRX"), controller.ExportLogsForUserAsync)
 
 		// eflow: 认证与安全审计（登录、安全操作、管理写操作、访问令牌调用）。审计记录永久保留，无删除接口。
@@ -535,6 +546,12 @@ func SetApiRouter(router *gin.Engine) {
 		modelsRoute := apiRouter.Group("/models")
 		modelsRoute.Use(middleware.AdminAuth())
 		{
+			modelsRoute.GET("/catalog", controller.GetModelCatalog)
+			modelsRoute.PUT("/catalog", controller.UpdateModelCatalog)
+			modelsRoute.GET("/catalog/audit", controller.AuditModelCatalog)
+			modelsRoute.POST("/catalog/resolve", controller.PreviewModelCatalog)
+			modelsRoute.POST("/catalog/preview", controller.PreviewModelCatalogDocument)
+			modelsRoute.GET("/catalog/source-preview", controller.PreviewModelCatalogSource)
 			modelsRoute.GET("/sync_upstream/preview", controller.SyncUpstreamPreview)
 			modelsRoute.POST("/sync_upstream", controller.SyncUpstreamModels)
 			modelsRoute.GET("/missing", controller.GetMissingModels)

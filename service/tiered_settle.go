@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 
+	"eflow.local/new-api/common"
 	"eflow.local/new-api/dto"
 	"eflow.local/new-api/pkg/billingexpr"
 	relaycommon "eflow.local/new-api/relay/common"
@@ -33,6 +34,7 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 	cr := float64(usage.PromptTokensDetails.CachedTokens)
 	cc5m := float64(usage.PromptTokensDetails.CacheCreationTokensTotal())
 	cc1h := float64(0)
+	cc12h := float64(0)
 
 	if usage.UsageSemantic == "anthropic" {
 		// Upstreams may report the cache-write total without a full 5m/1h
@@ -47,6 +49,11 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 	}
 
 	img := float64(usage.PromptTokensDetails.ImageTokens)
+	imgCR := imageCacheReadTokens(usage, isClaudeUsageSemantic, usedVars)
+	// The image cache subset leaves both the aggregate cache and the image
+	// input so the three categories do not overlap.
+	cr -= imgCR
+	img -= imgCR
 	ai := float64(usage.PromptTokensDetails.AudioTokens)
 	imgO := float64(usage.CompletionTokenDetails.ImageTokens)
 	ao := float64(usage.CompletionTokenDetails.AudioTokens)
@@ -63,6 +70,14 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 		if usedVars["cr"] {
 			p -= cr
 		}
+		// OpenAI 12h cache writes are a subset of the cache-write total. They
+		// leave cc only when the expression prices cc12h; otherwise they stay
+		// in cc at the cc price, the same as before cc12h existed.
+		if usedVars["cc12h"] {
+			cc12h = float64(usage.PromptTokensDetails.CacheWrite12hTokens())
+			cc5m -= cc12h
+			p -= cc12h
+		}
 		if usedVars["cc"] {
 			p -= cc5m
 		}
@@ -71,6 +86,9 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 		}
 		if usedVars["img"] {
 			p -= img
+		}
+		if usedVars["img_cr"] {
+			p -= imgCR
 		}
 		if usedVars["ai"] {
 			p -= ai
@@ -111,17 +129,56 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 	}
 
 	return billingexpr.TokenParams{
-		P:    p,
-		C:    c,
-		Len:  inputLen,
-		CR:   cr,
-		CC:   cc5m,
-		CC1h: cc1h,
-		Img:  img,
-		ImgO: imgO,
-		AI:   ai,
-		AO:   ao,
+		P:     p,
+		C:     c,
+		Len:   inputLen,
+		CR:    cr,
+		CC:    cc5m,
+		CC1h:  cc1h,
+		CC12h: cc12h,
+		Img:   img,
+		ImgCR: imgCR,
+		ImgO:  imgO,
+		AI:    ai,
+		AO:    ao,
 	}
+}
+
+// imageCacheReadTokens returns the cached image tokens an expression pricing
+// img_cr bills separately (upstream f362c7c51). Without a valid per-modality
+// breakdown it returns 0 and the aggregate cache keeps its usual price; an
+// expression that does not reference img_cr is never affected.
+func imageCacheReadTokens(usage *dto.Usage, isClaudeUsageSemantic bool, usedVars map[string]bool) float64 {
+	if !usedVars["img_cr"] || isClaudeUsageSemantic {
+		return 0
+	}
+	details := usage.PromptTokensDetails.CachedTokensDetails
+	if details == nil || details.ImageTokens == nil {
+		return 0
+	}
+	cachedImage := *details.ImageTokens
+	cached := usage.PromptTokensDetails.CachedTokens
+	image := usage.PromptTokensDetails.ImageTokens
+	valid := cachedImage >= 0 && cached >= cachedImage && image >= cachedImage &&
+		cached <= usage.PromptTokens && image <= usage.PromptTokens-(cached-cachedImage)
+	if valid {
+		remaining := cached - cachedImage
+		for _, count := range []*int{details.TextTokens, details.AudioTokens} {
+			if count == nil {
+				continue
+			}
+			if *count < 0 || *count > remaining {
+				valid = false
+				break
+			}
+			remaining -= *count
+		}
+	}
+	if !valid {
+		common.SysError("invalid image cache token breakdown; using aggregate cache billing")
+		return 0
+	}
+	return float64(cachedImage)
 }
 
 // refreshTieredBillingGroup refreshes only the routing-dependent part of a
@@ -146,7 +203,24 @@ func refreshTieredBillingGroup(relayInfo *relaycommon.RelayInfo) (*billingexpr.B
 	}
 	snap.GroupRatio = groupRatio
 	snap.EstimatedQuotaAfterGroup = estimatedQuota
+	// eflow: the reservation target follows the group too. One that cannot be
+	// represented is dropped; it must not fail a retry the estimate accepts.
+	snap.ReserveQuotaAfterGroup = 0
+	if snap.ReserveQuotaBeforeGroup > snap.EstimatedQuotaBeforeGroup {
+		if reserveQuota, err := billingexpr.QuotaRoundStrict(snap.ReserveQuotaBeforeGroup * groupRatio); err == nil && reserveQuota > estimatedQuota {
+			snap.ReserveQuotaAfterGroup = reserveQuota
+		}
+	}
 	return snap, nil
+}
+
+// tieredReserveTarget is the amount to reserve for a tiered request: the
+// estimate, or the larger target that assumes the default output tokens.
+func tieredReserveTarget(snap *billingexpr.BillingSnapshot) int {
+	if snap.ReserveQuotaAfterGroup > snap.EstimatedQuotaAfterGroup {
+		return snap.ReserveQuotaAfterGroup
+	}
+	return snap.EstimatedQuotaAfterGroup
 }
 
 // PrepareTieredBillingForSelectedGroup refreshes group-dependent billing
@@ -173,8 +247,11 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 	// FreeModel describes whether pre-consume was skipped at pricing time. Once
 	// a retry selects a paid group, downstream billing must see the paid state.
 	relayInfo.PriceData.FreeModel = false
+	// eflow: the estimate is what the selected group requires, exactly as
+	// before. The target above it (default output tokens for a request without
+	// max_tokens) is reserved as far as the balance allows and never rejects.
 	if relayInfo.Billing == nil {
-		return PreConsumeBilling(c, snap.EstimatedQuotaAfterGroup, relayInfo)
+		return PreConsumeBillingWithFloor(c, tieredReserveTarget(snap), snap.EstimatedQuotaAfterGroup, relayInfo)
 	}
 	if err := relayInfo.Billing.Reserve(snap.EstimatedQuotaAfterGroup); err != nil {
 		var apiErr *types.NewAPIError
@@ -182,6 +259,9 @@ func PrepareTieredBillingForSelectedGroup(c *gin.Context, relayInfo *relaycommon
 			return apiErr
 		}
 		return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
+	}
+	if session, ok := relayInfo.Billing.(*BillingSession); ok {
+		session.ReserveBestEffort(tieredReserveTarget(snap))
 	}
 	relayInfo.FinalPreConsumedQuota = relayInfo.Billing.GetPreConsumedQuota()
 	return nil

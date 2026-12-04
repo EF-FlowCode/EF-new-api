@@ -43,6 +43,12 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
+	// eflow: 原样转发的 Chat 协议路由不经 Claude 转换，这里统一去掉新一代 Claude 不收的采样参数
+	if claudeSamplingRejected(info) {
+		request.Temperature = nil
+		request.TopP = nil
+		request.TopK = nil
+	}
 
 	includeUsage := true
 	// 判断用户是否需要返回使用情况
@@ -109,7 +115,14 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 				logger.LogDebug(c, "requestBody: %s", debugBytes)
 			}
 		}
-		requestBody = common.NewReplayableBodyReader(storage)
+		body, closer, err := passThroughRequestBody(info, storage)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeReadRequestBodyFailed, types.ErrOptionWithSkipRetry())
+		}
+		if closer != nil {
+			defer closer.Close()
+		}
+		requestBody = body
 	} else {
 		convertedRequest, err := adaptor.ConvertOpenAIRequest(c, info, request)
 		if err != nil {

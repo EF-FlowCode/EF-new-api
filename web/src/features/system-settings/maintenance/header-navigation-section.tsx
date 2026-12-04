@@ -14,6 +14,7 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Switch } from '@/components/ui/switch'
+import { SettingsSaveButton } from '../components/settings-save-button'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
 import {
@@ -104,7 +105,8 @@ export function HeaderNavigationSection({
   }
 
   const resetToDefault = () => {
-    form.reset(toFormValues(HEADER_NAV_DEFAULT))
+    // 保留已保存的值作为表单默认值：恢复出厂默认后算作未保存的修改，保存按钮可点
+    form.reset(toFormValues(HEADER_NAV_DEFAULT), { keepDefaultValues: true })
   }
 
   const modules: Array<{
@@ -227,9 +229,7 @@ export function HeaderNavigationSection({
             <Button type='button' variant='outline' onClick={resetToDefault}>
               {t('Reset to default')}
             </Button>
-            <Button type='submit' disabled={updateOption.isPending}>
-              {updateOption.isPending ? t('Saving...') : t('Save navigation')}
-            </Button>
+            <SettingsSaveButton isSaving={updateOption.isPending} />
           </div>
         </form>
       </Form>

@@ -161,6 +161,23 @@ func GetChannelBaseURL(channelType int) string {
 	return ChannelBaseURLs[channelType]
 }
 
+// DefaultChannelBaseURLs returns every channel type that has a built-in
+// default base URL. The channel editor shows them as base URL placeholders.
+func DefaultChannelBaseURLs() map[int]string {
+	baseURLs := make(map[int]string, len(ChannelBaseURLs)+len(eflowChannelBaseURLs))
+	for channelType, baseURL := range ChannelBaseURLs {
+		if baseURL != "" {
+			baseURLs[channelType] = baseURL
+		}
+	}
+	for channelType, baseURL := range eflowChannelBaseURLs {
+		if baseURL != "" {
+			baseURLs[channelType] = baseURL
+		}
+	}
+	return baseURLs
+}
+
 var ChannelTypeNames = map[int]string{
 	ChannelTypeUnknown:        "Unknown",
 	ChannelTypeOpenAI:         "OpenAI",

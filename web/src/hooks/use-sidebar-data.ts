@@ -157,8 +157,11 @@ export function useSidebarData(): SidebarData {
             icon: Receipt,
           },
           {
+            // 「个人」组里的入口固定只看自己：管理员从这里进也不会变成全站视图，
+            // 全站审计日志在管理工作区的「日志与风控」。
             title: t('Audit Logs'),
             url: '/audit-logs',
+            search: { scope: 'self' },
             icon: ScrollText,
           },
           {

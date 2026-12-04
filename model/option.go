@@ -577,6 +577,11 @@ func optionValuesForUpdate(tx *gorm.DB) (map[string]string, error) {
 }
 
 func validateOptionValues(values map[string]string) error {
+	if raw, ok := values[ModelCatalogOption]; ok {
+		if err := ValidateModelCatalog(raw); err != nil {
+			return err
+		}
+	}
 	for key, value := range values {
 		if err := validateConfigOption(key, value); err != nil {
 			return fmt.Errorf("invalid option %s: %w", key, err)
@@ -1282,6 +1287,18 @@ func validateConfigOption(key, value string) error {
 		if err := validateIntegerRange(key, value, 0, operation_setting.MaxResponseHeaderTimeoutSeconds); err != nil {
 			return err
 		}
+	case "runtime_limit_setting.upstream_usage_grace_seconds":
+		if err := validateIntegerRange(key, value, 0, operation_setting.MaxUpstreamUsageGraceSeconds); err != nil {
+			return err
+		}
+	case "runtime_limit_setting.download_timeout_seconds":
+		if err := validateIntegerRange(key, value, 0, operation_setting.MaxDownloadTimeoutSeconds); err != nil {
+			return err
+		}
+	case "runtime_limit_setting.pre_consume_default_output_tokens":
+		if err := validateIntegerRange(key, value, 0, operation_setting.MaxPreConsumeDefaultOutputTokens); err != nil {
+			return err
+		}
 	case "performance_setting.disk_cache_threshold_mb":
 		if err := validateIntegerRange(key, value, 1, 0); err != nil {
 			return err
@@ -1438,6 +1455,9 @@ func validateIntegerRange(key, value string, minimum, maximum int) error {
 }
 
 func isPricingOptionKey(key string) bool {
+	if key == ModelCatalogOption {
+		return true
+	}
 	switch key {
 	case "ModelRatio", "CompletionRatio", "ModelPrice", "CacheRatio", "CreateCacheRatio", "ImageRatio", "BatchInputRatio", "AudioRatio", "AudioCompletionRatio", "GroupRatio", "GroupGroupRatio", PricingGroupEndpointOverridesOption, ModelContextWindowsOption:
 		return true

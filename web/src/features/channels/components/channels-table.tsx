@@ -10,8 +10,10 @@ import {
   type VisibilityState,
   type ExpandedState,
   type Row,
+  type ColumnDef,
 } from '@tanstack/react-table'
 import { useMediaQuery } from '@/hooks'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
@@ -41,6 +43,8 @@ import {
   CHANNEL_STATUS,
   CHANNEL_STATUS_OPTIONS,
 } from '../constants'
+import { useChannelPriorityDrag } from '../hooks/use-channel-priority-drag'
+import { useChannelPriorityOrder } from '../hooks/use-channel-priority-order'
 import {
   channelsQueryKeys,
   aggregateChannelsByTag,
@@ -52,6 +56,16 @@ import {
   saveChannelColumnVisibility,
 } from '../lib'
 import type { Channel } from '../types'
+import {
+  ChannelPriorityContext,
+  type ChannelPriorityDragReason,
+} from './channel-priority-context'
+import {
+  ChannelPriorityHandle,
+  ChannelPriorityModeToggle,
+  ChannelPriorityStatus,
+} from './channel-priority-controls'
+import { ChannelPriorityDropHint } from './channel-priority-drop-hint'
 import { useChannelsColumns } from './channels-columns'
 import { useChannels } from './channels-provider'
 import { DataTableBulkActions } from './data-table-bulk-actions'
@@ -66,7 +80,13 @@ function isDisabledChannelRow(channel: Channel) {
 
 export function ChannelsTable() {
   const { t } = useTranslation()
-  const { enableTagMode, idSort, setCurrentRow, setOpen } = useChannels()
+  const {
+    enableTagMode,
+    idSort,
+    setCurrentRow,
+    setOpen,
+    priorityActionContainer,
+  } = useChannels()
   const isMobile = useMediaQuery('(max-width: 640px)')
 
   // Table state
@@ -272,8 +292,70 @@ export function ChannelsTable() {
     }
   }, [data])
 
+  // Priority drag ordering (upstream 5e9595190 / 5c31c1fa9). Only available on
+  // the desktop table when the list is ordered by priority and not grouped by tag.
+  const sortField = sorting[0]?.id ?? (idSort ? 'id' : 'priority')
+  const sortDesc = sorting[0]?.desc ?? true
+  const [reorderEnabled, setReorderEnabled] = useState(false)
+  const canReorder = sortField === 'priority' && !enableTagMode && !isMobile
+  // Leave drag mode when it stops being possible (adjusting state during render).
+  const [previousCanReorder, setPreviousCanReorder] = useState(canReorder)
+  if (previousCanReorder !== canReorder) {
+    setPreviousCanReorder(canReorder)
+    if (!canReorder) setReorderEnabled(false)
+  }
+  const reorderActive = reorderEnabled && canReorder
+  const reorderScope = JSON.stringify([
+    reorderActive,
+    sorting,
+    idSort,
+    enableTagMode,
+    columnFilters,
+    globalFilter,
+    pagination,
+    channels.map((channel) => [channel.id, channel.priority]),
+  ])
+  const priorityOrder = useChannelPriorityOrder({
+    channels,
+    desc: sortDesc,
+    scope: reorderScope,
+    enabled: reorderActive,
+  })
+  const drag = useChannelPriorityDrag({
+    items: channels,
+    desc: sortDesc,
+    enabled: reorderActive && !priorityOrder.saving && !isFetching,
+    scope: reorderScope,
+    begin: priorityOrder.begin,
+    select: priorityOrder.select,
+    commit: priorityOrder.commit,
+    cancel: priorityOrder.cancel,
+    previewStore: priorityOrder.previewStore,
+  })
+  let dragReason: ChannelPriorityDragReason = null
+  if (sortField !== 'priority') dragReason = 'sort'
+  else if (enableTagMode) dragReason = 'tag'
+  else if (priorityOrder.saving || isFetching) dragReason = 'busy'
+  const dragControls = useMemo(
+    () => ({ reason: dragReason, start: drag.start, keyDown: drag.keyDown }),
+    [dragReason, drag.start, drag.keyDown]
+  )
+
   // Columns configuration
-  const columns = useChannelsColumns()
+  const baseColumns = useChannelsColumns()
+  const columns: ColumnDef<Channel>[] = reorderActive
+    ? [
+        {
+          id: 'reorder',
+          header: '',
+          size: 40,
+          enableSorting: false,
+          enableHiding: false,
+          cell: ({ row }) => <ChannelPriorityHandle id={row.original.id} />,
+        },
+        ...baseColumns,
+      ]
+    : baseColumns
 
   useEffect(() => {
     saveChannelColumnVisibility(columnVisibility)
@@ -281,7 +363,7 @@ export function ChannelsTable() {
 
   // React Table instance
   const table = useReactTable({
-    data: channels,
+    data: priorityOrder.items,
     columns,
     pageCount: Math.ceil(totalCount / pagination.pageSize),
     state: {
@@ -384,7 +466,22 @@ export function ChannelsTable() {
   ]
 
   return (
-    <>
+    <ChannelPriorityContext.Provider value={dragControls}>
+      {priorityActionContainer &&
+        !isMobile &&
+        createPortal(
+          <ChannelPriorityModeToggle
+            active={reorderActive}
+            reason={dragReason}
+            onChange={() => setReorderEnabled((value) => !value)}
+          />,
+          priorityActionContainer
+        )}
+      <ChannelPriorityDropHint
+        container={drag.feedbackContainer}
+        order={priorityOrder}
+        channels={channels}
+      />
       <div className='space-y-3 sm:space-y-4'>
         <div className='grid grid-cols-2 gap-2 lg:grid-cols-4'>
           {[
@@ -491,7 +588,11 @@ export function ChannelsTable() {
             }
           />
         ) : (
-          <>
+          <div
+            ref={drag.root}
+            {...drag.rootEvents}
+            className='space-y-3 data-[priority-dragging=true]:select-none sm:space-y-4 data-[priority-dragging=true]:[&_[data-sortable-id]]:pointer-events-none'
+          >
             <div
               className={cn(
                 'overflow-hidden rounded-md border transition-opacity duration-150',
@@ -533,6 +634,7 @@ export function ChannelsTable() {
                     table.getRowModel().rows.map((row) => (
                       <TableRow
                         key={row.id}
+                        data-sortable-id={row.id}
                         data-state={row.getIsSelected() && 'selected'}
                         tabIndex={
                           isTagAggregateRow(row.original) ? undefined : 0
@@ -571,7 +673,10 @@ export function ChannelsTable() {
                         )}
                       >
                         {row.getVisibleCells().map((cell) => (
-                          <TableCell key={cell.id}>
+                          <TableCell
+                            key={cell.id}
+                            data-column-id={cell.column.id}
+                          >
                             {flexRender(
                               cell.column.columnDef.cell,
                               cell.getContext()
@@ -585,13 +690,15 @@ export function ChannelsTable() {
               </Table>
             </div>
 
+            <ChannelPriorityStatus order={priorityOrder} />
+
             <DataTableBulkActions table={table} />
-          </>
+          </div>
         )}
       </div>
       <PageFooterPortal>
         <DataTablePagination table={table} />
       </PageFooterPortal>
-    </>
+    </ChannelPriorityContext.Provider>
   )
 }

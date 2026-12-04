@@ -366,6 +366,52 @@ func TestRequestOpenAI2ClaudeMessage_ClaudeOpus47DropsSamplingParameters(t *test
 	require.Nil(t, claudeRequest.TopK)
 }
 
+func TestRequestOpenAI2ClaudeMessage_NewClaudeGenerationsDropSamplingParameters(t *testing.T) {
+	for _, model := range []string{"claude-opus-4-8", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"} {
+		t.Run(model, func(t *testing.T) {
+			claudeRequest, err := convertOpenAIRequestToClaudeForTest(dto.GeneralOpenAIRequest{
+				Model:       model,
+				Temperature: commonPointer(0.7),
+				TopP:        commonPointer(1.0),
+				TopK:        commonPointer(40),
+				Messages:    []dto.Message{{Role: "user", Content: "hello"}},
+			})
+			require.NoError(t, err)
+			require.Equal(t, model, claudeRequest.Model)
+			require.Nil(t, claudeRequest.Temperature)
+			require.Nil(t, claudeRequest.TopP)
+			require.Nil(t, claudeRequest.TopK)
+		})
+	}
+}
+
+func TestRequestOpenAI2ClaudeMessage_NewClaudeThinkingSuffixUsesAdaptive(t *testing.T) {
+	claudeRequest, err := convertOpenAIRequestToClaudeForTest(dto.GeneralOpenAIRequest{
+		Model:       "claude-sonnet-5-5-thinking",
+		Temperature: commonPointer(0.7),
+		Messages:    []dto.Message{{Role: "user", Content: "hello"}},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "claude-sonnet-5-5", claudeRequest.Model)
+	require.NotNil(t, claudeRequest.Thinking)
+	require.Equal(t, "adaptive", claudeRequest.Thinking.Type)
+	require.Nil(t, claudeRequest.Thinking.BudgetTokens)
+	require.Nil(t, claudeRequest.Temperature)
+}
+
+func TestRequestOpenAI2ClaudeMessage_OlderClaudeKeepsSamplingParameters(t *testing.T) {
+	claudeRequest, err := convertOpenAIRequestToClaudeForTest(dto.GeneralOpenAIRequest{
+		Model:       "claude-sonnet-4-6",
+		Temperature: commonPointer(0.7),
+		TopP:        commonPointer(0.9),
+		Messages:    []dto.Message{{Role: "user", Content: "hello"}},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, claudeRequest.Temperature)
+	require.Equal(t, 0.7, *claudeRequest.Temperature)
+	require.NotNil(t, claudeRequest.TopP)
+}
+
 func TestRequestOpenAI2ClaudeMessage_ClaudeOpus48ThinkingUsesAdaptiveHighEffort(t *testing.T) {
 	request := dto.GeneralOpenAIRequest{
 		Model:       "claude-opus-4-8-thinking",

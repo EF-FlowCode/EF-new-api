@@ -1,5 +1,7 @@
 // 拆出来满足 react-refresh/only-export-components——shared.tsx 只导出组件，
 // 这边放常量和纯工具函数。
+import { USER_STATUS } from '@/features/users/constants'
+import type { EnforcementCounter, RiskSubject } from '../types'
 
 export const RISK_METRIC_DEFINITIONS: Array<{
   label: string
@@ -62,14 +64,21 @@ export function riskScopeLabel(scope: string): string {
   return 'API key'
 }
 
-export function formatRiskTime(unixSec: number | undefined): string {
-  if (!unixSec) return '—'
-  return new Date(unixSec * 1000).toLocaleString([], {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  })
+/**
+ * 主体能否解封：必须正处于封禁状态，并且带分组。
+ * 后端按（主体，分组）清除封禁、分组必填，分组为空的旧数据无法经该接口解封。
+ */
+export function canUnblockSubject(subject: RiskSubject): boolean {
+  return subject.status === 'blocked' && Boolean(subject.group?.trim())
+}
+
+/**
+ * 用户当前是否处于执行层的自动封禁：账号被禁用，并且禁用来自自动封禁。
+ * 管理员手动禁用的账号（没有自动封禁时间）不算，按这里的“解除封禁”会把它误启用。
+ */
+export function isEnforcementBanned(counter: EnforcementCounter): boolean {
+  return (
+    counter.status === USER_STATUS.DISABLED &&
+    (counter.enforcement_auto_banned_at ?? 0) > 0
+  )
 }

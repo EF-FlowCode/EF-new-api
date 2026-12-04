@@ -81,9 +81,23 @@ type streamResponseWriter struct {
 	gin.ResponseWriter
 	budget         StreamWriteBudget
 	payloadWritten atomic.Bool
+	// request is the client request this writer serves; nil in tests that
+	// build the writer directly.
+	request *gin.Context
+}
+
+// usageGrace reports that the client is gone while the upstream stream is
+// still read for its usage. Output is dropped then: handlers that write
+// directly (protocol bridges, passthrough) keep parsing instead of failing on
+// a dead connection.
+func (w *streamResponseWriter) usageGrace() bool {
+	return w.request != nil && relaycommon.UsageGraceActive(w.request)
 }
 
 func (w *streamResponseWriter) Write(p []byte) (int, error) {
+	if w.usageGrace() {
+		return len(p), nil
+	}
 	if len(p) > 0 {
 		w.payloadWritten.Store(true)
 	}
@@ -91,6 +105,9 @@ func (w *streamResponseWriter) Write(p []byte) (int, error) {
 }
 
 func (w *streamResponseWriter) WriteString(s string) (int, error) {
+	if w.usageGrace() {
+		return len(s), nil
+	}
 	if len(s) > 0 {
 		w.payloadWritten.Store(true)
 	}
@@ -116,6 +133,26 @@ func (w *streamResponseWriter) PayloadWritten() bool {
 // Unwrap lets http.ResponseController reach the connection.
 func (w *streamResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
+}
+
+// waitUpstreamUsage waits, after the client left, for the upstream stream to
+// end within the usage grace. It reports whether the stream ended by itself
+// (the workers set its end reason); false means there is no grace, it ran out
+// or the stream went idle, and the caller ends the stream as client-gone.
+func waitUpstreamUsage(c *gin.Context, info *relaycommon.RelayInfo, stopChan <-chan bool, idle *time.Ticker) bool {
+	graceCtx, ok := relaycommon.UsageGraceContext(c)
+	if !ok {
+		return false
+	}
+	logger.LogInfo(c, fmt.Sprintf("client left mid-stream; reading upstream for its usage, received=%d", info.ReceivedResponseCount))
+	select {
+	case <-stopChan:
+		return true
+	case <-graceCtx.Done():
+		return false
+	case <-idle.C:
+		return false
+	}
 }
 
 func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
@@ -308,6 +345,20 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				return false
 			}
 		}
+		// eflow: the upstream request runs under the client request context, so a
+		// client disconnect also aborts the body read from the transport side.
+		// The scanner may then hand back a truncated last line (and the
+		// assembler a truncated event); dropping it keeps a half-written JSON
+		// event from failing a stream that must settle what was delivered.
+		// During the usage grace the upstream call is still alive, so nothing
+		// is truncated yet and the stream keeps being read.
+		clientGone := func() bool {
+			if !requestContextDone(c) || relaycommon.UsageGraceActive(c) {
+				return false
+			}
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, c.Request.Context().Err())
+			return true
+		}
 		for scanner.Scan() {
 			// 检查是否需要停止
 			select {
@@ -316,6 +367,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			case <-ctx.Done():
 				return
 			default:
+			}
+			if clientGone() {
+				return
 			}
 
 			data := scanner.Text()
@@ -344,6 +398,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			}
 		}
 
+		if ctx.Err() == nil && clientGone() {
+			return
+		}
 		// Closing the upstream body after a terminal event deliberately interrupts
 		// a blocked read. That cleanup error must not turn a valid response into failure.
 		if err := scanner.Err(); err != nil && ctx.Err() == nil {
@@ -359,15 +416,20 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	})
 
 	// 主循环等待完成或超时
+	usageDrained := false
 	select {
 	case <-ticker.C:
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, nil)
 	case <-stopChan:
 		// EndReason already set by the goroutine that triggered stopChan
 	case <-c.Request.Context().Done():
-		// 客户端断开：立即 cleanup 关闭上游 resp.Body，解除 scanner 阻塞并让上游停止生成，
-		// 避免为已放弃的请求继续消费上游 token。
-		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, c.Request.Context().Err())
+		// 客户端断开。eflow: 上游请求在宽限期内仍然存活（relaycommon.ClientRequestContext），
+		// 这段时间只读不写，等上游的结束帧和 usage：等到了就按真实用量正常结算；
+		// 宽限期结束仍没等到，再关闭上游、按已收到的内容估算结算。
+		usageDrained = waitUpstreamUsage(c, info, stopChan, ticker)
+		if !usageDrained {
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, c.Request.Context().Err())
+		}
 	}
 
 	cleanup()
@@ -377,8 +439,14 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	if sr.done {
 		info.StreamStatus.ReconcileDeliveredCompletion()
 	}
+	if usageDrained && info.StreamStatus.IsNormalEnd() {
+		logger.LogInfo(c, fmt.Sprintf("client left before the stream ended; upstream finished within the usage grace, settling on its usage: %s, received=%d", info.StreamStatus.Summary(), info.ReceivedResponseCount))
+	}
 	if info.StreamStatus.IsNormalEnd() && !info.StreamStatus.HasErrors() {
 		logger.LogInfo(c, fmt.Sprintf("stream ended: %s", info.StreamStatus.Summary()))
+	} else if info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone && !info.StreamStatus.HasErrors() {
+		// eflow: the client left (499); not an upstream fault.
+		logger.LogWarn(c, fmt.Sprintf("stream ended by client: %s, received=%d", info.StreamStatus.Summary(), info.ReceivedResponseCount))
 	} else {
 		logger.LogError(c, fmt.Sprintf("stream ended: %s, received=%d", info.StreamStatus.Summary(), info.ReceivedResponseCount))
 	}
