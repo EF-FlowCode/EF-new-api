@@ -16,6 +16,7 @@ const (
 	CapabilityJSONClone      = "json-clone@1"
 	CapabilitySubmitSSEDelta = "submit-sse-delta@1"
 	MaxJSONToolBytes         = 1 << 20
+	maxJSONCloneBytes        = 4 << 20 // utils.json.clone 单次克隆预算，大于插件状态上限
 	maxJSONToolDepth         = 32
 	maxJSONToolNodes         = 32768
 	maxJSONChanges           = 256

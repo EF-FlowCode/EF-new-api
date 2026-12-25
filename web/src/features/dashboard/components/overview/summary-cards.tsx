@@ -1,37 +1,28 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { CreditCard, History, Info, RefreshCw } from 'lucide-react'
+import {
+  Activity,
+  CreditCard,
+  History,
+  RefreshCw,
+  RotateCcw,
+  TrendingUp,
+  Wallet,
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
-import {
-  formatQuotaWithCurrency,
-  getCurrencyLabel,
-  isCurrencyDisplayEnabled,
-} from '@/lib/currency'
-import { formatNumber } from '@/lib/format'
+import { numberStat, quotaStat } from '@/lib/stat-value'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
-import { Skeleton } from '@/components/ui/skeleton'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
+import { StatGroup } from '@/components/stat-group'
 import { getAccountSummary } from '../../api'
-import { useSummaryCardsConfig } from '../../hooks/use-dashboard-config'
 import { PersonalRefundDialog } from './personal-refund-dialog'
 
-const formatAmount = (quota: number) =>
-  formatQuotaWithCurrency(quota, {
-    digitsLarge: 2,
-    digitsSmall: 4,
-    abbreviate: false,
-  })
-
 export function SummaryCards() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  // 货币设置变化时重新渲染金额
   useSystemConfigStore((state) => state.config.currency)
   const userId = useAuthStore((state) => state.auth.user?.id)
   const [historyOpen, setHistoryOpen] = useState(false)
@@ -44,15 +35,7 @@ export function SummaryCards() {
     retry: false,
   })
   const data = summary.data
-  const items = useSummaryCardsConfig({
-    remainDisplay: data ? formatAmount(data.quota) : '--',
-    usedDisplay: data ? formatAmount(data.used_quota) : '--',
-    netDisplay: data ? formatAmount(data.net_used_quota) : '--',
-    refundDisplay: data ? formatAmount(data.refunded_quota) : '--',
-    requestCountDisplay: data ? formatNumber(data.request_count) : '--',
-    currencyLabel: getCurrencyLabel(),
-    currencyEnabled: isCurrencyDisplayEnabled(),
-  })
+  const locale = i18n.language
 
   return (
     <section
@@ -60,33 +43,27 @@ export function SummaryCards() {
       className='flex min-w-0 flex-col gap-3'
     >
       <div className='flex flex-wrap items-center justify-between gap-2'>
-        <h3 className='text-sm font-medium'>{t('Account summary')}</h3>
-        <div className='flex items-center gap-1'>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                variant='ghost'
-                size='icon-sm'
-                aria-label={t('Refresh account summary')}
-                disabled={summary.isFetching}
-                onClick={() => void summary.refetch()}
-              >
-                <RefreshCw
-                  className={cn(summary.isFetching && 'animate-spin')}
-                />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t('Refresh account summary')}</TooltipContent>
-          </Tooltip>
+        <h2 className='text-sm font-medium'>{t('Account summary')}</h2>
+        <div className='flex flex-wrap items-center gap-2'>
           <Button
             variant='ghost'
+            size='icon-sm'
+            aria-label={t('Refresh account summary')}
+            title={t('Refresh account summary')}
+            disabled={summary.isFetching}
+            onClick={() => void summary.refetch()}
+          >
+            <RefreshCw className={cn(summary.isFetching && 'animate-spin')} />
+          </Button>
+          <Button
+            variant='outline'
             size='sm'
             onClick={() => setHistoryOpen(true)}
           >
             <History data-icon='inline-start' />
             {t('Refunds and returns')}
           </Button>
-          <Button variant='outline' size='sm' asChild>
+          <Button size='sm' asChild>
             <Link to='/wallet'>
               <CreditCard data-icon='inline-start' />
               {t('Recharge')}
@@ -94,50 +71,54 @@ export function SummaryCards() {
           </Button>
         </div>
       </div>
-      <dl className='grid min-w-0 grid-cols-2 border-y lg:grid-cols-4'>
-        {items.map((item, index) => {
-          const Icon = item.icon
-          return (
-            <div
-              key={item.key}
-              className={cn(
-                'flex min-h-32 min-w-0 flex-col gap-2 px-3 py-4 sm:px-5',
-                index % 2 === 1 && 'border-l',
-                index > 1 && 'border-t lg:border-t-0',
-                index === 2 && 'lg:border-l'
-              )}
-            >
-              <dt className='text-muted-foreground flex items-start gap-2 text-xs font-medium'>
-                <Icon className='size-4 shrink-0' />
-                <span>{item.title}</span>
-              </dt>
-              <dd className='min-h-8 text-2xl leading-8 font-semibold break-all tabular-nums'>
-                {summary.isPending ? (
-                  <Skeleton className='h-8 w-24 max-w-full' />
-                ) : (
-                  item.value
-                )}
-              </dd>
-              <dd className='text-muted-foreground text-xs leading-5 break-words'>
-                {item.description}
-              </dd>
-            </div>
-          )
-        })}
-      </dl>
-      {summary.isError && (
+      <StatGroup
+        aria-label={t('Account summary')}
+        loading={summary.isPending}
+        error={summary.isError && !data}
+        errorMessage={t('Failed to load account summary')}
+        onRetry={() => void summary.refetch()}
+        retrying={summary.isFetching}
+        items={[
+          {
+            key: 'balance',
+            label: t('Current Balance'),
+            icon: Wallet,
+            value: quotaStat(data?.quota, locale),
+          },
+          {
+            key: 'usage',
+            label: t('Net consumption'),
+            icon: TrendingUp,
+            value: quotaStat(data?.net_used_quota, locale),
+            hint: t('Settled consumption: {{amount}}', {
+              amount: quotaStat(data?.used_quota, locale).text,
+            }),
+          },
+          {
+            key: 'refunds',
+            label: t('Consumption returned'),
+            icon: RotateCcw,
+            value: quotaStat(data?.refunded_quota, locale),
+            hint: t('Credited to your balance'),
+          },
+          {
+            key: 'requests',
+            label: t('Request Count'),
+            icon: Activity,
+            value: numberStat(data?.request_count, locale),
+          },
+        ]}
+      />
+      {summary.isError && data && (
         <p role='alert' className='text-destructive text-sm'>
-          {t('Failed to load account summary')}
-          {data && ` ${t('Showing the last successful update')}`}
+          {t('Failed to load account summary')}{' '}
+          {t('Showing the last successful update')}
         </p>
       )}
-      <p className='text-muted-foreground flex items-start gap-2 text-xs leading-5'>
-        <Info className='mt-0.5 size-4 shrink-0' />
-        <span>
-          {t(
-            'Net consumption equals settled consumption minus consumption returns. Returns are already included in your balance. Automatic task refunds are already deducted from settled consumption.'
-          )}
-        </span>
+      <p className='text-muted-foreground text-xs leading-5'>
+        {t(
+          'Net consumption equals settled consumption minus consumption returns. Returns are already included in your balance. Automatic task refunds are already deducted from settled consumption.'
+        )}
       </p>
       <PersonalRefundDialog open={historyOpen} onOpenChange={setHistoryOpen} />
     </section>

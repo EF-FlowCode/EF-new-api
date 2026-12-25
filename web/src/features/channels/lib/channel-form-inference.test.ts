@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  canManuallyFetchModels,
   CHANNEL_TYPE_OPTIONS,
   CHANNEL_TYPE_SGLANG,
   CHANNEL_TYPE_VLLM,
@@ -56,4 +57,20 @@ test('vLLM and SGLang require an API address and can fetch models', () => {
     }).success,
     true
   )
+})
+
+test('Codex and VolcEngine channels can fetch upstream models', () => {
+  // 后端 Codex 走 service/codex_channel_models.go，火山引擎走 /api/v3/models。
+  assert.equal(isModelFetchableChannel(57), true)
+  assert.equal(isModelFetchableChannel(45), true)
+  // 58 在 eflow 里不是上游的新渠道类型，不开放。
+  assert.equal(isModelFetchableChannel(58), false)
+})
+
+test('DoubaoVideo channels can fetch upstream models manually, not auto-sync', () => {
+  assert.equal(canManuallyFetchModels(54), true)
+  // 自动同步设置仍只对 MODEL_FETCHABLE_TYPES 开放。
+  assert.equal(isModelFetchableChannel(54), false)
+  assert.equal(canManuallyFetchModels(45), true)
+  assert.equal(canManuallyFetchModels(58), false)
 })

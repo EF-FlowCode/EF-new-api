@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/logger"
 	"eflow.local/new-api/pkg/requestip"
+	"eflow.local/new-api/types"
 	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
@@ -37,6 +39,13 @@ return 1
 
 var defNext = func(c *gin.Context) {
 	c.Next()
+}
+
+// requestCanceledByClient 判断 Redis 限流检查失败是否因为客户端已经关闭请求。只有 Redis 错误
+// 和请求上下文都是 context.Canceled 才算；超时（deadline）和其它 Redis 故障仍是服务端错误，
+// 限流继续按失败关闭处理（移植上游 5911c8cca）。
+func requestCanceledByClient(c *gin.Context, err error) bool {
+	return c != nil && c.Request != nil && errors.Is(err, context.Canceled) && errors.Is(c.Request.Context().Err(), context.Canceled)
 }
 
 func redisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, mark string) {
@@ -197,6 +206,11 @@ func redisWindowRateLimiter(c *gin.Context, maxRequestNum int, duration int64, k
 		maxRequestNum,
 	).Int()
 	if err != nil {
+		// 客户端已断开：回 499（客户端收不到，只让访问日志不算成服务端错误），不记错误日志。
+		if requestCanceledByClient(c, err) {
+			c.AbortWithStatus(types.StatusClientClosedRequest)
+			return
+		}
 		logger.LogError(ctx, fmt.Sprintf("rate limit check failed (key=%s): %v", key, err))
 		c.Status(http.StatusInternalServerError)
 		c.Abort()

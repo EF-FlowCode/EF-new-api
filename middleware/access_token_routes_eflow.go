@@ -23,6 +23,7 @@ var accessTokenEflowRouteRules = map[string]accessTokenRouteRule{
 	"GET /api/user/verification":           accessTokenScopeRule("account_security:write"),
 	"POST /api/oauth/email/bind/old_code":  accessTokenScopeRule("account_security:write"),
 	"GET /api/log/self/export-async":       accessTokenScopeRule("usage:read"),
+	"GET /api/log/export/download/:id":     accessTokenScopeRule("usage:read"),
 
 	// customer service (role >= support) read views
 	"GET /api/user/:id/profile-summary": accessTokenScopeRule("user:read"),
@@ -42,25 +43,27 @@ var accessTokenEflowRouteRules = map[string]accessTokenRouteRule{
 	"DELETE /api/ticket/attachment/:id":       accessTokenScopeRule("ticket:write"),
 
 	// tickets (staff)
-	"GET /api/ticket/admin/":                   accessTokenScopeRule("ticket_admin:read"),
-	"GET /api/ticket/admin/staff":              accessTokenScopeRule("ticket_admin:read"),
-	"GET /api/ticket/admin/:id":                accessTokenScopeRule("ticket_admin:read"),
-	"GET /api/ticket/admin/:id/invoice":        accessTokenScopeRule("ticket_admin:read"),
-	"GET /api/ticket/admin/:id/refund":         accessTokenScopeRule("ticket_admin:read"),
-	"GET /api/ticket/admin/:id/user-profile":   accessTokenScopeRule("ticket_admin:read"),
-	"POST /api/ticket/admin/invoice-export":    accessTokenScopeRule("ticket_admin:read"),
-	"POST /api/ticket/admin/:id/message":       accessTokenScopeRule("ticket_admin:write"),
-	"PUT /api/ticket/admin/:id/status":         accessTokenScopeRule("ticket_admin:write"),
-	"PUT /api/ticket/admin/batch-status":       accessTokenScopeRule("ticket_admin:write"),
-	"PUT /api/ticket/admin/:id/assign":         accessTokenScopeRule("ticket_admin:write"),
-	"PUT /api/ticket/admin/:id/invoice/status": accessTokenScopeRule("ticket_admin:write"),
-	"PUT /api/ticket/admin/:id/refund/status":  accessTokenScopeRule("ticket_admin:write"),
+	"GET /api/admin/todo":                        accessTokenScopeRule("ticket_admin:read"),
+	"GET /api/ticket/admin/":                     accessTokenScopeRule("ticket_admin:read"),
+	"GET /api/ticket/admin/staff":                accessTokenScopeRule("ticket_admin:read"),
+	"GET /api/ticket/admin/:id":                  accessTokenScopeRule("ticket_admin:read"),
+	"GET /api/ticket/admin/:id/invoice":          accessTokenScopeRule("ticket_admin:read"),
+	"GET /api/ticket/admin/:id/refund":           accessTokenScopeRule("ticket_admin:read"),
+	"GET /api/ticket/admin/:id/user-profile":     accessTokenScopeRule("ticket_admin:read"),
+	"POST /api/ticket/admin/invoice-export":      accessTokenScopeRule("ticket_admin:read"),
+	"POST /api/ticket/admin/:id/message":         accessTokenScopeRule("ticket_admin:write"),
+	"PUT /api/ticket/admin/:id/status":           accessTokenScopeRule("ticket_admin:write"),
+	"PUT /api/ticket/admin/batch-status":         accessTokenScopeRule("ticket_admin:write"),
+	"PUT /api/ticket/admin/:id/assign":           accessTokenScopeRule("ticket_admin:write"),
+	"PUT /api/ticket/admin/:id/invoice/status":   accessTokenScopeRule("ticket_admin:write"),
+	"POST /api/ticket/admin/:id/invoice/deliver": accessTokenScopeRule("ticket_admin:write"),
+	"PUT /api/ticket/admin/:id/refund/status":    accessTokenScopeRule("ticket_admin:write"),
 
 	// channel scheduler (admin-api reads it)
 	"GET /api/channel/:id/scheduler/state": accessTokenScopeRule("channel:read"),
 	// protocol routing: probing spends upstream quota like a channel test.
+	"POST /api/channel/:id/sub2api":         accessTokenScopeRule("channel:sensitive_write"),
 	"POST /api/channel/:id/protocols/probe": accessTokenScopeRule("channel:operate"),
-	"PUT /api/channel/:id/protocols":        accessTokenScopeRule("channel:write"),
 
 	// invitation codes (admin)
 	"GET /api/invitation_code/":           accessTokenScopeRule("invitation_code:read"),
@@ -117,6 +120,13 @@ var accessTokenEflowRouteRules = map[string]accessTokenRouteRule{
 
 	// options (root) private to eflow
 	"PUT /api/option/bulk":                     accessTokenScopeRule("option:write"),
+	"POST /api/option/price-preview":           accessTokenScopeRule("option:read"),
+	"GET /api/option/changes":                  accessTokenScopeRule("option:read"),
+	"POST /api/option/changes/preview":         accessTokenScopeRule("option:read"),
+	"POST /api/option/changes/restore":         accessTokenScopeRule("option:write"),
+	"GET /api/models/changes":                  accessTokenScopeRule("model:read"),
+	"POST /api/models/changes/preview":         accessTokenScopeRule("model:read"),
+	"POST /api/models/changes/restore":         accessTokenScopeRule("model:write"),
 	"GET /api/option/email_templates":          accessTokenScopeRule("option:read"),
 	"POST /api/option/email_templates/preview": accessTokenScopeRule("option:read"),
 	"POST /api/option/email_templates/reset":   accessTokenScopeRule("option:write"),

@@ -88,14 +88,15 @@ const (
 )
 
 type NewAPIError struct {
-	Err            error
-	RelayError     any
-	skipRetry      bool
-	recordErrorLog *bool
-	errorType      ErrorType
-	errorCode      ErrorCode
-	StatusCode     int
-	Metadata       json.RawMessage
+	Err             error
+	RelayError      any
+	skipRetry       bool
+	recordErrorLog  *bool
+	publicRequestID string
+	errorType       ErrorType
+	errorCode       ErrorCode
+	StatusCode      int
+	Metadata        json.RawMessage
 }
 
 // Unwrap enables errors.Is / errors.As to work with NewAPIError by exposing the underlying error.
@@ -152,11 +153,67 @@ func (e *NewAPIError) MaskSensitiveError() string {
 	if e.Err == nil {
 		return string(e.errorCode)
 	}
-	errStr := e.Err.Error()
-	if e.errorCode == ErrorCodeCountTokenFailed {
-		return errStr
+	return e.publicMessage(e.Err.Error())
+}
+
+// ErrorProjection shares presentation rules with the host without copying
+// host-only retry and billing state or re-wrapping a provider's error.
+func ErrorProjection(err error, provider any, kind ErrorType, code ErrorCode, metadata json.RawMessage, requestID string) *NewAPIError {
+	return &NewAPIError{Err: err, RelayError: provider, errorType: kind, errorCode: code, Metadata: metadata, publicRequestID: requestID}
+}
+
+// ForClient keeps routing, error classification and local retry metadata untouched.
+func (e *NewAPIError) ForClient(requestID string) *NewAPIError {
+	copy := *e
+	copy.publicRequestID = requestID
+	return &copy
+}
+
+func (e *NewAPIError) publicMessage(message string) string {
+	if kitutil.IsNetworkError(e.Err) {
+		message = kitutil.NetworkErrorMessage
+	} else if len(e.Metadata) > 0 && sensitiveErrorDetail(e.Metadata) {
+		message = "Upstream request failed"
+	} else {
+		message = kitutil.PublicErrorText(message)
+		if e.errorCode != ErrorCodeCountTokenFailed {
+			message = kitutil.MaskSensitiveInfo(message)
+		}
 	}
-	return kitutil.MaskSensitiveInfo(errStr)
+	if e.publicRequestID != "" {
+		suffix := " (request id: " + e.publicRequestID + ")"
+		if !strings.HasSuffix(message, suffix) {
+			message += suffix
+		}
+	}
+	return message
+}
+
+func sensitiveErrorDetail(detail any) bool {
+	switch value := detail.(type) {
+	case json.RawMessage:
+		var decoded any
+		return len(value) > 0 && (json.Unmarshal(value, &decoded) != nil || sensitiveErrorDetail(decoded))
+	case string:
+		return kitutil.PublicErrorText(value) != value
+	case map[string]any:
+		for key, item := range value {
+			switch strings.ToLower(key) {
+			case "ip", "hostname", "host", "address", "port", "url", "endpoint", "api_key", "apikey", "api-key", "x-api-key", "authorization", "password", "token", "access_token", "refresh_token", "client_secret", "secret_key":
+				return true
+			}
+			if sensitiveErrorDetail(item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range value {
+			if sensitiveErrorDetail(item) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (e *NewAPIError) MaskSensitiveErrorWithStatusCode() string {
@@ -201,8 +258,19 @@ func (e *NewAPIError) ToOpenAIError() OpenAIError {
 			Code:    e.errorCode,
 		}
 	}
-	if e.errorCode != ErrorCodeCountTokenFailed {
-		result.Message = kitutil.MaskSensitiveInfo(result.Message)
+	result.Message = e.publicMessage(result.Message)
+	if kitutil.IsNetworkError(e.Err) || sensitiveErrorDetail(result.Metadata) {
+		result.Metadata = nil
+		result.Param = ""
+	}
+	if sensitiveErrorDetail(result.Param) {
+		result.Param = ""
+	}
+	if sensitiveErrorDetail(result.Type) {
+		result.Type = string(ErrorTypeUpstreamError)
+	}
+	if sensitiveErrorDetail(result.Code) || sensitiveErrorDetail(fmt.Sprint(result.Code)) {
+		result.Code = ErrorCodeBadResponseStatusCode
 	}
 	if result.Message == "" {
 		result.Message = string(e.errorType)
@@ -230,8 +298,12 @@ func (e *NewAPIError) ToClaudeError() ClaudeError {
 			Type:    string(e.errorType),
 		}
 	}
-	if e.errorCode != ErrorCodeCountTokenFailed {
-		result.Message = kitutil.MaskSensitiveInfo(result.Message)
+	result.Message = e.publicMessage(result.Message)
+	if sensitiveErrorDetail(result.Type) {
+		result.Type = string(ErrorTypeUpstreamError)
+	}
+	if openAIError, ok := e.RelayError.(OpenAIError); ok && sensitiveErrorDetail(openAIError.Code) {
+		result.Type = string(ErrorTypeUpstreamError)
 	}
 	if result.Message == "" {
 		result.Message = string(e.errorType)

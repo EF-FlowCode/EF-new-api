@@ -1,9 +1,11 @@
 import { useCallback, useMemo } from 'react'
-import { getRouteApi, useNavigate } from '@tanstack/react-router'
+import { useNavigate, useParams } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
+import { useActiveWorkspaceId } from '@/hooks/use-active-workspace'
 import { useSidebarConfig } from '@/hooks/use-sidebar-config'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SectionPageLayout } from '@/components/layout'
+import { WORKSPACE_IDS } from '@/components/layout/lib/workspace-registry'
 import type { NavGroup } from '@/components/layout/types'
 import { UserProfileSheet } from '@/components/user-profile-sheet'
 import { CacheStatsDialog } from '@/features/system-settings/general/channel-affinity/cache-stats-dialog'
@@ -18,7 +20,7 @@ import {
   type UsageLogsSectionId,
 } from './section-registry'
 
-const route = getRouteApi('/_authenticated/usage-logs/$section')
+// eflow: 宽松读取 params/search，兼容 /usage-logs/$section 与 /admin/logs/*。
 const TASK_LOG_SECTIONS = ['drawing', 'task'] as const
 
 const SECTION_META: Record<
@@ -42,7 +44,7 @@ const SECTION_META: Record<
 function UsageLogsContent() {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const params = route.useParams()
+  const params = useParams({ strict: false }) as { section?: string }
   const activeCategory: UsageLogsSectionId =
     params.section && isUsageLogsSectionId(params.section)
       ? params.section
@@ -95,6 +97,14 @@ function UsageLogsContent() {
     activeCategory === 'common' ? SECTION_META.common : SECTION_META.task
   const showTaskSwitcher =
     activeCategory !== 'common' && visibleSections.length > 1
+  // eflow: from the admin workspace these pages list every user's records.
+  const isAdminSurface =
+    useActiveWorkspaceId() === WORKSPACE_IDS.SYSTEM_SETTINGS
+  const descriptionKey = isAdminSurface
+    ? activeCategory === 'common'
+      ? "View every user's API usage logs"
+      : "View every user's async tasks"
+    : pageMeta.descriptionKey
 
   return (
     <>
@@ -103,7 +113,7 @@ function UsageLogsContent() {
           {t(pageMeta.titleKey)}
         </SectionPageLayout.Title>
         <SectionPageLayout.Description>
-          {t(pageMeta.descriptionKey)}
+          {t(descriptionKey)}
         </SectionPageLayout.Description>
         <SectionPageLayout.Content>
           <div className='space-y-4'>

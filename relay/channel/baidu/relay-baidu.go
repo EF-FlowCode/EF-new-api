@@ -133,9 +133,20 @@ func baiduStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 			common.SysLog("error sending stream response: " + err.Error())
 			sr.Error(err)
 		}
-	})
+	}, helper.WithFirstResponsePredicate(baiduStreamHasOutput))
 	service.CloseResponseBodyGracefully(resp)
 	return nil, usage
+}
+
+// baiduStreamHasOutput: 首字按第一个 result 非空的块记录（eflow 自加，参照上游 b69778632）。
+func baiduStreamHasOutput(data string) bool {
+	var chunk struct {
+		Result string `json:"result"`
+	}
+	if err := common.UnmarshalJsonStr(data, &chunk); err != nil {
+		return false
+	}
+	return chunk.Result != ""
 }
 
 func baiduHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*types.NewAPIError, *dto.Usage) {

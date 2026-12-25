@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"eflow.local/new-api/common"
-	"eflow.local/new-api/i18n"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/service"
 	"eflow.local/new-api/setting"
@@ -145,14 +144,14 @@ func ensureTicketAccessible(c *gin.Context, ticket *model.Ticket) bool {
 	if ticketAccessibleByActor(c, ticket) {
 		return true
 	}
-	common.ApiErrorI18n(c, i18n.MsgForbidden)
+	common.ApiErrorT(c, "Forbidden")
 	return false
 }
 
 func parseTicketID(c *gin.Context) (int, bool) {
 	ticketId, err := strconv.Atoi(c.Param("id"))
 	if err != nil || ticketId <= 0 {
-		common.ApiErrorI18n(c, i18n.MsgInvalidId)
+		common.ApiErrorT(c, "Invalid ID")
 		return 0, false
 	}
 	return ticketId, true
@@ -164,7 +163,7 @@ func normalizeTicketTypeOrError(c *gin.Context, rawType string) (string, bool) {
 		return "", true
 	}
 	if !model.IsValidTicketType(ticketType) {
-		common.ApiErrorI18n(c, i18n.MsgTicketInvalidType)
+		common.ApiErrorT(c, "Invalid ticket type")
 		return "", false
 	}
 	return ticketType, true
@@ -173,61 +172,61 @@ func normalizeTicketTypeOrError(c *gin.Context, rawType string) (string, bool) {
 func handleTicketError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, model.ErrTicketSubjectEmpty):
-		common.ApiErrorI18n(c, i18n.MsgTicketSubjectEmpty)
+		common.ApiErrorT(c, "Ticket subject cannot be empty")
 	case errors.Is(err, model.ErrTicketContentEmpty):
-		common.ApiErrorI18n(c, i18n.MsgTicketContentEmpty)
+		common.ApiErrorT(c, "Ticket content cannot be empty")
 	case errors.Is(err, model.ErrTicketNotFound):
-		common.ApiErrorI18n(c, i18n.MsgTicketNotFound)
+		common.ApiErrorT(c, "Ticket not found")
 	case errors.Is(err, model.ErrTicketForbidden):
-		common.ApiErrorI18n(c, i18n.MsgForbidden)
+		common.ApiErrorT(c, "Forbidden")
 	case errors.Is(err, model.ErrTicketClosed):
-		common.ApiErrorI18n(c, i18n.MsgTicketClosed)
+		common.ApiErrorT(c, "This ticket is closed and cannot be replied to")
 	case errors.Is(err, model.ErrTicketInvalidStatus):
-		common.ApiErrorI18n(c, i18n.MsgTicketInvalidStatus)
+		common.ApiErrorT(c, "Invalid ticket status")
 	case errors.Is(err, model.ErrTicketInvalidType):
-		common.ApiErrorI18n(c, i18n.MsgTicketInvalidType)
+		common.ApiErrorT(c, "Invalid ticket type")
 	case errors.Is(err, model.ErrTicketInvoiceNotFound):
-		common.ApiErrorI18n(c, i18n.MsgTicketInvoiceNotFound)
+		common.ApiErrorT(c, "Invoice request details not found")
 	case errors.Is(err, model.ErrTicketInvoiceStatusInvalid):
-		common.ApiErrorI18n(c, i18n.MsgTicketInvoiceStatusInvalid)
+		common.ApiErrorT(c, "Invalid invoice status")
 	case errors.Is(err, model.ErrTicketInvoiceOrderEmpty):
-		common.ApiErrorI18n(c, i18n.MsgTicketInvoiceOrderEmpty)
+		common.ApiErrorT(c, "Please select at least one top-up order")
 	case errors.Is(err, model.ErrTicketInvoiceOrderInvalid):
-		common.ApiErrorI18n(c, i18n.MsgTicketInvoiceOrderInvalid)
+		common.ApiErrorT(c, "Selected top-up orders are invalid or not eligible")
 	case errors.Is(err, model.ErrTicketInvoiceOrderDuplicate):
-		common.ApiErrorI18n(c, i18n.MsgTicketInvoiceOrderDuplicate)
+		common.ApiErrorT(c, "Some selected top-up orders already have a non-rejected invoice request")
 	case errors.Is(err, model.ErrTicketInvoiceCompanyEmpty):
-		common.ApiErrorI18n(c, i18n.MsgTicketInvoiceCompanyEmpty)
+		common.ApiErrorT(c, "Company name cannot be empty")
 	case errors.Is(err, model.ErrTicketInvoiceTaxNumberEmpty):
-		common.ApiErrorI18n(c, i18n.MsgTicketInvoiceTaxNumberEmpty)
+		common.ApiErrorT(c, "Tax number cannot be empty")
 	case errors.Is(err, model.ErrTicketInvoiceEmailEmpty):
-		common.ApiErrorI18n(c, i18n.MsgTicketInvoiceEmailEmpty)
+		common.ApiErrorT(c, "Email cannot be empty")
 	case errors.Is(err, model.ErrTicketInvoiceAttachmentRequired):
-		common.ApiErrorI18n(c, i18n.MsgTicketInvoiceAttachmentRequired)
+		common.ApiErrorT(c, "Please upload the invoice file as a reply attachment before marking it as issued")
 	case errors.Is(err, model.ErrTicketRefundNotFound):
-		common.ApiErrorI18n(c, i18n.MsgTicketRefundNotFound)
+		common.ApiErrorT(c, "Refund request not found")
 	case errors.Is(err, model.ErrTicketRefundStatusInvalid):
-		common.ApiErrorI18n(c, i18n.MsgTicketRefundStatusInvalid)
+		common.ApiErrorT(c, "Invalid refund status")
 	case errors.Is(err, model.ErrTicketRefundQuotaInvalid):
-		common.ApiErrorI18n(c, i18n.MsgTicketRefundQuotaInvalid)
+		common.ApiErrorT(c, "Refund quota must be greater than 0")
 	case errors.Is(err, model.ErrTicketRefundQuotaExceed):
-		common.ApiErrorI18n(c, i18n.MsgTicketRefundQuotaExceed)
+		common.ApiErrorT(c, "Refund quota cannot exceed current available quota")
 	case errors.Is(err, model.ErrTicketRefundPayeeTypeEmpty):
-		common.ApiErrorI18n(c, i18n.MsgTicketRefundPayeeTypeEmpty)
+		common.ApiErrorT(c, "Please select a payee method")
 	case errors.Is(err, model.ErrTicketRefundPayeeNameEmpty):
-		common.ApiErrorI18n(c, i18n.MsgTicketRefundPayeeNameEmpty)
+		common.ApiErrorT(c, "Payee name cannot be empty")
 	case errors.Is(err, model.ErrTicketRefundPayeeAccountEmpty):
-		common.ApiErrorI18n(c, i18n.MsgTicketRefundPayeeAccountEmpty)
+		common.ApiErrorT(c, "Payee account cannot be empty")
 	case errors.Is(err, model.ErrTicketRefundPayeeBankEmpty):
-		common.ApiErrorI18n(c, i18n.MsgTicketRefundPayeeBankEmpty)
+		common.ApiErrorT(c, "Bank name cannot be empty")
 	case errors.Is(err, model.ErrTicketRefundContactEmpty):
-		common.ApiErrorI18n(c, i18n.MsgTicketRefundContactEmpty)
+		common.ApiErrorT(c, "Contact info cannot be empty")
 	case errors.Is(err, model.ErrTicketRefundNotPending):
-		common.ApiErrorI18n(c, i18n.MsgTicketRefundNotPending)
+		common.ApiErrorT(c, "Refund request is no longer pending")
 	case errors.Is(err, model.ErrTicketRefundQuotaModeInvalid):
-		common.ApiErrorI18n(c, i18n.MsgTicketRefundQuotaModeInvalid)
+		common.ApiErrorT(c, "Invalid quota operation mode")
 	case errors.Is(err, model.ErrTicketAssigneeInvalid):
-		common.ApiErrorI18n(c, i18n.MsgTicketAssigneeInvalid)
+		common.ApiErrorT(c, "Ticket has already been assigned by another staff, or the target user is invalid")
 	case errors.Is(err, model.ErrAttachmentNotFound):
 		common.ApiErrorMsg(c, "attachment not found")
 	case errors.Is(err, model.ErrAttachmentForbidden):
@@ -278,7 +277,7 @@ func buildTicketDetailResponse(ticket *model.Ticket) (gin.H, error) {
 func CreateTicket(c *gin.Context) {
 	var req CreateTicketRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if err := validateAttachmentRequest(req.AttachmentIds); err != nil {
@@ -369,7 +368,7 @@ func CreateUserTicketMessage(c *gin.Context) {
 
 	var req CreateTicketMessageRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if err := validateAttachmentRequest(req.AttachmentIds); err != nil {
@@ -504,11 +503,11 @@ func AssignTicket(c *gin.Context) {
 		ExpectedAssigneeId *int `json:"expected_assignee_id,omitempty"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if req.AssigneeId < 0 {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 
@@ -521,7 +520,7 @@ func AssignTicket(c *gin.Context) {
 	if role < common.RoleAdminUser {
 		if req.AssigneeId == 0 || req.ExpectedAssigneeId == nil {
 			// 客服必须带上当前负责人做 CAS，不能绕过乐观锁直接改派。
-			common.ApiErrorI18n(c, i18n.MsgForbidden)
+			common.ApiErrorT(c, "Forbidden")
 			return
 		}
 		current, err := model.GetTicketById(ticketId)
@@ -540,7 +539,7 @@ func AssignTicket(c *gin.Context) {
 			}
 		}
 		if !allowed {
-			common.ApiErrorI18n(c, i18n.MsgForbidden)
+			common.ApiErrorT(c, "Forbidden")
 			return
 		}
 	}
@@ -610,7 +609,7 @@ func CreateAdminTicketMessage(c *gin.Context) {
 
 	var req CreateTicketMessageRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if err := validateAttachmentRequest(req.AttachmentIds); err != nil {
@@ -663,11 +662,11 @@ func UpdateTicketStatus(c *gin.Context) {
 
 	var req UpdateTicketStatusRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if req.Status == nil && req.Priority == nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 
@@ -701,11 +700,11 @@ const batchTicketStatusLimit = 200
 func BatchUpdateTicketStatus(c *gin.Context) {
 	var req BatchUpdateTicketStatusRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if len(req.Ids) == 0 || !model.IsValidTicketStatus(req.Status) {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 
@@ -723,11 +722,11 @@ func BatchUpdateTicketStatus(c *gin.Context) {
 		ids = append(ids, id)
 	}
 	if len(ids) == 0 {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if len(ids) > batchTicketStatusLimit {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 
@@ -777,7 +776,7 @@ func CreateInvoiceTicket(c *gin.Context) {
 	ticketSettings := common.GetTicketNotificationSettings()
 	var req CreateInvoiceTicketRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 
@@ -811,8 +810,8 @@ func CreateInvoiceTicket(c *gin.Context) {
 	if err != nil {
 		// eflow: 未达最低开票金额——带阈值文案，让用户知道差多少
 		if errors.Is(err, model.ErrTicketInvoiceAmountTooLow) {
-			common.ApiErrorI18n(c, i18n.MsgTicketInvoiceAmountTooLow, map[string]any{
-				"Min": strconv.FormatFloat(ticketSettings.InvoiceMinTopupMoney, 'f', -1, 64),
+			common.ApiErrorT(c, "The selected top-up orders total below the minimum invoiceable amount (¥{{min}}). Please adjust and try again.", map[string]any{
+				"min": strconv.FormatFloat(ticketSettings.InvoiceMinTopupMoney, 'f', -1, 64),
 			})
 			return
 		}
@@ -860,7 +859,7 @@ func GetTicketInvoice(c *gin.Context) {
 func CreateRefundTicket(c *gin.Context) {
 	var req CreateRefundTicketRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 
@@ -946,7 +945,7 @@ func UpdateRefundStatus(c *gin.Context) {
 
 	var req UpdateRefundStatusRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 
@@ -1108,7 +1107,7 @@ func UpdateInvoiceStatus(c *gin.Context) {
 
 	var req UpdateInvoiceStatusRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 

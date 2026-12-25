@@ -28,9 +28,9 @@ func TestTaskEntryNativePresentationMySQL(t *testing.T) {
 	require.NoError(t, err)
 	m := management.NewManager(model.SQLTaskPluginStore{DB: func() *gorm.DB { return db }}, map[string]string{"doubao": source})
 	management.Default = m
-	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2-eflow.1", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.3-eflow.1", Enabled: true}))
 	path := "/doubao/api/v3/contents/generations/tasks"
-	task, err := m.CreatePluginTask(t.Context(), model.Task{TaskID: "local-task", UserId: 1, ChannelId: 54, Platform: "54", Status: model.TaskStatusSubmitted, Data: []byte(`{"id":"supplier-task"}`), Properties: model.Properties{OriginModelName: "MOVIE", UpstreamModelName: "doubao-seedance-1-0-lite-t2v"}, PrivateData: model.TaskPrivateData{Key: "secret-credential", UpstreamTaskID: "supplier-task", PluginContext: &model.TaskPluginContext{PublicProtocol: "native", NativePath: path, NativeMethod: "POST"}}}, management.TaskVersion{Key: "doubao", Version: "1.0.2-eflow.1", Factory: true})
+	task, err := m.CreatePluginTask(t.Context(), model.Task{TaskID: "local-task", UserId: 1, ChannelId: 54, Platform: "54", Status: model.TaskStatusSubmitted, Data: []byte(`{"id":"supplier-task"}`), Properties: model.Properties{OriginModelName: "MOVIE", UpstreamModelName: "doubao-seedance-1-0-lite-t2v"}, PrivateData: model.TaskPrivateData{Key: "secret-credential", UpstreamTaskID: "supplier-task", PluginContext: &model.TaskPluginContext{PublicProtocol: "native", NativePath: path, NativeMethod: "POST"}}}, management.TaskVersion{Key: "doubao", Version: "1.0.3-eflow.1", Factory: true})
 	require.NoError(t, err)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)

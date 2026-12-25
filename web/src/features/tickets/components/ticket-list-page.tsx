@@ -1,17 +1,22 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import { Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import type { NavigateFn } from '@/hooks/use-table-url-state'
 import { Button } from '@/components/ui/button'
 import type { ServerTableSearch } from '@/components/data-table/server-table-state'
 import { SectionPageLayout } from '@/components/layout'
-import { TICKET_LIST_QUERY_KEY } from '../lib/ticket-list-view'
-import { CreateTicketDialog } from './create-ticket-dialog'
+import {
+  adminTicketListSearchSchema,
+  TICKET_LIST_QUERY_KEY,
+} from '../lib/ticket-list-view'
+import { CreateTicketSheet } from './create-ticket-sheet'
+import { TicketDetailPage } from './ticket-detail-page'
 import { TicketsTable } from './tickets-table'
 
 type Props = {
-  /** 管理 / 客服侧（/admin-tickets）还是用户侧（/tickets） */
+  /** 管理 / 客服侧（/admin/tickets/list）还是用户侧（/tickets） */
   admin: boolean
   title: string
   description: string
@@ -31,8 +36,39 @@ export function TicketListPage({
   navigate,
 }: Props) {
   const { t } = useTranslation()
+  const goTo = useNavigate()
   const queryClient = useQueryClient()
   const [createOpen, setCreateOpen] = useState(false)
+  // 管理端路由对所有对象通用、不校验参数，这里按工单列表的规则整理一遍
+  const listSearch = useMemo<ServerTableSearch>(
+    () => (admin ? adminTicketListSearchSchema.parse(search) : search),
+    [admin, search]
+  )
+
+  // 管理端详情和列表同一个地址，用 ?ticket= 区分：留在管理端骨架里，返回时筛选和页码还在
+  const openTicketId = admin ? Number(search.ticket) : 0
+  if (Number.isInteger(openTicketId) && openTicketId > 0) {
+    return (
+      <TicketDetailPage
+        key={openTicketId}
+        admin
+        ticketId={openTicketId}
+        onBack={() =>
+          navigate({
+            search: (previous) => ({ ...previous, ticket: undefined }),
+          })
+        }
+      />
+    )
+  }
+
+  const openTicket = (id: number) => {
+    if (admin) {
+      navigate({ search: (previous) => ({ ...previous, ticket: id }) })
+      return
+    }
+    void goTo({ to: '/tickets/$id', params: { id: String(id) } })
+  }
 
   return (
     <>
@@ -50,12 +86,17 @@ export function TicketListPage({
           </SectionPageLayout.Actions>
         )}
         <SectionPageLayout.Content>
-          <TicketsTable admin={admin} search={search} navigate={navigate} />
+          <TicketsTable
+            admin={admin}
+            search={listSearch}
+            navigate={navigate}
+            onOpen={openTicket}
+          />
         </SectionPageLayout.Content>
       </SectionPageLayout>
 
       {showCreate && (
-        <CreateTicketDialog
+        <CreateTicketSheet
           open={createOpen}
           onOpenChange={setCreateOpen}
           onCreated={() =>

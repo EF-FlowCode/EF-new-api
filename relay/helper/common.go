@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"eflow.local/new-api/common"
+	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
 	gopool "eflow.local/new-api/internal/drainpool"
 	"eflow.local/new-api/logger"
@@ -25,7 +27,7 @@ import (
 const streamKeepAliveMaxDuration = 120 * time.Minute
 
 // streamKeepAliveWriter 在业务写入前保活，业务写入开始时先等心跳退出。
-// 心跳只提交响应头、不算客户端输出，所以心跳期间请求仍可换渠道重试。
+// 心跳提交响应后不再透明重试，但不计作有效输出。
 type streamKeepAliveWriter struct {
 	gin.ResponseWriter
 	mutex       sync.Mutex
@@ -235,50 +237,71 @@ func SetEventStreamHeaders(c *gin.Context) {
 	c.Writer.Header().Set("Connection", "keep-alive")
 	c.Writer.Header().Set("Transfer-Encoding", "chunked")
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
-	c.Writer = &streamResponseWriter{ResponseWriter: c.Writer, request: c}
+	writer := &streamResponseWriter{ResponseWriter: c.Writer, request: c}
+	writer.lastWrite.Store(time.Now().UnixNano())
+	c.Writer = writer
+}
+
+func deliveryStatus(c *gin.Context) *relaycommon.StreamStatus {
+	status, _ := common.GetContextKeyType[*relaycommon.StreamStatus](c, constant.ContextKeyRelayStreamStatus)
+	return status
+}
+
+// 先完成下游写入再标记有效内容。用量宽限期只读上游，不能把丢弃的帧算成交付。
+func writeEvent(c *gin.Context, event, data string, output func(string) bool) error {
+	if closed, skip := clientWriteClosed(c); closed {
+		if skip {
+			return nil
+		}
+		return c.Request.Context().Err()
+	}
+	payload := "data: " + strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(data, "\r\n", "\n"), "\r", "\n"), "\n", "\ndata: ") + "\n\n"
+	if event != "" {
+		payload = "event: " + strings.ReplaceAll(strings.ReplaceAll(event, "\r", ""), "\n", "") + "\n" + payload
+	}
+	// Use Write so middleware overriding Write on an embedded gin.ResponseWriter
+	// sees the frame and its failure cannot be mistaken for successful delivery.
+	n, err := c.Writer.Write([]byte(payload))
+	if err == nil && n != len(payload) {
+		err = io.ErrShortWrite
+	}
+	if err == nil {
+		err = FlushWriter(c)
+	}
+	status := deliveryStatus(c)
+	if err != nil {
+		status.ObserveDelivery(false)
+		status.MarkCancelled()
+		return err
+	}
+	if status != nil && !relaycommon.UsageGraceActive(c) {
+		if delivered, _ := status.Delivery(); !delivered {
+			status.ObserveDelivery(output(data))
+		}
+		if event == "message_stop" || event == "response.completed" || event == "response.incomplete" {
+			status.MarkCompletionWritten()
+		}
+	}
+	return nil
 }
 
 func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
 	if requestContextDone(c) {
 		return nil
 	}
-
-	jsonData, err := common.Marshal(resp)
-	if err != nil {
-		common.SysError("error marshalling stream response: " + err.Error())
-	} else {
-		c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-		c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonData)})
-	}
-	_ = FlushWriter(c)
-	return nil
-}
-
-func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
-	if requestContextDone(c) {
-		return
-	}
-
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("data: %s\n", data)})
-	_ = FlushWriter(c)
-}
-
-func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
-	if closed, skip := clientWriteClosed(c); closed {
-		if skip {
-			return nil
-		}
-		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
-	}
-
-	// Prefix every data line so multiline JSON remains one valid SSE event.
-	data = strings.ReplaceAll(strings.ReplaceAll(data, "\r\n", "\n"), "\r", "\n")
-	_, err := fmt.Fprintf(c.Writer, "event: %s\ndata: %s\n\n", resp.Type, strings.ReplaceAll(data, "\n", "\ndata: "))
+	data, err := common.Marshal(resp)
 	if err != nil {
 		return err
 	}
-	return FlushWriter(c)
+	return ClaudeChunkData(c, resp, string(data))
+}
+
+func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) error {
+	return writeEvent(c, resp.Type, data, HasClaudeStreamOutput)
+}
+
+func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
+	return writeEvent(c, resp.Type, data, HasResponsesStreamOutput)
 }
 
 func StringData(c *gin.Context, str string) error {
@@ -293,8 +316,9 @@ func StringData(c *gin.Context, str string) error {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	c.Render(-1, common.CustomEvent{Data: "data: " + str})
-	return FlushWriter(c)
+	return writeEvent(c, "", str, func(data string) bool {
+		return HasOpenAIChatStreamOutput(data) || HasGeminiStreamOutput(data) || HasResponsesStreamOutput(data)
+	})
 }
 
 func PingData(c *gin.Context) error {
@@ -319,6 +343,27 @@ func PingData(c *gin.Context) error {
 	return FlushWriter(c)
 }
 
+// GeminiHeldKeepAliveInterval is how long a Gemini client may get nothing while
+// the fragments of a tool call are collected.
+var GeminiHeldKeepAliveInterval = 15 * time.Second
+
+// GeminiHeldKeepAlive 在攒工具调用参数、客户端久未收到数据时发一个空的 Gemini 帧，避免中间链路
+// 因空闲断开连接。不用 ": PING"：部分 Gemini SDK 解析不了 SSE 注释，原生 Gemini 渠道也因此
+// 关掉了心跳。它和心跳一样不计作有效输出。由流处理器在写锁内调用。
+func GeminiHeldKeepAlive(c *gin.Context) error {
+	if requestContextDone(c) {
+		return nil
+	}
+	target := keepAliveTarget(c.Writer)
+	if target == nil || time.Since(time.Unix(0, target.lastWrite.Load())) < GeminiHeldKeepAliveInterval {
+		return nil
+	}
+	if _, err := target.writeKeepAlive([]byte(`data: {"candidates":[{"content":{"role":"model","parts":[]},"index":0}]}` + "\n\n")); err != nil {
+		return fmt.Errorf("write gemini keepalive failed: %w", err)
+	}
+	return FlushWriter(c)
+}
+
 func ObjectData(c *gin.Context, object any) error {
 	if object == nil {
 		return errors.New("object is nil")
@@ -332,6 +377,27 @@ func ObjectData(c *gin.Context, object any) error {
 
 func Done(c *gin.Context) {
 	_ = StringData(c, "[DONE]")
+}
+
+// StreamErrorData sends a relay error on an SSE response that is already
+// committed, in the client's protocol: a Claude error event, or an OpenAI
+// error frame followed by [DONE]. Nothing is written once the client left.
+// The relay controller and stream handlers that settle a stream interrupted
+// after output share it (对应上游 080997bf2 的 helper.StreamErrorData).
+func StreamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
+	if apiError == nil || c.Request == nil || c.Request.Context().Err() != nil {
+		return
+	}
+	if !deliveryStatus(c).BeginErrorEvent() {
+		return
+	}
+	apiError = apiError.ForClient(c.GetString(common.RequestIdKey))
+	if format == types.RelayFormatClaude {
+		_ = ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError()})
+		return
+	}
+	_ = ObjectData(c, gin.H{"error": apiError.ToOpenAIError()})
+	Done(c)
 }
 
 func WssString(c *gin.Context, ws *websocket.Conn, str string) error {

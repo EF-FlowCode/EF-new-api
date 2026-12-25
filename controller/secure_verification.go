@@ -100,7 +100,8 @@ func writeSecurityOperationError(c *gin.Context, err error) {
 
 func writeSecurityStatusError(c *gin.Context, status int, code, message string) {
 	c.Set("security_error_code", code)
-	c.JSON(status, gin.H{"success": false, "code": code, "message": message})
+	// message is English source text; the web console translates it (common.Message).
+	common.ApiErrorStatus(c, status, common.NewMessage(message), gin.H{"code": code})
 }
 
 // requireAdminUserProof consumes the step-up proof for an administrative user

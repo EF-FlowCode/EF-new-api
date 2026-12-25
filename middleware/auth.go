@@ -35,11 +35,35 @@ func validUserInfo(username string, role int) bool {
 	return true
 }
 
+// Web console messages of the dashboard authentication; the web console
+// translates them (common.Message).
+const (
+	msgAuthNotLoggedIn           = "Unauthorized, not logged in and no access token provided"
+	msgAuthAccessTokenInvalid    = "Unauthorized, invalid access token"
+	msgAuthUserInfoInvalid       = "Unauthorized, invalid user info"
+	msgAuthUserIdNotProvided     = "Unauthorized, New-Api-User header not provided"
+	msgAuthUserIdFormatError     = "Unauthorized, New-Api-User header format error"
+	msgAuthUserIdMismatch        = "Unauthorized, New-Api-User does not match logged in user"
+	msgAuthUserBanned            = "User has been banned"
+	msgAuthInsufficientPrivilege = "Unauthorized, insufficient privileges"
+	msgDatabaseError             = "Database error, please contact the administrator"
+)
+
 // rejectUserAuth preserves the reason across gateways without logging credentials.
 func rejectUserAuth(c *gin.Context, status int, code, messageKey string) {
 	c.Header("Cache-Control", "no-store")
-	logger.LogWarn(c, fmt.Sprintf("authentication rejected code=%s instance=%s path=%s", code, common.NodeName, c.Request.URL.Path))
-	c.JSON(status, gin.H{"success": false, "code": code, "message": common.TranslateMessage(c, messageKey)})
+	logger.LogWarn(c, common.LogText("authentication rejected code=%s instance=%s path=%s", code, common.NodeName, c.Request.URL.Path))
+	abortWithWebMessage(c, status, code, common.NewMessage(messageKey))
+}
+
+// abortWithWebMessage answers a web console request; the web console
+// translates the message, and code, when set, stays a stable error code.
+func abortWithWebMessage(c *gin.Context, status int, code string, message *common.Message) {
+	var fields []gin.H
+	if code != "" {
+		fields = append(fields, gin.H{"code": code})
+	}
+	common.ApiErrorStatus(c, status, message, fields...)
 	c.Abort()
 }
 
@@ -57,7 +81,7 @@ func authHelper(c *gin.Context, minRole int) {
 				c.SetSameSite(http.SameSiteStrictMode)
 				c.SetCookie(common.EflowAuthCookieName, "", -1, "/", "", c.Request.TLS != nil || strings.EqualFold(c.GetHeader("X-Forwarded-Proto"), "https"), true)
 			}
-			rejectUserAuth(c, http.StatusUnauthorized, "session_missing_or_invalid", i18n.MsgAuthNotLoggedIn)
+			rejectUserAuth(c, http.StatusUnauthorized, "session_missing_or_invalid", msgAuthNotLoggedIn)
 			return
 		}
 		lookup, authErr := lookupAccessToken(accessToken, time.Now().Unix())
@@ -66,14 +90,14 @@ func authHelper(c *gin.Context, minRole int) {
 				rejectAccessToken(c, tokenErr)
 			} else if errors.Is(authErr, model.ErrDatabase) {
 				common.SysLog("ValidateAccessToken database error: " + authErr.Error())
-				rejectUserAuth(c, http.StatusServiceUnavailable, "auth_dependency_unavailable", i18n.MsgDatabaseError)
+				rejectUserAuth(c, http.StatusServiceUnavailable, "auth_dependency_unavailable", msgDatabaseError)
 			} else {
-				rejectUserAuth(c, http.StatusUnauthorized, "access_token_invalid", i18n.MsgAuthAccessTokenInvalid)
+				rejectUserAuth(c, http.StatusUnauthorized, "access_token_invalid", msgAuthAccessTokenInvalid)
 			}
 			return
 		}
 		if !validUserInfo(lookup.user.Username, lookup.user.Role) {
-			rejectUserAuth(c, http.StatusUnauthorized, "identity_invalid", i18n.MsgAuthUserInfoInvalid)
+			rejectUserAuth(c, http.StatusUnauthorized, "identity_invalid", msgAuthUserInfoInvalid)
 			return
 		}
 		id = lookup.user.Id
@@ -85,44 +109,44 @@ func authHelper(c *gin.Context, minRole int) {
 	apiUserIdStr := c.Request.Header.Get("New-Api-User")
 	idInt, ok := id.(int)
 	if !ok {
-		rejectUserAuth(c, http.StatusUnauthorized, "user_id_mismatch", i18n.MsgAuthUserIdMismatch)
+		rejectUserAuth(c, http.StatusUnauthorized, "user_id_mismatch", msgAuthUserIdMismatch)
 		return
 	}
 	if apiUserIdStr == "" {
 		if tokenLookup == nil || tokenLookup.legacy {
-			rejectUserAuth(c, http.StatusUnauthorized, "user_id_required", i18n.MsgAuthUserIdNotProvided)
+			rejectUserAuth(c, http.StatusUnauthorized, "user_id_required", msgAuthUserIdNotProvided)
 			return
 		}
 	} else {
 		apiUserId, err := strconv.Atoi(apiUserIdStr)
 		if err != nil {
-			rejectUserAuth(c, http.StatusUnauthorized, "user_id_invalid", i18n.MsgAuthUserIdFormatError)
+			rejectUserAuth(c, http.StatusUnauthorized, "user_id_invalid", msgAuthUserIdFormatError)
 			return
 		}
 		if idInt != apiUserId {
-			rejectUserAuth(c, http.StatusUnauthorized, "user_id_mismatch", i18n.MsgAuthUserIdMismatch)
+			rejectUserAuth(c, http.StatusUnauthorized, "user_id_mismatch", msgAuthUserIdMismatch)
 			return
 		}
 	}
 	userCache, err := model.GetUserCache(idInt)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			rejectUserAuth(c, http.StatusUnauthorized, "identity_invalid", i18n.MsgAuthUserInfoInvalid)
+			rejectUserAuth(c, http.StatusUnauthorized, "identity_invalid", msgAuthUserInfoInvalid)
 		} else {
-			rejectUserAuth(c, http.StatusServiceUnavailable, "auth_dependency_unavailable", i18n.MsgDatabaseError)
+			rejectUserAuth(c, http.StatusServiceUnavailable, "auth_dependency_unavailable", msgDatabaseError)
 		}
 		return
 	}
 	if userCache.Status != common.UserStatusEnabled {
-		rejectUserAuth(c, http.StatusForbidden, "account_disabled", i18n.MsgAuthUserBanned)
+		rejectUserAuth(c, http.StatusForbidden, "account_disabled", msgAuthUserBanned)
 		return
 	}
 	if userCache.Role < minRole {
-		rejectUserAuth(c, http.StatusForbidden, "permission_denied", i18n.MsgAuthInsufficientPrivilege)
+		rejectUserAuth(c, http.StatusForbidden, "permission_denied", msgAuthInsufficientPrivilege)
 		return
 	}
 	if !validUserInfo(userCache.Username, userCache.Role) {
-		rejectUserAuth(c, http.StatusUnauthorized, "identity_invalid", i18n.MsgAuthUserInfoInvalid)
+		rejectUserAuth(c, http.StatusUnauthorized, "identity_invalid", msgAuthUserInfoInvalid)
 		return
 	}
 	if tokenLookup == nil {
@@ -186,36 +210,20 @@ func SessionAuth() func(c *gin.Context) {
 		session := sessions.Default(c)
 		id, ok := session.Get("id").(int)
 		if !ok {
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"success": false,
-				"message": common.TranslateMessage(c, i18n.MsgAuthNotLoggedIn),
-			})
-			c.Abort()
+			abortWithWebMessage(c, http.StatusUnauthorized, "", common.NewMessage(msgAuthNotLoggedIn))
 			return
 		}
 		user, err := model.GetUserCache(id)
 		if err != nil {
-			c.JSON(http.StatusUnauthorized, gin.H{
-				"success": false,
-				"message": common.TranslateMessage(c, i18n.MsgAuthUserInfoInvalid),
-			})
-			c.Abort()
+			abortWithWebMessage(c, http.StatusUnauthorized, "", common.NewMessage(msgAuthUserInfoInvalid))
 			return
 		}
 		if user.Status != common.UserStatusEnabled {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": common.TranslateMessage(c, i18n.MsgAuthUserBanned),
-			})
-			c.Abort()
+			abortWithWebMessage(c, http.StatusOK, "", common.NewMessage(msgAuthUserBanned))
 			return
 		}
 		if user.Role < common.RoleCommonUser {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": common.TranslateMessage(c, i18n.MsgAuthInsufficientPrivilege),
-			})
-			c.Abort()
+			abortWithWebMessage(c, http.StatusOK, "", common.NewMessage(msgAuthInsufficientPrivilege))
 			return
 		}
 		c.Set("id", id)
@@ -271,6 +279,32 @@ func TokenOrUserAuth() func(c *gin.Context) {
 // 即使令牌已过期、已耗尽或已禁用，也允许访问。
 // 仍然检查用户是否被封禁。
 func TokenAuthReadOnly() func(c *gin.Context) {
+	return tokenReadOnlyAuth(false)
+}
+
+// Wallet visibility is revocable. Use current permissions and IP limits even
+// when a Redis invalidation was delayed or failed.
+func TokenUsageAuth() func(c *gin.Context) {
+	return tokenReadOnlyAuth(true)
+}
+
+// BillingTokenScope follows normal TokenAuth, keeping its group and status checks.
+// Reload the grant and IP restrictions to prevent stale authorization on revocation.
+func BillingTokenScope() func(c *gin.Context) {
+	return func(c *gin.Context) {
+		token, err := model.GetTokenByIds(c.GetInt("token_id"), c.GetInt("id"))
+		if err != nil || token.Key != c.GetString("token_key") || token.Status != common.TokenStatusEnabled ||
+			(token.ExpiredTime != -1 && token.ExpiredTime <= common.GetTimestamp()) ||
+			checkTokenIpLimits(c, token) != nil {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		c.Set("usage_token", token)
+		c.Next()
+	}
+}
+
+func tokenReadOnlyAuth(usage bool) func(c *gin.Context) {
 	return func(c *gin.Context) {
 		key := c.Request.Header.Get("Authorization")
 		if key == "" {
@@ -288,7 +322,7 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 		parts := strings.Split(key, "-")
 		key = parts[0]
 
-		token, err := model.GetTokenByKey(key, false)
+		token, err := model.GetTokenByKey(key, usage)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				c.JSON(http.StatusUnauthorized, gin.H{
@@ -320,13 +354,22 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 		if err := checkTokenIpLimits(c, token); err != nil {
 			c.JSON(http.StatusForbidden, gin.H{
 				"success": false,
-				"message": err.Error(),
+				"message": tokenIpLimitMessage(c, err),
 			})
 			c.Abort()
 			return
 		}
 
 		userCache, err := model.GetUserCache(token.UserId)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// 注销账号是软删除，API key 仍在库里；用户查不到要按无效令牌返回 401，不是数据库错误。
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"success": false,
+				"message": common.TranslateMessage(c, i18n.MsgTokenInvalid),
+			})
+			c.Abort()
+			return
+		}
 		if err != nil {
 			common.SysLog(fmt.Sprintf("TokenAuthReadOnly GetUserCache error for user %d: %v", token.UserId, err))
 			c.JSON(http.StatusInternalServerError, gin.H{
@@ -348,14 +391,26 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 		c.Set("id", token.UserId)
 		c.Set("token_id", token.Id)
 		c.Set("token_key", token.Key)
+		if usage {
+			c.Set("usage_token", token)
+		}
 		c.Next()
 	}
 }
 
 var (
-	errTokenIpUnparsable = errors.New("无法解析客户端 IP 地址")
-	errTokenIpNotAllowed = errors.New("您的 IP 不在令牌允许访问的列表中")
+	errTokenIpUnparsable = errors.New("client IP address cannot be resolved")
+	errTokenIpNotAllowed = errors.New("client IP is not in the token's allowed list")
 )
+
+// tokenIpLimitMessage is the text an AI client or script reads for an IP
+// limit error of checkTokenIpLimits, in the reader's language.
+func tokenIpLimitMessage(c *gin.Context, err error) string {
+	if errors.Is(err, errTokenIpUnparsable) {
+		return i18n.T(c, i18n.MsgAuthClientIPUnresolved)
+	}
+	return i18n.T(c, i18n.MsgAuthTokenIPNotAllowed)
+}
 
 // checkTokenIpLimits 校验令牌的 IP 白名单；未配置白名单时放行。
 func checkTokenIpLimits(c *gin.Context, token *model.Token) error {
@@ -469,14 +524,19 @@ func tokenAuth(allowExhausted bool) func(c *gin.Context) {
 
 		if err := checkTokenIpLimits(c, token); err != nil {
 			if errors.Is(err, errTokenIpUnparsable) {
-				abortWithOpenAiMessage(c, http.StatusForbidden, err.Error())
+				abortWithOpenAiMessage(c, http.StatusForbidden, tokenIpLimitMessage(c, err))
 			} else {
-				abortWithOpenAiMessage(c, http.StatusForbidden, err.Error(), types.ErrorCodeAccessDenied)
+				abortWithOpenAiMessage(c, http.StatusForbidden, tokenIpLimitMessage(c, err), types.ErrorCodeAccessDenied)
 			}
 			return
 		}
 
 		userCache, err := model.GetUserCache(token.UserId)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			// 注销账号是软删除，API key 仍在库里；用户查不到要按无效令牌返回 401，不是数据库错误。
+			abortWithOpenAiMessage(c, http.StatusUnauthorized, common.TranslateMessage(c, i18n.MsgTokenInvalid))
+			return
+		}
 		if err != nil {
 			common.SysLog(fmt.Sprintf("TokenAuth GetUserCache error for user %d: %v", token.UserId, err))
 			abortWithOpenAiMessage(c, http.StatusInternalServerError,
@@ -496,19 +556,19 @@ func tokenAuth(allowExhausted bool) func(c *gin.Context) {
 		usableGroups := service.GetUserEffectiveGroups(userGroup, userCache.AdditionalCustomerTiers.Values())
 		if tokenGroup != "" {
 			if _, ok := usableGroups[tokenGroup]; !ok {
-				abortWithOpenAiMessage(c, http.StatusForbidden, fmt.Sprintf("无权访问 %s 分组", tokenGroup))
+				abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthTokenGroupForbidden, map[string]any{"Group": tokenGroup}))
 				return
 			}
 			// check group in common.GroupRatio
 			if !ratio_setting.ContainsGroupRatio(tokenGroup) {
 				if tokenGroup != "auto" {
-					abortWithOpenAiMessage(c, http.StatusForbidden, fmt.Sprintf("分组 %s 已被弃用", tokenGroup))
+					abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthTokenGroupDeprecated, map[string]any{"Group": tokenGroup}))
 					return
 				}
 			}
 			userGroup = tokenGroup
 		} else if _, ok := usableGroups[userGroup]; !ok {
-			abortWithOpenAiMessage(c, http.StatusForbidden, fmt.Sprintf("主分组 %s 未被管理员授权，请为令牌选择可用分组", userGroup))
+			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthUserGroupUnauthorized, map[string]any{"Group": userGroup}))
 			return
 		}
 		common.SetContextKey(c, constant.ContextKeyUsingGroup, userGroup)
@@ -546,8 +606,8 @@ func SetupContextForToken(c *gin.Context, token *model.Token, parts ...string) e
 			c.Set("specific_channel_id", parts[1])
 		} else {
 			c.Header("specific_channel_version", "701e3ae1dc3f7975556d354e0675168d004891c8")
-			abortWithOpenAiMessage(c, http.StatusForbidden, "普通用户不支持指定渠道")
-			return fmt.Errorf("普通用户不支持指定渠道")
+			abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgAuthChannelSelectForbidden))
+			return fmt.Errorf("specifying a channel is not supported for ordinary users")
 		}
 	}
 	return nil

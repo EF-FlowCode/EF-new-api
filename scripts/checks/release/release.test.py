@@ -17,6 +17,7 @@ import release_remote as remote
 import release_local as local
 import release_baseline as baseline
 import release_ui as ui
+import task_plugins
 from pricing_equivalence import compare as compare_pricing
 
 spec = importlib.util.spec_from_file_location('release_checks', Path(__file__).with_name('release-checks.py'))
@@ -39,6 +40,38 @@ def attach_baseline(directory, plan, proof, record, old='old'):
     entry = record['checks'][0]
     release.save(Path(directory) / entry['file'], proof)
     entry['sha256'] = core.file_hash(Path(directory) / entry['file'])
+
+
+class TokenQuotaMigrationTests(unittest.TestCase):
+    def test_last_empty_extra_is_restored_after_shell_trimming(self):
+        stack = Mock()
+        old = 'deleted_at\tdatetime(3)\tYES\tMUL\tNULL\t'
+        new = 'allow_user_quota_query\ttinyint(1)\tNO\t\t0\t'
+        stack.sql.side_effect = [old.strip(), (old + '\n' + new).strip()]
+        before = local.token_quota_columns(stack)
+        after = local.token_quota_columns(stack)
+        self.assertEqual(before, [old.split('\t')])
+        local.verify_token_quota_upgrade(before, after, 'same', 'same')
+
+    def test_only_adds_disabled_permission_to_unchanged_rows(self):
+        stack = Mock()
+        stack.sql.return_value = '1\t42\t0\n2\t23\t0'
+        before = [['id', 'bigint', 'NO', 'PRI', 'NULL', 'auto_increment'],
+                  ['remain_quota', 'bigint', 'YES', '', '0', '']]
+        column = ['allow_user_quota_query', 'tinyint(1)', 'NO', '', '0', '']
+        after = before + [column]
+        expected = local.token_quota_expectation(stack, before)
+        stack.sql.assert_called_once_with('SELECT *, 0 AS allow_user_quota_query FROM `tokens`')
+        self.assertIsNone(local.token_quota_expectation(stack, after))
+        local.verify_token_quota_upgrade(before, after, expected, expected)
+        for schema in (before, list(reversed(before)) + [column],
+                       before + [column[:4] + ['1', '']], before + [column, column]):
+            with self.assertRaises(local.ReleaseError):
+                local.verify_token_quota_upgrade(before, schema, expected, expected)
+        for rows in (['1\t42\t1','2\t23\t0'], ['1\t43\t0','2\t23\t0'], ['1\t42\t0']):
+            with self.assertRaises(local.ReleaseError):
+                local.verify_token_quota_upgrade(before, after, expected,
+                    {'rows': len(rows), 'sha256': local.digest(sorted(rows))})
 
 
 class ReleaseTests(unittest.TestCase):
@@ -129,6 +162,11 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(set(billing['checks']), {'targeted_tests', *core.BILLING_CHECKS})
         ui = self.make_plan('scripts/checks/ui/release-ui.cjs')
         self.assertTrue({'api_and_ui', *core.CLONE_CHECKS} <= set(ui['checks']))
+        for path in ('scripts/images/release-ui.Dockerfile', 'scripts/release/release_ui.py'):
+            plan = self.make_plan('go.mod', path)
+            self.assertTrue({'api_and_ui', 'task_pricing_readiness', *core.CLONE_CHECKS} <= set(plan['checks']))
+        backup = self.make_plan('go.mod', 'scripts/images/backup-client.Dockerfile')
+        self.assertIn('backup_chain_restore', backup['checks'])
         docs = self.make_plan('docs/a.md')
         self.assertEqual((docs['mode'], docs['checks']), ('docs', []))
 
@@ -223,6 +261,54 @@ class ReleaseTests(unittest.TestCase):
             with patch.object(release.subprocess, 'run', side_effect=fake_run), patch.object(release.time, 'sleep'):
                 self.assertEqual(release.run([release.SSH, 'host', 'job'], log=log), '')
             self.assertEqual(len(attempts), 2)
+
+    def test_read_only_ssh_retries_stalled_and_dropped_connections(self):
+        stalled = subprocess.TimeoutExpired('ssh', 30)
+        # Authenticated, then dropped: unsafe to repeat for a write, harmless for a read.
+        dropped = Mock(returncode=255, stdout=b'', stderr=b'Connection to 1.2.3.4 closed by remote host.\n')
+        answer = Mock(returncode=0, stdout=b'{"phase": "stable"}\n', stderr=b'')
+        item = release.Release({'remote_root': '/opt/app', 'host': 'eflow'})
+        with patch.object(release.subprocess, 'run', side_effect=[stalled, dropped, answer]) as invoke, \
+                patch.object(release.time, 'sleep') as pause:
+            self.assertEqual(item.ssh(['cat', 'state.json'], read_only=True), '{"phase": "stable"}')
+        self.assertEqual([c.args[0] for c in pause.call_args_list], list(release.READ_ONLY_RETRIES[:2]))
+        for call in invoke.call_args_list:
+            self.assertEqual(call.kwargs['stdin'], subprocess.DEVNULL)
+            self.assertEqual(call.kwargs['timeout'], 30)
+            self.assertIn('ConnectTimeout=15', call.args[0])
+
+    def test_read_only_ssh_resends_the_program_on_every_attempt(self):
+        answer = Mock(returncode=0, stdout=b'{}', stderr=b'')
+        item = release.Release({'remote_root': '/opt/app', 'host': 'eflow'})
+        with patch.object(release.subprocess, 'run',
+                          side_effect=[subprocess.TimeoutExpired('ssh', 120), answer]) as invoke, \
+                patch.object(release.time, 'sleep'):
+            item.ssh(['python3', '-'], input_data=b'print({})', read_only=True, timeout=120)
+        for call in invoke.call_args_list:
+            self.assertEqual(call.kwargs['input'], b'print({})')
+            self.assertNotIn('stdin', call.kwargs)
+
+    def test_read_only_ssh_reports_unreachable_only_when_nothing_answered(self):
+        item = release.Release({'remote_root': '/opt/app', 'host': 'eflow'})
+        with patch.object(release.subprocess, 'run', side_effect=subprocess.TimeoutExpired('ssh', 30)) as invoke, \
+                patch.object(release.time, 'sleep'):
+            with self.assertRaisesRegex(release.Unreachable, 'Cannot reach production'):
+                item.ssh(['cat', 'state.json'], read_only=True)
+        self.assertEqual(invoke.call_count, len(release.READ_ONLY_RETRIES) + 1)
+        # The server answered "no such file": a real result, neither retried nor "unreachable".
+        missing = Mock(returncode=1, stdout=b'', stderr=b'cat: state.json: No such file or directory\n')
+        with patch.object(release.subprocess, 'run', return_value=missing) as invoke:
+            with self.assertRaisesRegex(core.ReleaseError, 'No such file') as caught:
+                item.ssh(['cat', 'state.json'], read_only=True)
+        self.assertNotIsInstance(caught.exception, release.Unreachable)
+        self.assertEqual(invoke.call_count, 1)
+
+    def test_writes_over_ssh_are_never_repeated_after_a_timeout(self):
+        item = release.Release({'remote_root': '/opt/app', 'host': 'eflow'})
+        with patch.object(release.subprocess, 'run', side_effect=subprocess.TimeoutExpired('ssh', 120)) as invoke:
+            with self.assertRaises(subprocess.TimeoutExpired):
+                item.ssh(['sh', 'rolling-remote.sh', 'release'])
+        self.assertEqual(invoke.call_count, 1)
 
     def test_release_tests_delegate_scopes_to_docker_entry_only(self):
         for changes, scopes in [(['docs/example.md'], []), (['web/src/main.tsx'], ['--web']),
@@ -694,7 +780,7 @@ class BaselineTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'provenance'):
                 module.sanitize_migration_provenance(pricing)
             record = {'source_hash': 'source', 'target_hash': 'target', 'original': '{"version":2,"models":{}}',
-                      'entries': [{'model': 'm', 'channel_id': 153, 'status': 'ready'}]}
+                      'entries': [{'model': 'm', 'channel_id': 900, 'status': 'ready'}]}
             pricing['ModelPricingTaskMigrationV1'] = json.dumps(record)
             result = module.sanitize_migration_provenance(pricing)
             saved = json.loads(result['ModelPricingTaskMigrationV1'])
@@ -746,7 +832,7 @@ class BaselineTests(unittest.TestCase):
         spec.loader.exec_module(module)
         captured = {'channels': [{'id': 74, 'type': 1, 'status': 2, 'models': 'gpt',
                                   'model_mapping': '{"gpt":"other"}', 'group': 'vip'}],
-                    'bindings': [{'channel_id': 153, 'key': 'sora', 'enabled': False}],
+                    'bindings': [{'channel_id': 900, 'key': 'sora', 'enabled': False}],
                     'control': [{'revision': 4, 'enabled': False}], 'plugins': [], 'sources': []}
         result = module.sanitize_task_pricing(captured)
         self.assertEqual(result['channels'][0]['id'], 1000)
@@ -1070,7 +1156,7 @@ class CheckLaneTests(unittest.TestCase):
         self.assertEqual(set(members) | {'targeted_tests'}, set(release.standard_checks()))
         lanes = dict(release.Release.LANES)
         self.assertIn('api_and_ui', lanes['clone'])
-        self.assertEqual(set(lanes['billing']), set(core.BILLING_CHECKS))
+        self.assertEqual(set(lanes['billing']), set(core.BILLING_CHECKS) | {release.PLUGIN_CHECK})
 
     def test_lane_subnet_pools_do_not_overlap_and_stay_in_the_pool(self):
         import ipaddress
@@ -1100,10 +1186,126 @@ class AcceptanceRollbackTests(unittest.TestCase):
         self.assertIn('rollback', item.ssh.call_args.args[0])
         item.persist.assert_called_once()
 
+    def test_unreachable_production_is_not_a_failed_release(self):
+        for mode in ('blue_green', 'maintenance'):
+            item = self.runner(mode)
+            item.acceptance.side_effect = release.Unreachable('Cannot reach production over SSH')
+            with self.assertRaisesRegex(core.ReleaseError, '未回滚.*resume'):
+                item.acceptance_or_rollback()
+            item.ssh.assert_not_called()
+            item.persist.assert_not_called()
+
+    def test_stalled_state_read_after_the_switch_does_not_roll_back(self):
+        """2026-12-22: the receipt was read, then the state.json read hung and rolled a healthy release back."""
+        item = self.runner('blue_green')
+        del item.acceptance, item.ssh
+        receipt = json.dumps({'result': 'passed', 'release_id': 'release-test'}).encode()
+        commands = []
+
+        def fake_run(args, **kwargs):
+            commands.append(args[-1])
+            if args[-1].endswith('receipt.json'):
+                return subprocess.CompletedProcess(args, 0, stdout=receipt, stderr=b'')
+            raise subprocess.TimeoutExpired(args, kwargs['timeout'])
+
+        with patch.object(release.subprocess, 'run', side_effect=fake_run), patch.object(release.time, 'sleep'):
+            with self.assertRaisesRegex(core.ReleaseError, '未回滚'):
+                item.acceptance_or_rollback()
+        self.assertFalse([c for c in commands if 'rollback' in c])
+
     def test_maintenance_is_never_rolled_back_automatically(self):
         item = self.runner('maintenance')
         with self.assertRaisesRegex(core.ReleaseError, 'public check failed'):
             item.acceptance_or_rollback()
+        item.ssh.assert_not_called()
+
+
+class ResumeAfterRemoteSwitchTests(unittest.TestCase):
+    """The server finished the switch but the local process lost SSH before recording it."""
+    STALE = 'Production baseline is stale; sync and validate a new clone'
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+
+    def runner(self, receipt=None, returncode=0, operation='release-test', phase='stable'):
+        item = release.Release({'remote_root': '/opt/app', 'host': 'eflow'})
+        item.id = 'release-test'
+        item.directory = self.directory
+        item.state = {'plan': {'mode': 'blue_green', 'checks': ['backup', 'targeted_tests']},
+                      'stages': {name: {'result': 'passed'} for name in
+                                 ('tag', 'fixtures', 'build', 'validation', 'upload')}}
+        item.persist = Mock()
+        item.assert_inputs = Mock()
+        item.gate = Mock()
+        item.production_pricing = Mock()
+        state = json.dumps({'release_operation': operation, 'phase': phase})
+        item.ssh = Mock(side_effect=lambda args, **kwargs: state if args[-1].endswith('state.json') else 'job done')
+        stdout = json.dumps(receipt).encode() if receipt is not None else b''
+        self.read = patch.object(release.subprocess, 'run', return_value=subprocess.CompletedProcess(
+            [], returncode, stdout=stdout, stderr=b'cat: receipt.json: No such file or directory'))
+        self.read.start()
+        self.addCleanup(self.read.stop)
+        return item
+
+    def server_job_started(self, item):
+        return any('rolling-remote.sh' in ' '.join(call.args[0]) for call in item.ssh.call_args_list)
+
+    def test_passed_receipt_skips_gate_and_resume_reaches_acceptance(self):
+        item = self.runner({'result': 'passed', 'release_id': 'release-test'})
+        item.acceptance = Mock()
+        item.prune = Mock()
+        with patch.dict(os.environ):
+            item.execute()
+        item.gate.assert_not_called()
+        item.production_pricing.assert_not_called()
+        self.assertFalse(self.server_job_started(item), 'a finished switch is never started again')
+        item.acceptance.assert_called_once()
+        self.assertEqual(item.state['stages']['switch']['result'], 'passed')
+        self.assertEqual(item.state['stages']['acceptance']['result'], 'passed')
+        item.prune.assert_called_once()
+
+    def test_without_receipt_a_stale_baseline_still_blocks_the_cutover(self):
+        item = self.runner(returncode=1)
+        item.gate.side_effect = core.ReleaseError(self.STALE)
+        with self.assertRaisesRegex(core.ReleaseError, 'stale'):
+            item.activate()
+        item.gate.assert_called_once()
+        item.ssh.assert_not_called()
+
+    def test_receipt_of_another_release_runs_the_gate_and_the_server_job(self):
+        item = self.runner({'result': 'passed', 'release_id': 'release-other'})
+        item.activate()
+        item.gate.assert_called_once()
+        self.assertTrue(self.server_job_started(item))
+
+    def test_failed_receipt_runs_the_gate(self):
+        item = self.runner({'result': 'failed', 'release_id': 'release-test'})
+        item.gate.side_effect = core.ReleaseError(self.STALE)
+        with self.assertRaisesRegex(core.ReleaseError, 'stale'):
+            item.activate()
+        self.assertFalse(self.server_job_started(item))
+
+    def test_passed_receipt_but_another_operation_owns_production(self):
+        item = self.runner({'result': 'passed', 'release_id': 'release-test'}, operation='release-later')
+        with self.assertRaisesRegex(core.ReleaseError, 'Another operation'):
+            item.activate()
+        item.gate.assert_not_called()
+        self.assertFalse(self.server_job_started(item))
+
+    def test_passed_receipt_but_production_not_stable(self):
+        item = self.runner({'result': 'passed', 'release_id': 'release-test'}, phase='worker_handoff')
+        with self.assertRaisesRegex(core.ReleaseError, 'Another operation'):
+            item.activate()
+        item.gate.assert_not_called()
+
+    def test_unreachable_production_never_decides_blind(self):
+        item = self.runner(returncode=255)
+        with patch.object(release.time, 'sleep'), \
+                self.assertRaisesRegex(release.Unreachable, 'Cannot reach production'):
+            item.activate()
+        item.gate.assert_not_called()
         item.ssh.assert_not_called()
 
 
@@ -1114,6 +1316,193 @@ class UIEvidenceTests(unittest.TestCase):
         self.assertNotIn("'xb'", copy)
         self.assertIn('os.replace(temp, destination)', copy)
         self.assertIn('destination.unlink(missing_ok=True)', copy)
+
+
+class TaskPluginReleaseTests(unittest.TestCase):
+    """eflow: changed task plugins, billing replay verdicts and binding moves."""
+    OLD, NEW, OTHER = 'a' * 64, 'b' * 64, 'c' * 64
+
+    def plan(self, changes, mode='blue_green'):
+        return {'schema': core.SCHEMA, 'mode': mode, 'changes': changes, 'checks': ['targeted_tests'], 'reasons': [],
+                'fingerprints': {'application': 'a', 'deployment': 'b', 'tests': 'c', 'docs': 'd'}, 'id': 'original'}
+
+    def report(self, verdict, old=None, new=None, key='doubao'):
+        return {'key': key, 'verdict': verdict, 'old_hash': old or self.OLD, 'new_hash': new or self.NEW,
+                'old_version': '1', 'new_version': '2', 'reasons': ['why']}
+
+    def test_plan_adds_replay_only_for_application_releases_with_plugin_changes(self):
+        plan = release.with_task_plugins(self.plan(['plugins/tasks/doubao/plugin.js', 'model/x.go']), [], [
+            {'channel_id': 901, 'key': 'doubao', 'version': '1', 'source_hash': self.OLD, 'enabled': True, 'stored': True},
+            {'channel_id': 58, 'key': 'happyhorse', 'version': '1', 'source_hash': self.OTHER, 'enabled': True, 'stored': True}])
+        self.assertIn(release.PLUGIN_CHECK, plan['checks'])
+        self.assertEqual(plan['task_plugins']['changed'], ['doubao'])
+        self.assertEqual([b['channel_id'] for b in plan['task_plugins']['affected_bindings']], [901])
+        self.assertEqual(plan['id'], release.plan_id(plan))
+        accepted = release.with_task_plugins(self.plan(['plugins/tasks/doubao/plugin.js']), ['doubao'])
+        self.assertNotEqual(accepted['id'], release.with_task_plugins(self.plan(['plugins/tasks/doubao/plugin.js']))['id'],
+                            'acceptance is part of the plan identity')
+        unchanged = self.plan(['model/x.go'])
+        self.assertIs(release.with_task_plugins(unchanged), unchanged)
+        validation = release.with_task_plugins(self.plan(['plugins/tasks/doubao/plugin.js'], 'validation'))
+        self.assertNotIn(release.PLUGIN_CHECK, validation['checks'])
+        with self.assertRaisesRegex(core.ReleaseError, 'does not change: kling'):
+            release.with_task_plugins(self.plan(['plugins/tasks/doubao/plugin.js']), ['kling'])
+        self.assertEqual(task_plugins.parse_accepted('doubao, kling,doubao'), ['doubao', 'kling'])
+        with self.assertRaises(task_plugins.PluginReleaseError):
+            task_plugins.parse_accepted('doubao;rm')
+
+    def test_verdicts_decide_upgrades(self):
+        bound = [{'channel_id': 901, 'key': 'doubao', 'source_hash': self.OLD}]
+        ok, upgrades, problems = task_plugins.evaluate({'plugins': [self.report('equivalent')]}, ['doubao'], [], bound)
+        self.assertTrue(ok)
+        self.assertEqual(upgrades, [{'key': 'doubao', 'from': [self.OLD], 'to': self.NEW, 'to_version': '2', 'verdict': 'equivalent'}])
+        ok, upgrades, problems = task_plugins.evaluate({'plugins': [self.report('different')]}, ['doubao'], [], bound)
+        self.assertFalse(ok)
+        self.assertIn('-AcceptPluginChange doubao', problems[0])
+        ok, upgrades, _ = task_plugins.evaluate({'plugins': [self.report('different')]}, ['doubao'], ['doubao'], bound)
+        self.assertTrue(ok)
+        self.assertEqual(upgrades[0]['verdict'], 'different')
+        ok, _, problems = task_plugins.evaluate({'plugins': [self.report('blocked')]}, ['doubao'], ['doubao'], bound)
+        self.assertFalse(ok, 'acceptance never overrides a blocked plugin')
+        ok, upgrades, _ = task_plugins.evaluate({'plugins': [self.report('blocked', key='kling')]}, ['kling'], [], bound)
+        self.assertTrue(ok, 'an unbound plugin never blocks')
+        self.assertEqual(upgrades, [])
+        ok, _, problems = task_plugins.evaluate({'plugins': []}, ['doubao'], [], bound)
+        self.assertFalse(ok)
+        with self.assertRaises(task_plugins.PluginReleaseError):
+            task_plugins.evaluate({'plugins': [dict(self.report('equivalent'), verdict='maybe')]}, ['doubao'], [], bound)
+
+    def test_proof_must_match_plan(self):
+        plan = release.with_task_plugins(self.plan(['plugins/tasks/doubao/plugin.js']), ['doubao'])
+        bound = [{'channel_id': 901, 'key': 'doubao', 'source_hash': self.OLD}]
+        report = {'plugins': [self.report('different')]}
+        _, upgrades, _ = task_plugins.evaluate(report, ['doubao'], ['doubao'], bound)
+        proof = {'result': 'passed', 'changed': ['doubao'], 'accepted': ['doubao'], 'report': report, 'bindings': bound, 'upgrades': upgrades}
+        self.assertTrue(release.task_plugin_proof_ok(plan, proof))
+        self.assertFalse(release.task_plugin_proof_ok(plan, dict(proof, accepted=[])))
+        self.assertFalse(release.task_plugin_proof_ok(plan, dict(proof, upgrades=[])))
+        self.assertFalse(release.task_plugin_proof_ok(release.with_task_plugins(self.plan(['plugins/tasks/doubao/plugin.js'])), proof))
+
+    def test_moves_follow_live_bindings_and_revert(self):
+        upgrades = [{'key': 'doubao', 'from': [self.OLD], 'to': self.NEW, 'to_version': '2'}]
+        live = [{'channel_id': 901, 'key': 'doubao', 'version': '1', 'source_hash': self.OLD},
+                {'channel_id': 902, 'key': 'doubao', 'version': '0', 'source_hash': self.OTHER},
+                {'channel_id': 903, 'key': 'doubao', 'version': '2', 'source_hash': self.NEW},
+                {'channel_id': 58, 'key': 'happyhorse', 'version': '1', 'source_hash': self.OLD}]
+        moves, skipped = task_plugins.binding_moves(upgrades, live)
+        self.assertEqual(moves, [{'channel_id': 901, 'key': 'doubao', 'from': self.OLD, 'from_version': '1', 'to': self.NEW, 'to_version': '2'}])
+        self.assertEqual(skipped, [902], 'a binding at a hash the replay never compared is left alone')
+        self.assertEqual(task_plugins.revert_moves(moves), [{'channel_id': 901, 'key': 'doubao', 'from': self.NEW,
+                                                             'from_version': '2', 'to': self.OLD, 'to_version': '1'}])
+
+    def runner(self, live):
+        item = release.Release({'remote_root': '/opt/app', 'host': 'eflow', 'mysql_container': 'mysql'})
+        item.id = 'release-test'
+        plan = release.with_task_plugins(self.plan(['plugins/tasks/doubao/plugin.js']))
+        bound = [{'channel_id': 901, 'key': 'doubao', 'source_hash': self.OLD}]
+        report = {'plugins': [self.report('equivalent')]}
+        _, upgrades, _ = task_plugins.evaluate(report, ['doubao'], [], bound)
+        item.state = {'plan': plan}
+        item.persist = lambda **fields: item.state.update(fields)
+        item.plugin_state = Mock(side_effect=lambda: {'bindings': [dict(b) for b in live]})
+        item.apply_plugin_moves = Mock()
+        return item, {'result': 'passed', 'changed': ['doubao'], 'accepted': [], 'report': report, 'bindings': bound, 'upgrades': upgrades}
+
+    def test_upgrade_after_switch_records_intent_and_resumes(self):
+        live = [{'channel_id': 901, 'key': 'doubao', 'version': '1', 'source_hash': self.OLD}]
+        item, proof = self.runner(live)
+        with tempfile.TemporaryDirectory() as folder:
+            item.directory = Path(folder)
+            release.save(item.directory / (release.PLUGIN_CHECK + '.json'), proof)
+            item.upgrade_plugin_bindings()
+            self.assertEqual(item.apply_plugin_moves.call_args.args[0], 'task_plugin.binding_upgrade')
+            self.assertEqual(item.state['plugin_binding_changes'][0]['to'], self.NEW)
+            # Lost reply after commit: a retry sees the binding moved and keeps the record.
+            live[0]['source_hash'] = self.NEW
+            item.apply_plugin_moves.reset_mock()
+            item.upgrade_plugin_bindings()
+            item.apply_plugin_moves.assert_not_called()
+            self.assertEqual(len(item.state['plugin_binding_changes']), 1)
+            # Someone else moved it meanwhile: refuse.
+            live[0]['source_hash'] = self.OTHER
+            with self.assertRaisesRegex(core.ReleaseError, 'changed during the release'):
+                item.upgrade_plugin_bindings()
+            # Rollback reverts only what is still at the release's target.
+            live[0]['source_hash'] = self.NEW
+            item.revert_plugin_bindings()
+            action, moves, _ = item.apply_plugin_moves.call_args.args
+            self.assertEqual(action, 'task_plugin.binding_revert')
+            self.assertEqual((moves[0]['from'], moves[0]['to'], moves[0]['to_version']), (self.NEW, self.OLD, '1'))
+            self.assertTrue(item.state['plugin_binding_reverted'])
+            item.apply_plugin_moves.reset_mock()
+            item.revert_plugin_bindings()
+            item.apply_plugin_moves.assert_not_called()
+
+    def test_upgrade_requires_matching_evidence(self):
+        item, proof = self.runner([])
+        with tempfile.TemporaryDirectory() as folder:
+            item.directory = Path(folder)
+            release.save(item.directory / (release.PLUGIN_CHECK + '.json'), dict(proof, accepted=['doubao']))
+            with self.assertRaisesRegex(core.ReleaseError, 'does not match this plan'):
+                item.upgrade_plugin_bindings()
+            item.apply_plugin_moves.assert_not_called()
+
+    def test_fixed_source_found_in_history(self):
+        import hashlib
+        source = b'older reviewed source\n'
+        checksum = hashlib.sha256(source).hexdigest()
+
+        def git(args, **kwargs):
+            if args[1] == 'log':
+                return SimpleNamespace(returncode=0, stdout=b'newer\nolder\n')
+            return SimpleNamespace(returncode=0, stdout=source if args[2].startswith('older:') else b'newer source\n')
+        with patch.object(task_plugins.subprocess, 'run', side_effect=git):
+            self.assertEqual(task_plugins.source_by_hash(REPOSITORY_ROOT, 'doubao', checksum, ['deployed']), source.decode())
+            self.assertIsNone(task_plugins.source_by_hash(REPOSITORY_ROOT, 'doubao', 'd' * 64, ['deployed']))
+
+    def test_binding_script_is_compare_and_swap(self):
+        spec = importlib.util.spec_from_file_location('task_plugin_bindings', RELEASE_SCRIPTS / 'task-plugin-bindings.py')
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        good = {'release': 'release-test', 'action': 'task_plugin.binding_upgrade',
+                'moves': [{'channel_id': 901, 'key': 'doubao', 'from': self.OLD, 'to': self.NEW, 'to_version': '1.0.3-eflow.1'}]}
+        self.assertEqual(len(script.validate_spec(good)), 1)
+        for bad in ({**good, 'action': 'drop'}, {**good, 'release': 'x'},
+                    {**good, 'moves': [dict(good['moves'][0], to="b' OR 1=1 -- ")]},
+                    {**good, 'moves': [dict(good['moves'][0], to_version="1'; DROP")]},
+                    {**good, 'moves': [dict(good['moves'][0], to=self.OLD)]},
+                    {**good, 'moves': good['moves'] * 2}):
+            with self.assertRaises(RuntimeError):
+                script.validate_spec(bad)
+        calls = []
+
+        def mysql(args, input, **kwargs):
+            text = input.decode()
+            calls.append(text)
+            if 'START TRANSACTION READ ONLY' in text:
+                rows = ['binding\t{"channel_id":901,"key":"doubao","version":"1","source_hash":"%s","enabled":1,"stored":1}' % (
+                    self.NEW if len(calls) > 2 else self.OLD), 'revision\t7']
+                return SimpleNamespace(returncode=0, stdout='\n'.join(rows).encode(), stderr=b'')
+            return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
+        with patch.object(script.subprocess, 'run', side_effect=mysql):
+            result = script.apply('mysql', ('u', 'p', 'new_api'), ('u', 'p', 'new_api'), good)
+        self.assertEqual(result['result'], 'applied')
+        write = calls[1]
+        statements = write.split(';\n')
+        self.assertEqual(statements[1], 'START TRANSACTION')
+        self.assertIn('FOR UPDATE', statements[2])
+        self.assertTrue(statements[3].endswith('AS guard_binding_901'))
+        self.assertIn("source_hash = '%s'" % self.OLD, statements[3])
+        self.assertTrue(statements[4].endswith('AS guard_source_901'))
+        self.assertIn('SHA2(source, 256)', statements[4])
+        self.assertIn("WHERE channel_id = 901 AND source_hash = '%s'" % self.OLD, statements[5])
+        self.assertIn('factory = 1', statements[5])
+        self.assertIn('revision = revision + 1', statements[6])
+        self.assertIn('INSERT INTO audit_logs', statements[7])
+        self.assertIn('task_plugin.binding_upgrade', statements[7])
+        self.assertEqual(statements[8], 'COMMIT')
+        self.assertEqual(script.failed_guard('ERROR 1242 (21000) at line 4: Subquery returns more than 1 row', statements), 'binding_901')
+        self.assertIsNone(script.failed_guard('ERROR 1045 at line 1: denied', statements))
 
 
 if __name__ == '__main__':

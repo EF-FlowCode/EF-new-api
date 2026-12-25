@@ -58,7 +58,7 @@ func TestPluginDurableSubmissionMySQL(t *testing.T) {
 			source, err := plugins.Source("happyhorse")
 			require.NoError(t, err)
 			m := durableTestManager(t, "happyhorse", source, 58)
-			require.NoError(t, m.BindProduction(t.Context(), 58, management.ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Factory: true, Enabled: true}))
+			require.NoError(t, m.BindProduction(t.Context(), 58, management.ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Enabled: true}))
 			old := ratio_setting.ModelPrice2JSONString()
 			t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(old)) })
 			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"happyhorse-1.0-t2v":0.001}`))
@@ -162,6 +162,8 @@ func TestPluginDurableSubmissionMySQL(t *testing.T) {
 			}
 			if mode == "save_failure" {
 				require.NoError(t, model.DB.Callback().Update().Remove("reject_acceptance"))
+				// eflow: the evidence references the key; recovery re-reads it from the channel.
+				require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = 58").Update("key", "provider-key").Error)
 				// A fresh manager has no original request-local state.
 				fresh := management.NewManager(model.SQLTaskPluginStore{DB: func() *gorm.DB { return model.DB }}, nil)
 				recovered, err := service.RecoverPluginSubmission(context.Background(), fresh, task.ID)

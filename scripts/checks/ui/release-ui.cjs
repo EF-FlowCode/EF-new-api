@@ -92,13 +92,17 @@ async function api(endpoint, options={}) {
     for (const [field,value] of Object.entries(fields)) await page.locator('#token-price-'+field).fill(value);
     await page.getByRole('dialog').getByRole('button',{name:'Add',exact:true}).click();
     async function save() {
-      const response=page.waitForResponse(r=>r.url().endsWith('/api/option/bulk') && r.request().method()==='PUT');
       // 系统设置各分区统一用 SettingsSaveButton，文案是 Save Changes（fa939ef39）。
       await page.getByRole('button',{name:'Save Changes',exact:true}).click();
       // Saving prices first opens the per-model price change review (06dd251ed).
       const review=page.getByRole('alertdialog').filter({hasText:'Review price changes'});
-      await review.getByRole('button',{name:'Save changes',exact:true}).click();
-      assert((await (await response).json()).success);
+      const confirm=review.getByRole('button',{name:'Confirm and save',exact:true});
+      await confirm.waitFor({state:'visible'});
+      const [response]=await Promise.all([
+        page.waitForResponse(r=>r.url().endsWith('/api/option/bulk') && r.request().method()==='PUT'),
+        confirm.click(),
+      ]);
+      assert((await response.json()).success);
     }
     async function edit() {
       await page.reload();
@@ -133,13 +137,39 @@ async function api(endpoint, options={}) {
     await page.goto(origin+'/pricing');
     await page.getByPlaceholder(/Search/i).first().waitFor({state:'visible'});
     await page.screenshot({path:path.join(root,'ui-public-pricing.png'),fullPage:true,animations:'disabled'});
+    // Exercise the real row and portalled dialog without a supplier, key or migration.
+    const fixture = {id: 9194, name: 'Sub2 dialog fixture', type: 1, status: 1, group: 'default',
+      models: 'model-one,model-two', settings: '{}', channel_info: {is_multi_key: false},
+      base_url: 'https://example.invalid', priority: 0, weight: 0, used_quota: 0, balance: 0};
+    const routes = ['/v1/chat/completions','/v1/responses','/v1/models'].map(p =>
+      ({mode:'proxy', incoming_path:p, upstream_path:p, converter:'none'}));
+    const reply = (route, data) => route.fulfill({status:200, contentType:'application/json',
+      body:JSON.stringify({success:true,data})});
+    await context.route(/\/api\/channel\/?(\?.*)?$/, route =>
+      reply(route,{items:[fixture],total:1,type_counts:{1:1}}));
+    await context.route('**/api/channel/9194/sub2api', route =>
+      reply(route,{version:'fixture',routing:{default:'reject',routes}}));
+    await page.goto(origin+'/channels');
+    const row = page.getByRole('row').filter({hasText:fixture.name});
+    await row.getByRole('button',{name:'Open menu'}).click();
+    await page.getByRole('menuitem',{name:/Sub2API/}).click();
+    const modelSelect = page.getByRole('combobox',{name:'Chat Completions Model'});
+    await modelSelect.focus();
+    await modelSelect.press('End');
+    assert.equal(await modelSelect.inputValue(),'model-two');
+    await page.getByRole('dialog').getByText('Chat Completions',{exact:true}).click();
+    await modelSelect.click();
+    await modelSelect.press('Enter');
+    assert.equal(await page.getByRole('dialog').count(),1);
+    assert.equal(await modelSelect.inputValue(),'model-two');
+    console.log('SUB2_MODEL_SELECTION_STAYED_IN_DIALOG');
     const oauth = await fetch(origin + '/api/oauth/state');
     assert.equal(oauth.status, 200);
     assert.equal((await oauth.json()).success, true);
     const invalidCallback = await fetch(origin + '/api/oauth/github?state=invalid&code=invalid');
     assert.equal(invalidCallback.status, 403);
     fs.writeFileSync(path.join(root,'api_and_ui.json'),JSON.stringify({result:'passed',candidate_image_id:process.env.RELEASE_IMAGE_ID,
-      browser:'Chromium',checks:{nativePriceFieldsReadWrite:true,optionalImageAudioBatch:true,zeroTextAndBatchPersist:true,refreshReopen:true,temporaryModelRemoved:true,allOriginalPricingUnchanged:true,publicPricingRendered:true},
+      browser:'Chromium',checks:{sub2ModelSelection:true,nativePriceFieldsReadWrite:true,optionalImageAudioBatch:true,zeroTextAndBatchPersist:true,refreshReopen:true,temporaryModelRemoved:true,allOriginalPricingUnchanged:true,publicPricingRendered:true},
       oauthStateAccessible:true,oauthInvalidStateRejected:true,
       maintenanceNotice:auditedOAuth ? 'not included in audited baseline UI' : 'draft and no replay verified',
       models:Object.keys(original.models).length,screenshots:['ui-saved-prices.png','ui-public-pricing.png',...(!auditedOAuth ? ['ui-maintenance.png'] : [])]},null,2));

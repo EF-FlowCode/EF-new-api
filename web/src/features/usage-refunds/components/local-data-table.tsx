@@ -22,6 +22,8 @@ import {
   ServerPagination,
   TableEmpty,
   TableSkeleton,
+  pinnedActionsCell,
+  pinnedActionsHead,
 } from '@/components/data-table'
 
 const PAGE_SIZE_OPTIONS = [10, 20, 50, 100] as const
@@ -82,7 +84,10 @@ export function LocalDataTable<TData>({
                 {headerGroup.headers.map((header) => (
                   <TableHead
                     key={header.id}
-                    className={header.column.columnDef.meta?.className}
+                    className={pinnedActionsHead(
+                      header.column.id,
+                      header.column.columnDef.meta?.className
+                    )}
                   >
                     {flexRender(
                       header.column.columnDef.header,
@@ -106,7 +111,9 @@ export function LocalDataTable<TData>({
                   {row.getVisibleCells().map((cell) => (
                     <TableCell
                       key={cell.id}
-                      className={cell.column.columnDef.meta?.className}
+                      className={pinnedActionsCell(cell.column.id, {
+                        className: cell.column.columnDef.meta?.className,
+                      })}
                     >
                       {flexRender(
                         cell.column.columnDef.cell,

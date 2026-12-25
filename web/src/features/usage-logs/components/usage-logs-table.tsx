@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { useSearch, useNavigate } from '@tanstack/react-router'
 import {
   type ColumnDef,
   type SortingState,
@@ -15,9 +15,11 @@ import {
 import { useMediaQuery } from '@/hooks'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { useAuthStore } from '@/stores/auth-store'
+import { ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
-import { useIsAdmin } from '@/hooks/use-admin'
-import { useTableUrlState } from '@/hooks/use-table-url-state'
+import { useAdminView } from '@/hooks/use-admin-view'
+import { useTableUrlState, type NavigateFn } from '@/hooks/use-table-url-state'
 import {
   Table,
   TableBody,
@@ -34,7 +36,12 @@ import {
   MobileCardList,
 } from '@/components/data-table'
 import { PageFooterPortal } from '@/components/layout'
-import { DEFAULT_LOGS_DATA, LOG_TYPE_ENUM } from '../constants'
+import {
+  ACTIVE_TASK_STATUSES,
+  DEFAULT_LOGS_DATA,
+  LOG_TYPE_ENUM,
+  REVIEWABLE_TASK_STATUSES,
+} from '../constants'
 import { useColumnsByCategory } from '../lib/columns'
 import { fetchLogsByCategory } from '../lib/utils'
 import type { LogCategory } from '../types'
@@ -42,7 +49,7 @@ import { CommonLogsFilterBar } from './common-logs-filter-bar'
 import { CommonLogsStats } from './common-logs-stats'
 import { TaskLogsFilterBar } from './task-logs-filter-bar'
 
-const route = getRouteApi('/_authenticated/usage-logs/$section')
+// eflow: 宽松读取 search，兼容 /usage-logs/$section 与 /admin/logs/*。
 
 const logTypeRowTint: Record<number, string> = {
   [LOG_TYPE_ENUM.ERROR]: 'bg-rose-50/40 dark:bg-rose-950/20',
@@ -55,9 +62,13 @@ interface UsageLogsTableProps {
 
 export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   const { t } = useTranslation()
-  const isAdmin = useIsAdmin()
+  const isSuperAdmin = useAuthStore(
+    (s) => s.auth.user?.role === ROLE.SUPER_ADMIN
+  )
+  const isAdmin = useAdminView()
+  const isRoot = isAdmin && isSuperAdmin
   const isMobile = useMediaQuery('(max-width: 640px)')
-  const searchParams = route.useSearch()
+  const searchParams = useSearch({ strict: false })
 
   const {
     columnFilters,
@@ -66,8 +77,8 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     onPaginationChange,
     ensurePageInRange,
   } = useTableUrlState({
-    search: route.useSearch(),
-    navigate: route.useNavigate(),
+    search: useSearch({ strict: false }),
+    navigate: useNavigate() as unknown as NavigateFn,
     pagination: { defaultPage: 1, defaultPageSize: isMobile ? 20 : 100 },
     globalFilter: { enabled: false },
     columnFilters: [
@@ -140,10 +151,28 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       }
       return undefined
     },
+    // eflow: async tasks change on their own; poll while any row is in flight.
+    refetchInterval: (query) => {
+      if (logCategory !== 'task') return false
+      const items = (query.state.data?.items ?? []) as { status?: string }[]
+      return items.some((item) =>
+        ACTIVE_TASK_STATUSES.includes(item.status ?? '')
+      )
+        ? 10_000
+        : false
+    },
   })
 
   const logs = data?.items || []
-  const columns = useColumnsByCategory(logCategory, isAdmin)
+  const showTaskReview =
+    logCategory === 'task' &&
+    isRoot &&
+    logs.some((log) =>
+      REVIEWABLE_TASK_STATUSES.includes(
+        String((log as { status?: unknown }).status ?? '')
+      )
+    )
+  const columns = useColumnsByCategory(logCategory, isAdmin, showTaskReview)
   const isLoadingData = isLoading || (isFetching && !data)
 
   const table = useReactTable({
@@ -166,6 +195,9 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     manualPagination: true,
     manualFiltering: true,
     manualSorting: true,
+    // eflow: only the usage-log API sorts; task and drawing lists would show
+    // sort arrows that never change the result.
+    enableSorting: logCategory === 'common',
     pageCount: Math.ceil((data?.total || 0) / pagination.pageSize),
   })
 

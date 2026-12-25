@@ -1,12 +1,17 @@
 package claudemessages
 
 import (
+	"context"
+	"encoding/base64"
 	"fmt"
+	"slices"
 	"strings"
 
 	"eflow.local/new-api/relaykit/dto"
 	"eflow.local/new-api/relaykit/relayconvert/convmeta"
+	relaymedia "eflow.local/new-api/relaykit/relayconvert/internal/media"
 	kitutil "eflow.local/new-api/relaykit/relayconvert/kitutil"
+	"eflow.local/new-api/relaykit/types"
 )
 
 const (
@@ -22,7 +27,7 @@ type openRouterRequestReasoning struct {
 	Exclude   bool   `json:"exclude,omitempty"`
 }
 
-func ClaudeMessagesRequestToOpenAIChat(claudeRequest dto.ClaudeRequest, info convmeta.Meta) (*dto.GeneralOpenAIRequest, error) {
+func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.ClaudeRequest, info convmeta.Meta) (*dto.GeneralOpenAIRequest, error) {
 	openAIRequest := dto.GeneralOpenAIRequest{
 		Model:       claudeRequest.Model,
 		Temperature: claudeRequest.Temperature,
@@ -165,13 +170,8 @@ func ClaudeMessagesRequestToOpenAIChat(claudeRequest dto.ClaudeRequest, info con
 						CacheControl: mediaMsg.CacheControl,
 					}
 					mediaMessages = append(mediaMessages, message)
-				case "image":
-					imageData := fmt.Sprintf("data:%s;base64,%s", mediaMsg.Source.MediaType, mediaMsg.Source.Data)
-					mediaMessage := dto.MediaContent{
-						Type:     "image_url",
-						ImageUrl: &dto.MessageImageUrl{Url: imageData},
-					}
-					mediaMessages = append(mediaMessages, mediaMessage)
+				case "image", "document":
+					mediaMessages = append(mediaMessages, claudeMediaToChat(ctx, mediaMsg))
 				case "tool_use":
 					toolCall := dto.ToolCallRequest{
 						ID:   mediaMsg.Id,
@@ -195,7 +195,7 @@ func ClaudeMessagesRequestToOpenAIChat(claudeRequest dto.ClaudeRequest, info con
 					if mediaMsg.IsStringContent() {
 						oaiToolMessage.SetStringContent(mediaMsg.GetStringContent())
 					} else {
-						content, media := claudeToolResultToChat(mediaMsg.ParseMediaContent())
+						content, media := claudeToolResultToChat(ctx, mediaMsg.ParseMediaContent())
 						oaiToolMessage.SetStringContent(content)
 						mediaMessages = append(mediaMessages, media...)
 					}
@@ -230,21 +230,73 @@ func requestToJSONString(v any) string {
 	return string(b)
 }
 
-func claudeToolResultToChat(blocks []dto.ClaudeMediaMessage) (string, []dto.MediaContent) {
+// claudeMediaToChat maps an image or document block onto the Chat part that can
+// carry it (参考上游 0a03088e0): images by data URL or URL, PDFs as an inline
+// file, text documents as text. Chat files take no URL, so URL documents are
+// downloaded. Media Chat cannot carry, such as Files API references, leaves a
+// text label so the model still knows something was there.
+func claudeMediaToChat(ctx context.Context, block dto.ClaudeMediaMessage) dto.MediaContent {
+	label := dto.MediaContent{Type: dto.ContentTypeText, Text: "[" + block.Type + "]"}
+	source := block.Source
+	if source == nil {
+		return label
+	}
+	data, mimeType := kitutil.Interface2String(source.Data), source.MediaType
+	if block.Type == "image" {
+		url := source.Url
+		if url == "" && data != "" {
+			url = fmt.Sprintf("data:%s;base64,%s", mimeType, data)
+		}
+		if url == "" {
+			return label
+		}
+		return dto.MediaContent{Type: dto.ContentTypeImageURL, ImageUrl: &dto.MessageImageUrl{Url: url}}
+	}
+	if source.Type == "text" && data != "" {
+		return dto.MediaContent{Type: dto.ContentTypeText, Text: data}
+	}
+	if source.Url != "" {
+		label.Text = "[document: " + source.Url + "]"
+		var err error
+		data, mimeType, err = relaymedia.ResolveBase64Data(ctx, types.NewURLFileSource(source.Url), "formatting Claude document for Chat")
+		if err != nil {
+			kitutil.LogError(fmt.Sprintf("omitting Claude document for Chat: %v", err))
+			return label
+		}
+	}
+	mimeType = strings.ToLower(mimeType)
+	switch {
+	case data == "":
+	case strings.HasPrefix(mimeType, "application/pdf"):
+		return dto.MediaContent{Type: dto.ContentTypeFile, File: &dto.MessageFile{FileName: "document.pdf", FileData: "data:application/pdf;base64," + data}}
+	case strings.HasPrefix(mimeType, "text/"):
+		if text, err := base64.StdEncoding.DecodeString(data); err == nil && len(text) > 0 {
+			return dto.MediaContent{Type: dto.ContentTypeText, Text: string(text)}
+		}
+	}
+	return label
+}
+
+func claudeToolResultToChat(ctx context.Context, blocks []dto.ClaudeMediaMessage) (string, []dto.MediaContent) {
 	texts := make([]string, 0, len(blocks))
 	media := make([]dto.MediaContent, 0, len(blocks))
+	labels := make([]string, 0, 2)
 	for _, block := range blocks {
 		switch {
 		case block.Type == "text" || block.Type == "input_text":
 			if text := block.GetText(); text != "" {
 				texts = append(texts, text)
 			}
-		case block.Type == "image" && block.Source != nil:
-			url := block.Source.Url
-			if url == "" {
-				url = fmt.Sprintf("data:%s;base64,%s", block.Source.MediaType, kitutil.Interface2String(block.Source.Data))
+		case (block.Type == "image" || block.Type == "document") && block.Source != nil:
+			part := claudeMediaToChat(ctx, block)
+			if part.Type == dto.ContentTypeText {
+				texts = append(texts, part.Text)
+				continue
 			}
-			media = append(media, dto.MediaContent{Type: "image_url", ImageUrl: &dto.MessageImageUrl{Url: url}})
+			media = append(media, part)
+			if label := "[" + block.Type + "]"; !slices.Contains(labels, label) {
+				labels = append(labels, label)
+			}
 		default:
 			return requestToJSONString(blocks), nil
 		}
@@ -253,8 +305,8 @@ func claudeToolResultToChat(blocks []dto.ClaudeMediaMessage) (string, []dto.Medi
 	case len(texts) == 0 && len(media) == 0:
 		return requestToJSONString(blocks), nil
 	case len(texts) == 0:
-		// Upstreams reject empty tool content; the images ride on the following user message.
-		return "[image]", media
+		// Upstreams reject empty tool content; the media rides on the following user message.
+		return strings.Join(labels, " "), media
 	default:
 		return strings.Join(texts, "\n"), media
 	}

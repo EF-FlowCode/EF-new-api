@@ -1,8 +1,28 @@
+import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import {
+  ImageIcon,
+  Clapperboard,
+  Network,
+  FileText,
+  Workflow,
+  AudioLines,
+  ScanEye,
+  ArrowRight,
+  ArrowUpRight,
+  BookOpen,
+} from 'lucide-react'
+import { useTranslation } from 'react-i18next'
 import { useAuthStore } from '@/stores/auth-store'
+import { api, CALLER_HANDLED_REQUEST_CONFIG } from '@/lib/api'
+import { ModelIcon } from '@/lib/model-icon'
+import { LanguageSwitcher } from '@/components/language-switcher'
 import { ProjectAttribution } from '@/components/layout/components/footer'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { ThemeSwitch } from '@/components/theme-switch'
+import { getPricing } from '@/features/pricing/api'
+import { ApiExample } from './api-example'
+import logoUrl from './logo.svg'
 import './portal.css'
 
 /**
@@ -14,125 +34,160 @@ import './portal.css'
  * - 所有样式作用在 .portal-root 父选择器下,不污染其它路由。
  */
 
-const Arrow = () => (
-  <svg viewBox='0 0 12 12' fill='none' stroke='currentColor' strokeWidth='2'>
-    <path d='M3 6h6M7 3l3 3-3 3' />
-  </svg>
-)
+const DOCS_URL = 'https://e-flowcode.cc/docs/'
 
-interface Workshop {
-  href: string
-  cls: string
-  idx: string
-  name: string
-  en: string
-  desc: string
+const brands = [
+  ['OpenAI', 'OpenAI'],
+  ['Claude', 'Claude.Color'],
+  ['Gemini', 'Gemini.Color'],
+  ['DeepSeek', 'DeepSeek.Color'],
+  ['Qwen', 'Qwen.Color'],
+] as const
+
+// 首屏数据行：模型数取公开模型广场，可用率取公开分组状态（按真实流量统计）。
+// 任一接口失败或无数据时对应项直接不显示，不放占位假数字。
+function usePortalStats() {
+  const viewerId = useAuthStore((state) => state.auth.user?.id)
+  const models = useQuery({
+    queryKey: ['portal', 'model-count', viewerId ?? null],
+    queryFn: async () =>
+      (await getPricing(CALLER_HANDLED_REQUEST_CONFIG)).data?.length ?? 0,
+    staleTime: 5 * 60_000,
+    retry: false,
+  })
+  const availability = useQuery({
+    queryKey: ['portal', 'availability'],
+    queryFn: async () => {
+      const res = await api.get<{
+        data?: { availability_rate?: number | null }[] | null
+      }>('/api/monitoring/public/groups', CALLER_HANDLED_REQUEST_CONFIG)
+      const rates = (res.data.data ?? [])
+        .map((group) => group.availability_rate)
+        .filter((rate): rate is number => rate != null && rate >= 0)
+      if (rates.length === 0) return null
+      return rates.reduce((sum, rate) => sum + rate, 0) / rates.length
+    },
+    staleTime: 5 * 60_000,
+    retry: false,
+  })
+  return { modelCount: models.data, availability: availability.data }
 }
 
-const workshops: Workshop[] = [
-  {
-    href: 'https://e-flowcode.cc/image-web/',
-    cls: 'c-image',
-    idx: '№ 01',
-    name: '图片工坊',
-    en: 'image-web',
-    desc: 'GPT Image 2 / Nano Banana 一键出图,参数极简,批量预览。',
-  },
-  {
-    href: 'https://e-flowcode.cc/video-web/',
-    cls: 'c-video',
-    idx: '№ 02',
-    name: '视频工坊',
-    en: 'video-web',
-    desc: 'happyhorse 系列 t2v / i2v / r2v / video-edit,异步轮询。',
-  },
-  {
-    href: 'https://e-flowcode.cc/diagram-web/',
-    cls: 'c-diagram',
-    idx: '№ 03',
-    name: '图表工坊',
-    en: 'diagram-web',
-    desc: '流程 / 循环 / 层级 / 并列,AI 直出 SmartArt。',
-  },
-  {
-    href: 'https://e-flowcode.cc/docx-web/',
-    cls: 'c-docx',
-    idx: '№ 04',
-    name: '笺墨工坊',
-    en: 'docx-web',
-    desc: 'LLM 出 FormatPlan + 本地引擎写回,聊天式排版。',
-  },
-  {
-    href: 'https://e-flowcode.cc/canvas-web/',
-    cls: 'c-canvas',
-    idx: '№ 05',
-    name: '织墨工坊',
-    en: 'canvas-web',
-    desc: '节点拖拽 + 连线聚合上游 + Image 2 / Nano Banana 生图。',
-  },
-  {
-    href: 'https://e-flowcode.cc/voice-web/',
-    cls: 'c-voice',
-    idx: '№ 06',
-    name: '语音工坊',
-    en: 'voice-web',
-    desc: 'Qwen-TTS 4 音色 / qwen3-tts-flash 22 音色,一键合成。',
-  },
-  {
-    href: 'https://e-flowcode.cc/omni-web/',
-    cls: 'c-omni',
-    idx: '№ 07',
-    name: '通感工坊',
-    en: 'omni-web',
-    desc: 'Qwen3.5-Omni 全模态理解—文 / 图 / 音 / 视频 → 文本。',
-  },
-  {
-    href: '/pricing',
-    cls: 'c-market',
-    idx: '№ 00',
-    name: '模型广场',
-    en: 'e-flowcode.cc',
-    desc: '完整模型清单、用户分组、控制台、API Key 管理。',
-  },
-]
+// 矢量版 logo（线稿自带透明度），构建时作为独立静态文件输出，浏览器只解码一次。
+function BrandMark() {
+  return <img className='brand-mark' src={logoUrl} alt='' />
+}
+
+// 首屏右侧的大幅 logo：CSS mask-image 直接用矢量线稿的透明度做遮罩，
+// 底下铺主题渐变，线条就是渐变色。不用 SVG 滤镜，也不用模糊，滚动不卡。
+function LogoArt() {
+  return (
+    <div className='logo-art' aria-hidden='true'>
+      <div
+        className='logo-art-ink'
+        style={{ ['--logo-url' as string]: `url("${logoUrl}")` }}
+      />
+    </div>
+  )
+}
 
 export function Portal() {
+  const { t } = useTranslation()
   const user = useAuthStore((state) => state.auth.user)
+  const { modelCount, availability } = usePortalStats()
+
+  const workshops = [
+    {
+      href: 'https://e-flowcode.cc/image-web/',
+      tone: 'tone-image',
+      icon: ImageIcon,
+      name: t('Image Studio'),
+      desc: t('Generate images from a prompt or edit a reference photo.'),
+    },
+    {
+      href: 'https://e-flowcode.cc/video-web/',
+      tone: 'tone-video',
+      icon: Clapperboard,
+      name: t('Video Studio'),
+      desc: t('Turn a prompt or a still image into a video.'),
+    },
+    {
+      href: 'https://e-flowcode.cc/canvas-web/',
+      tone: 'tone-canvas',
+      icon: Workflow,
+      name: t('Canvas Studio'),
+      desc: t('Connect images and prompts on a canvas to try variations.'),
+    },
+    {
+      href: 'https://e-flowcode.cc/voice-web/',
+      tone: 'tone-voice',
+      icon: AudioLines,
+      name: t('Voice Studio'),
+      desc: t('Choose a voice and turn a script into audio.'),
+    },
+    {
+      href: 'https://e-flowcode.cc/omni-web/',
+      tone: 'tone-omni',
+      icon: ScanEye,
+      name: t('Multimodal Studio'),
+      desc: t('Ask questions about images, audio and videos.'),
+    },
+    {
+      href: 'https://e-flowcode.cc/diagram-web/',
+      tone: 'tone-diagram',
+      icon: Network,
+      name: t('Diagram Studio'),
+      desc: t('Turn an outline into a flowchart or hierarchy.'),
+    },
+    {
+      href: 'https://e-flowcode.cc/docx-web/',
+      tone: 'tone-docx',
+      icon: FileText,
+      name: t('Document Studio'),
+      desc: t('Format a Word document by describing the layout.'),
+    },
+  ] as const
+
+  const stats = [
+    modelCount ? { value: `${modelCount}`, label: t('Models') } : null,
+    availability != null
+      ? { value: `${availability.toFixed(1)}%`, label: t('Availability') }
+      : null,
+    { value: `${workshops.length}`, label: t('Creative studios') },
+  ].filter((item) => item !== null)
 
   return (
     <div className='portal-root'>
+      <LogoArt />
       {/* ───────── nav ───────── */}
       <nav className='top'>
         <div className='nav-inner'>
           <Link to='/' className='brand'>
-            <img
-              className='brand-mark'
-              src='https://files.seeusercontent.com/2026/04/01/tR2t/logo-new.png'
-              alt='e-flowcode'
-            />
+            <BrandMark />
             <span className='brand-name'>e-flowcode</span>
           </Link>
           <div />
           <div className='nav-links'>
             <Link to='/pricing' className='nav-link'>
-              模型广场
+              {t('Model Square')}
             </Link>
             <Link to='/leaderboard' className='nav-link'>
-              排行榜
+              {t('Leaderboard')}
             </Link>
             <Link to='/dashboard' className='nav-link'>
-              控制台
+              {t('Console')}
             </Link>
             <a
               className='nav-link'
-              href='https://e-flowcode.cc/docs/'
+              href={DOCS_URL}
               target='_blank'
               rel='noopener noreferrer'
             >
-              文档
+              {t('Docs')}
             </a>
           </div>
-          <div className='theme-picker-slot'>
+          <div className='theme-picker-slot flex items-center'>
+            <LanguageSwitcher />
             <ThemeSwitch />
           </div>
           {/* 与 AppHeader 一致：已登录显示头像菜单，访客才显示注册/登录入口 */}
@@ -142,7 +197,7 @@ export function Portal() {
             </div>
           ) : (
             <Link to='/sign-in' className='nav-cta'>
-              登录 →
+              {t('Sign in')}
             </Link>
           )}
         </div>
@@ -151,183 +206,124 @@ export function Portal() {
       {/* ───────── hero ───────── */}
       <section className='hero'>
         <div className='hero-l'>
+          <span className='hero-eyebrow'>
+            <span className='dot' aria-hidden='true' />
+            {t('OpenAI-compatible API')}
+          </span>
           <h1 className='hero-title'>
-            主流大模型,
+            {t('Leading AI models,')}
             <br />
-            <em>统一入口</em>。
+            <em>{t('one API.')}</em>
           </h1>
+          <p className='hero-intro'>
+            {t(
+              'Use one API key to switch between models for chat, coding and image generation.'
+            )}
+          </p>
           <div className='hero-ctas'>
             <Link to='/dashboard' className='btn btn-primary'>
-              控制台
-              <svg
-                width='12'
-                height='12'
-                viewBox='0 0 16 16'
-                fill='none'
-                stroke='currentColor'
-                strokeWidth='2.5'
-              >
-                <path d='M3 8h10M9 4l4 4-4 4' />
-              </svg>
-            </Link>
-            <Link to='/pricing' className='btn btn-ghost'>
-              模型广场
+              {t('Get Started')}
+              <ArrowRight size={18} />
             </Link>
             <a
               className='btn btn-ghost'
-              href='https://e-flowcode.cc/docs/'
+              href={DOCS_URL}
               target='_blank'
               rel='noopener noreferrer'
             >
-              文档
+              {t('Read the docs')}
             </a>
           </div>
+          <dl className='hero-stats'>
+            {stats.map((item) => (
+              <div key={item.label}>
+                <dt>{item.label}</dt>
+                <dd>{item.value}</dd>
+              </div>
+            ))}
+          </dl>
         </div>
 
-        <div className='hero-r'>
-          <div className='codewin'>
-            <div className='codewin-head'>
-              <div className='cw-bullets'>
-                <span />
-                <span />
-                <span />
-              </div>
-              <span>~/your-app · main.py</span>
-              <span className='cw-tab'>python</span>
-            </div>
-            <div className='codewin-body'>
-              <span className='cw-line'>
-                <span className='cw-comment'>
-                  # 把官方 base_url 换成 e-flowcode 即可
-                </span>
-              </span>
-              <span className='cw-line'>
-                <span className='cw-key'>from</span>{' '}
-                <span className='cw-plain'>openai</span>{' '}
-                <span className='cw-key'>import</span>{' '}
-                <span className='cw-plain'>OpenAI</span>
-              </span>
-              <span className='cw-line'></span>
-              <span className='cw-line'>
-                <span className='cw-var'>client</span>{' '}
-                <span className='cw-punct'>=</span>{' '}
-                <span className='cw-fn'>OpenAI</span>
-                <span className='cw-punct'>(</span>
-              </span>
-              <span className='cw-line'>
-                {' '}
-                <span className='cw-var'>base_url</span>
-                <span className='cw-punct'>=</span>
-                <span className='cw-str'>"https://e-flowcode.cc/v1"</span>
-                <span className='cw-punct'>,</span>
-              </span>
-              <span className='cw-line'>
-                {' '}
-                <span className='cw-var'>api_key</span>
-                <span className='cw-punct'>=</span>
-                <span className='cw-str'>"sk-************"</span>
-                <span className='cw-punct'>,</span>
-              </span>
-              <span className='cw-line'>
-                <span className='cw-punct'>)</span>
-              </span>
-              <span className='cw-line'></span>
-              <span className='cw-line'>
-                <span className='cw-var'>resp</span>{' '}
-                <span className='cw-punct'>=</span>{' '}
-                <span className='cw-var'>client</span>
-                <span className='cw-punct'>.</span>
-                <span className='cw-var'>chat</span>
-                <span className='cw-punct'>.</span>
-                <span className='cw-var'>completions</span>
-                <span className='cw-punct'>.</span>
-                <span className='cw-fn'>create</span>
-                <span className='cw-punct'>(</span>
-              </span>
-              <span className='cw-line'>
-                {' '}
-                <span className='cw-var'>model</span>
-                <span className='cw-punct'>=</span>
-                <span className='cw-str'>"claude-opus-4-7"</span>
-                <span className='cw-punct'>,</span>{' '}
-                <span className='cw-comment'># 直接写厂商模型名</span>
-              </span>
-              <span className='cw-line'>
-                {' '}
-                <span className='cw-var'>messages</span>
-                <span className='cw-punct'>=</span>
-                <span className='cw-punct'>[{'{'}</span>
-                <span className='cw-str'>"role"</span>
-                <span className='cw-punct'>:</span>{' '}
-                <span className='cw-str'>"user"</span>
-                <span className='cw-punct'>,</span>{' '}
-                <span className='cw-str'>"content"</span>
-                <span className='cw-punct'>:</span>{' '}
-                <span className='cw-str'>"嗨"</span>
-                <span className='cw-punct'>{'}'}]</span>
-                <span className='cw-punct'>,</span>
-              </span>
-              <span className='cw-line'>
-                <span className='cw-punct'>)</span>
-              </span>
-            </div>
-            <div className='codewin-foot'>
-              <span>
-                <span className='blink' />
-                OpenAI / Anthropic 协议任选其一
-              </span>
-              <a
-                href='https://e-flowcode.cc/docs/'
-                target='_blank'
-                rel='noopener noreferrer'
-              >
-                完整文档 →
-              </a>
-            </div>
-          </div>
-        </div>
+        <ApiExample />
       </section>
 
-      {/* ───────── 工坊墙 ───────── */}
-      <section className='wall-wrap' id='wall'>
+      <div className='model-strip'>
+        <ul>
+          {brands.map(([name, icon]) => (
+            <li key={name}>
+              <span aria-hidden='true'>
+                <ModelIcon candidates={[icon]} size={22} />
+              </span>
+              {name}
+            </li>
+          ))}
+        </ul>
+        <Link to='/pricing'>
+          {t('All Models')}
+          <ArrowRight size={16} />
+        </Link>
+      </div>
+
+      {/* ───────── 工坊 ───────── */}
+      <section className='studios' id='studios'>
         <div className='section-head'>
-          <h2 className='section-h'>顺手还能用的小工坊。</h2>
+          <span className='section-kicker'>{t('Creative studios')}</span>
+          <h2 className='section-h'>
+            {t('Create with AI, no code required.')}
+          </h2>
         </div>
-        <div className='wall'>
+        <div className='studio-grid'>
           {workshops.map((w) => {
-            const isInternal = w.href.startsWith('/')
-            const content = (
-              <>
-                <div className='idx'>{w.idx}</div>
-                <h3 className='name'>{w.name}</h3>
-                <div className='en'>{w.en}</div>
-                <p className='desc'>{w.desc}</p>
-                <span className='arrow'>
-                  <Arrow />
-                </span>
-              </>
-            )
-            return isInternal ? (
-              <Link key={w.en} to={w.href} className={`note ${w.cls}`}>
-                {content}
-              </Link>
-            ) : (
+            const Icon = w.icon
+            return (
               <a
-                key={w.en}
+                key={w.href}
                 href={w.href}
-                className={`note ${w.cls}`}
+                className={`studio ${w.tone}`}
                 target='_blank'
                 rel='noopener noreferrer'
               >
-                {content}
+                <span className='studio-icon' aria-hidden='true'>
+                  <Icon size={22} strokeWidth={1.8} />
+                </span>
+                <h3 className='studio-name'>{w.name}</h3>
+                <p className='studio-desc'>{w.desc}</p>
+                <ArrowUpRight
+                  className='studio-arrow'
+                  size={18}
+                  aria-hidden='true'
+                />
               </a>
             )
           })}
+          <a
+            href={DOCS_URL}
+            className='studio studio-docs'
+            target='_blank'
+            rel='noopener noreferrer'
+          >
+            <span className='studio-icon' aria-hidden='true'>
+              <BookOpen size={22} strokeWidth={1.8} />
+            </span>
+            <h3 className='studio-name'>{t('Build your own app')}</h3>
+            <p className='studio-desc'>
+              {t('Call any model with the OpenAI SDK in a few lines.')}
+            </p>
+            <ArrowUpRight
+              className='studio-arrow'
+              size={18}
+              aria-hidden='true'
+            />
+          </a>
         </div>
       </section>
 
-      {/* AGPL 署名每页可见，门户也不例外 */}
       <footer className='portal-foot'>
+        <div className='foot-brand'>
+          <BrandMark />
+          <span>e-flowcode</span>
+        </div>
+        {/* AGPL 署名每页可见，门户也不例外 */}
         <ProjectAttribution currentYear={new Date().getFullYear()} />
       </footer>
     </div>

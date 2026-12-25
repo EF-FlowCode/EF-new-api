@@ -26,6 +26,10 @@ type BaseNavItem = {
   // app-sidebar 会按当前用户 role 过滤。未设置表示对登录用户都可见。
   // 原本 admin 组按 group.id === 'admin' 硬编码过滤，现在散到各 item，更通用。
   minRole?: number
+  /** eflow: 路径以此开头即高亮（管理端对象的所有子页，如 /admin/tickets/12） */
+  activePrefix?: string
+  /** eflow: 侧栏待办数的 key（管理端对象 id），数量来自 /api/admin/todo */
+  badgeKey?: string
 }
 
 /**
@@ -70,6 +74,12 @@ export type NavGroup = {
   id?: string
   title: string
   items: NavItem[]
+  /**
+   * eflow: 渲染在侧栏底部（与「公告」并排的按钮），不放进可滚动的菜单列表。
+   * 用于单个常用入口（管理端的「设置」），手机上不会被底部区域挤到看不见。
+   * 控制台搜索（Ctrl K）照常列出。
+   */
+  footer?: boolean
 }
 
 /**

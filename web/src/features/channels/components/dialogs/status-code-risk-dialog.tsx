@@ -121,7 +121,10 @@ export function StatusCodeRiskDialog({
             </Label>
             <Input
               value={confirmText}
-              onChange={(e) => setConfirmText(e.target.value)}
+              onChange={(e) => setConfirmText(e.currentTarget.value)}
+              // 部分浏览器 + 输入法组合只在组合结束或失焦时才给出最终文本
+              onCompositionEnd={(e) => setConfirmText(e.currentTarget.value)}
+              onBlur={(e) => setConfirmText(e.currentTarget.value)}
               placeholder={t('High-risk status code retry input placeholder')}
             />
             {confirmText && !textMatches && (

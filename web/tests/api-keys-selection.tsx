@@ -70,6 +70,8 @@ api.defaults.adapter = async (config) => {
     if (url.searchParams.get('sort_by')) rows.reverse()
     const keyword = url.searchParams.get('keyword')?.replaceAll('%', '')
     if (keyword) rows = rows.filter((key) => key.name.includes(keyword))
+    const status = url.searchParams.get('status')
+    if (status) rows = rows.filter((key) => String(key.status) === status)
     data = {
       items: rows.slice((page - 1) * size, page * size),
       total: rows.length,

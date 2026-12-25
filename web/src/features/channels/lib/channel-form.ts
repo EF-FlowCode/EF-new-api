@@ -10,10 +10,6 @@ import {
 } from '../constants'
 import type { Channel } from '../types'
 import {
-  parseAdvancedCustomConfig,
-  stringifyAdvancedCustomConfig,
-} from './advanced-custom'
-import {
   channelRateLimitSchema,
   errorFilterRuleSchema,
   riskControlHeaderRuleSchema,
@@ -26,9 +22,11 @@ import {
   type RiskControlHeaderRule,
 } from './channel-extra-rules'
 import {
-  normalizeEndpointOverride,
-  supportsEndpointOverride,
-} from './endpoint-support'
+  parseChannelRouting,
+  ROUTING_VALIDATION_MESSAGES,
+  validateChannelRouting,
+} from './channel-routing'
+import { collectInvalidStatusCodeEntries } from './status-code-risk-guard'
 
 // ============================================================================
 // Form Validation Schema
@@ -87,6 +85,166 @@ export function normalizeHttp2ConnectionShards(
   return Math.min(Math.max(value, 1), MAX_HTTP2_CONNECTION_SHARDS)
 }
 
+// ---------------------------------------------------------------------------
+// Task content download (setting.content_host / content_connections), mirroring
+// dto.ChannelSettings.ValidateContentDownload.
+// ---------------------------------------------------------------------------
+
+/** dto.MaxContentConnections; 0 means the backend default (8). */
+export const MAX_CONTENT_CONNECTIONS = 16
+
+export const CONTENT_DOWNLOAD_MESSAGES = {
+  INVALID_HOST:
+    'Download host must be http(s)://host[:port] without a path, query, fragment or credentials',
+  INVALID_CONNECTIONS:
+    'Download connections must be a whole number from 0 to 16',
+} as const
+
+// Host characters Go's url.Parse accepts in a registered name (besides
+// non-ASCII); a percent sign or anything else ASCII is rejected here.
+// eslint-disable-next-line no-control-regex
+const CONTENT_HOST_NAME = /^(?:[A-Za-z0-9\-._~!$&'()*+,;=<>"]|[^\x00-\x7f])+$/
+const CONTENT_HOST_IPV6 = /^\[[0-9A-Fa-f:.]+\]$/
+
+/**
+ * Whether the backend accepts this content_host: empty, or
+ * `http(s)://host[:port]` with at most a lone `/` path and no query,
+ * fragment or user info (url.Parse semantics: case-insensitive scheme, a
+ * digits-only port, a bare `?` or `#` counts as empty).
+ */
+export function isValidContentHost(value: string | undefined): boolean {
+  const trimmed = value?.trim() ?? ''
+  if (!trimmed) return true
+  // Control characters and spaces never form a valid host.
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x20\x7f]/.test(trimmed)) return false
+  const match =
+    /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)([^?#]*)(\?[^#]*)?(#.*)?$/.exec(
+      trimmed
+    )
+  if (!match) return false
+  const [, scheme, authority, path, query, fragment] = match
+  const lowerScheme = scheme.toLowerCase()
+  if (lowerScheme !== 'http' && lowerScheme !== 'https') return false
+  if (authority.includes('@')) return false
+  if (path !== '' && path !== '/') return false
+  if (query && query !== '?') return false
+  if (fragment && fragment !== '#') return false
+  const hostPort = /^(\[[^\]]*\]|[^:[\]]+)(?::(\d*))?$/.exec(authority)
+  if (!hostPort) return false
+  const host = hostPort[1]
+  return host.startsWith('[')
+    ? CONTENT_HOST_IPV6.test(host)
+    : CONTENT_HOST_NAME.test(host)
+}
+
+export function isValidContentConnections(value: number | undefined): boolean {
+  if (value === undefined) return true
+  return (
+    Number.isInteger(value) && value >= 0 && value <= MAX_CONTENT_CONNECTIONS
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Value checks ported from upstream's channelFormSchema. Like the hydration,
+// they treat a stored "null" / "undefined" / blank JSON string as empty.
+// ---------------------------------------------------------------------------
+
+/** Channel types whose `other` field (API version, region, …) is required. */
+export const OTHER_REQUIRED_TYPES: ReadonlySet<number> = new Set([
+  3, 18, 21, 39, 41, 49,
+])
+
+const CHANNEL_TYPE_CODEX = 57
+const CHANNEL_TYPE_VERTEX = 41
+
+export const VALIDATION_MESSAGES = {
+  OTHER_REQUIRED: 'This channel type requires additional configuration',
+  CODEX_BATCH: 'Codex channels do not support batch creation',
+  CODEX_CREDENTIAL:
+    'Codex credential must be a JSON object with access_token and account_id',
+  VERTEX_JSON_KEY: 'Vertex AI service account key must be valid JSON',
+  VERTEX_API_KEY_BATCH:
+    'Vertex AI API Key mode does not support batch creation',
+  MODEL_MAPPING: 'Model mapping must be a JSON object with string values',
+  STATUS_CODE_MAPPING: 'Status code mapping must use valid HTTP status codes',
+} as const
+
+/** Parses an optional JSON field; undefined when it holds no value. */
+function parseOptionalJson(value: string | undefined): unknown {
+  const normalized = normalizeOptionalJsonString(value)
+  if (!normalized) return undefined
+  return JSON.parse(normalized)
+}
+
+function isJsonObjectValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function isOptionalJsonObject(value: string | undefined): boolean {
+  try {
+    const parsed = parseOptionalJson(value)
+    return parsed === undefined || isJsonObjectValue(parsed)
+  } catch {
+    return false
+  }
+}
+
+export function isOptionalModelMapping(value: string | undefined): boolean {
+  try {
+    const parsed = parseOptionalJson(value)
+    if (parsed === undefined) return true
+    if (!isJsonObjectValue(parsed)) return false
+    return Object.values(parsed).every((item) => typeof item === 'string')
+  } catch {
+    return false
+  }
+}
+
+/** Same code rules as the save-time check (collectInvalidStatusCodeEntries). */
+export function isOptionalStatusCodeMapping(
+  value: string | undefined
+): boolean {
+  try {
+    const parsed = parseOptionalJson(value)
+    if (parsed === undefined) return true
+    if (!isJsonObjectValue(parsed)) return false
+    return collectInvalidStatusCodeEntries(JSON.stringify(parsed)).length === 0
+  } catch {
+    return false
+  }
+}
+
+export function isCodexCredential(value: string | undefined): boolean {
+  try {
+    const parsed = parseOptionalJson(value)
+    if (parsed === undefined) return true
+    return (
+      isJsonObjectValue(parsed) &&
+      typeof parsed.access_token === 'string' &&
+      parsed.access_token.trim().length > 0 &&
+      typeof parsed.account_id === 'string' &&
+      parsed.account_id.trim().length > 0
+    )
+  } catch {
+    return false
+  }
+}
+
+/** A service account JSON object, or an array of them (batch upload). */
+export function isVertexJsonKey(value: string | undefined): boolean {
+  try {
+    const parsed = parseOptionalJson(value)
+    if (parsed === undefined) return true
+    if (Array.isArray(parsed)) {
+      return parsed.every((item) => isJsonObjectValue(item))
+    }
+    return isJsonObjectValue(parsed)
+  } catch {
+    return false
+  }
+}
+
 export const channelFormSchema = z
   .object({
     name: z.string().min(1, 'Channel name is required'),
@@ -96,22 +254,43 @@ export const channelFormSchema = z
     openai_organization: z.string().optional(),
     models: z.string().min(1, 'At least one model is required'),
     group: z.array(z.string()).min(1, 'At least one group is required'),
-    model_mapping: z.string().optional(),
+    model_mapping: z
+      .string()
+      .optional()
+      .refine(isOptionalModelMapping, VALIDATION_MESSAGES.MODEL_MAPPING),
     priority: z.number().optional(),
     weight: z.number().optional(),
     test_model: z.string().optional(),
     auto_ban: z.number().optional(),
     status: z.number(),
-    status_code_mapping: z.string().optional(),
+    status_code_mapping: z
+      .string()
+      .optional()
+      .refine(
+        isOptionalStatusCodeMapping,
+        VALIDATION_MESSAGES.STATUS_CODE_MAPPING
+      ),
     tag: z.string().optional(),
     remark: z
       .string()
       .max(255, 'Remark must be less than 255 characters')
       .optional(),
-    setting: z.string().optional(),
-    param_override: z.string().optional(),
-    header_override: z.string().optional(),
-    settings: z.string().optional(),
+    setting: z
+      .string()
+      .optional()
+      .refine(isOptionalJsonObject, ERROR_MESSAGES.INVALID_JSON),
+    param_override: z
+      .string()
+      .optional()
+      .refine(isOptionalJsonObject, ERROR_MESSAGES.INVALID_JSON),
+    header_override: z
+      .string()
+      .optional()
+      .refine(isOptionalJsonObject, ERROR_MESSAGES.INVALID_JSON),
+    settings: z
+      .string()
+      .optional()
+      .refine(isOptionalJsonObject, ERROR_MESSAGES.INVALID_JSON),
     other: z.string().optional(),
     // Multi-key options (not sent to backend directly)
     multi_key_mode: z.enum(['single', 'batch', 'multi_to_single']).optional(),
@@ -127,11 +306,24 @@ export const channelFormSchema = z
       .refine(isOptionalProxyURL, ERROR_MESSAGES.INVALID_PROXY),
     http_protocol: z.enum(['auto', 'http1']).optional(),
     http2_connection_shards: z.number().int().optional(),
+    // Task content download (stored in setting JSON)
+    content_host: z
+      .string()
+      .optional()
+      .refine(isValidContentHost, CONTENT_DOWNLOAD_MESSAGES.INVALID_HOST),
+    content_connections: z
+      .number()
+      .optional()
+      .refine(
+        isValidContentConnections,
+        CONTENT_DOWNLOAD_MESSAGES.INVALID_CONNECTIONS
+      ),
     pass_through_body_enabled: z.boolean().optional(),
+    no_charge_empty_failure: z.boolean().optional(),
+    strict_stream_terminal: z.boolean().optional(),
     system_prompt: z.string().optional(),
     system_prompt_override: z.boolean().optional(),
     // Type-specific settings (stored in settings JSON)
-    supported_endpoint_types: z.array(z.string()).optional(),
     is_enterprise_account: z.boolean().optional(), // OpenRouter specific
     vertex_key_type: z.enum(['json', 'api_key']).optional(), // Vertex AI specific
     vertex_project_id: z.string().optional(), // Vertex AI specific (api_key mode only)
@@ -148,9 +340,12 @@ export const channelFormSchema = z
     allow_speed: z.boolean().optional(), // Anthropic: speed mode control
     claude_beta_query: z.boolean().optional(), // Anthropic: beta query passthrough
     ollama_openai_chat: z.boolean().optional(), // Ollama: OpenAI-compatible /v1/chat/completions instead of native /api/chat
-    // Advanced route configuration is stored in channel `settings`. In eflow
-    // it is currently available through the legacy Custom channel (type 8).
-    advanced_custom: z.string().optional(),
+    // eflow: the unified routing table (settings.channel_routing) as JSON
+    // text; empty while no table is stored and nothing was edited, so an
+    // unchanged channel never gets one written. Custom channels keep their
+    // routes (management routes included) here; the retired advanced_custom
+    // key is neither read nor written.
+    channel_routing: z.string().optional(),
     // Upstream model update settings (stored in settings JSON)
     upstream_model_update_check_enabled: z.boolean().optional(),
     upstream_model_update_auto_sync_enabled: z.boolean().optional(),
@@ -185,6 +380,46 @@ export const channelFormSchema = z
         path: ['base_url'],
         message: ERROR_MESSAGES.REQUIRED_BASE_URL,
       })
+    }
+
+    const addIssue = (path: keyof typeof data, message: string) =>
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [path], message })
+    const isBatch = Boolean(
+      data.multi_key_mode && data.multi_key_mode !== 'single'
+    )
+
+    if (OTHER_REQUIRED_TYPES.has(data.type) && !data.other?.trim()) {
+      addIssue('other', VALIDATION_MESSAGES.OTHER_REQUIRED)
+    }
+
+    if (data.channel_routing?.trim()) {
+      const routing = parseChannelRouting(data.channel_routing)
+      const problem = routing
+        ? validateChannelRouting(routing, data.type)
+        : ROUTING_VALIDATION_MESSAGES.INVALID
+      if (problem) addIssue('channel_routing', problem)
+    }
+
+    // An empty key keeps the stored one when editing, so only a typed key is
+    // checked.
+    if (data.type === CHANNEL_TYPE_CODEX) {
+      if (isBatch) addIssue('multi_key_mode', VALIDATION_MESSAGES.CODEX_BATCH)
+      if (data.key?.trim() && !isCodexCredential(data.key)) {
+        addIssue('key', VALIDATION_MESSAGES.CODEX_CREDENTIAL)
+      }
+    }
+
+    if (data.type === CHANNEL_TYPE_VERTEX) {
+      if (
+        data.vertex_key_type !== 'api_key' &&
+        data.key?.trim() &&
+        !isVertexJsonKey(data.key)
+      ) {
+        addIssue('key', VALIDATION_MESSAGES.VERTEX_JSON_KEY)
+      }
+      if (data.vertex_key_type === 'api_key' && isBatch) {
+        addIssue('multi_key_mode', VALIDATION_MESSAGES.VERTEX_API_KEY_BATCH)
+      }
     }
   })
 
@@ -226,11 +461,14 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   proxy: '',
   http_protocol: HTTP_PROTOCOL_AUTO,
   http2_connection_shards: 1,
+  content_host: '',
+  content_connections: 0,
   pass_through_body_enabled: false,
+  no_charge_empty_failure: false,
+  strict_stream_terminal: false,
   system_prompt: '',
   system_prompt_override: false,
   // Type-specific settings
-  supported_endpoint_types: [],
   is_enterprise_account: false,
   vertex_key_type: 'json',
   vertex_project_id: '',
@@ -247,7 +485,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   allow_speed: false,
   claude_beta_query: false,
   ollama_openai_chat: false,
-  advanced_custom: '',
+  channel_routing: '',
   upstream_model_update_check_enabled: false,
   upstream_model_update_auto_sync_enabled: false,
   upstream_model_update_ignored_models: '',
@@ -291,7 +529,11 @@ export function transformChannelToFormDefaults(
     proxy: '',
     http_protocol: HTTP_PROTOCOL_AUTO as 'auto' | 'http1',
     http2_connection_shards: 1,
+    content_host: '',
+    content_connections: 0,
     pass_through_body_enabled: false,
+    no_charge_empty_failure: false,
+    strict_stream_terminal: false,
     system_prompt: '',
     system_prompt_override: false,
   }
@@ -312,7 +554,12 @@ export function transformChannelToFormDefaults(
           protocol === HTTP_PROTOCOL_HTTP1
             ? 1
             : normalizeHttp2ConnectionShards(parsed.http2_connection_shards),
+        content_host:
+          typeof parsed.content_host === 'string' ? parsed.content_host : '',
+        content_connections: Number(parsed.content_connections) || 0,
         pass_through_body_enabled: parsed.pass_through_body_enabled || false,
+        no_charge_empty_failure: parsed.no_charge_empty_failure === true,
+        strict_stream_terminal: parsed.strict_stream_terminal === true,
         system_prompt: parsed.system_prompt || '',
         system_prompt_override: parsed.system_prompt_override || false,
       }
@@ -331,7 +578,6 @@ export function transformChannelToFormDefaults(
   let vertexKeyType: 'json' | 'api_key' = 'json'
   let vertexProjectId = ''
   let vertexApiVersion: 'v1' | 'v1beta1' = 'v1'
-  let supportedEndpointTypes: string[] = []
   let azureResponsesVersion = ''
   let isEnterpriseAccount = false
   let awsKeyType: 'ak_sk' | 'api_key' = 'ak_sk'
@@ -344,7 +590,7 @@ export function transformChannelToFormDefaults(
   let allowSpeed = false
   let claudeBetaQuery = false
   let ollamaOpenAIChat = false
-  let advancedCustom = ''
+  let channelRouting = ''
   let upstreamModelUpdateCheckEnabled = false
   let upstreamModelUpdateAutoSyncEnabled = false
   let upstreamModelUpdateIgnoredModels = ''
@@ -358,11 +604,6 @@ export function transformChannelToFormDefaults(
       vertexProjectId = parsed.vertex_project_id || ''
       vertexApiVersion =
         parsed.vertex_api_version === 'v1beta1' ? 'v1beta1' : 'v1'
-      supportedEndpointTypes = Array.isArray(parsed.supported_endpoint_types)
-        ? parsed.supported_endpoint_types.filter(
-            (value: unknown): value is string => typeof value === 'string'
-          )
-        : []
       azureResponsesVersion = parsed.azure_responses_version || ''
       isEnterpriseAccount = parsed.openrouter_enterprise === true
       awsKeyType = parsed.aws_key_type || 'ak_sk'
@@ -375,11 +616,12 @@ export function transformChannelToFormDefaults(
       allowSpeed = parsed.allow_speed === true
       claudeBetaQuery = parsed.claude_beta_query === true
       ollamaOpenAIChat = parsed.ollama_openai_chat === true
-      if (parsed.advanced_custom) {
-        const config = parseAdvancedCustomConfig(
-          JSON.stringify(parsed.advanced_custom)
-        )
-        if (config) advancedCustom = stringifyAdvancedCustomConfig(config)
+      if (
+        parsed.channel_routing &&
+        typeof parsed.channel_routing === 'object' &&
+        !Array.isArray(parsed.channel_routing)
+      ) {
+        channelRouting = JSON.stringify(parsed.channel_routing)
       }
       upstreamModelUpdateCheckEnabled =
         parsed.upstream_model_update_check_enabled === true
@@ -429,7 +671,6 @@ export function transformChannelToFormDefaults(
     // Channel extra settings
     ...extraSettings,
     // Type-specific settings
-    supported_endpoint_types: supportedEndpointTypes,
     is_enterprise_account: isEnterpriseAccount,
     vertex_key_type: vertexKeyType,
     vertex_project_id: vertexProjectId,
@@ -444,7 +685,7 @@ export function transformChannelToFormDefaults(
     allow_speed: allowSpeed,
     claude_beta_query: claudeBetaQuery,
     ollama_openai_chat: ollamaOpenAIChat,
-    advanced_custom: advancedCustom,
+    channel_routing: channelRouting,
     allow_safety_identifier: allowSafetyIdentifier,
     upstream_model_update_check_enabled: upstreamModelUpdateCheckEnabled,
     upstream_model_update_auto_sync_enabled: upstreamModelUpdateAutoSyncEnabled,
@@ -455,6 +696,42 @@ export function transformChannelToFormDefaults(
     risk_control_headers: riskControlHeaders,
     error_filter_rules: errorFilterRules,
   }
+}
+
+/**
+ * 编辑器管理的 setting 字段。保存时只重写这些键；其它键（如只在后端配置的
+ * content_host / content_connections）原样保留，不能因为在页面上保存一次就被清空。
+ */
+const FORM_MANAGED_SETTING_KEYS = [
+  'force_format',
+  'thinking_to_content',
+  'proxy',
+  'pass_through_body_enabled',
+  'no_charge_empty_failure',
+  'strict_stream_terminal',
+  'system_prompt',
+  'system_prompt_override',
+  'http_protocol',
+  'http2_connection_shards',
+  'rate_limit',
+  'risk_control_headers',
+  'error_filter_rules',
+  'content_host',
+  'content_connections',
+] as const
+
+function parseStoredSetting(raw: string | undefined): Record<string, unknown> {
+  if (!raw?.trim()) return {}
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { ...(parsed as Record<string, unknown>) }
+    }
+  } catch (error) {
+    // eslint-disable-next-line no-console
+    console.error('Failed to parse existing setting:', error)
+  }
+  return {}
 }
 
 /**
@@ -469,14 +746,22 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     formData.error_filter_rules
   )
 
-  const settingObj: Record<string, unknown> = {
+  // 后端 UpdateChannel 整段覆盖 setting，所以从已存的 setting 出发，
+  // 只替换编辑器管理的键。
+  const settingObj = parseStoredSetting(formData.setting)
+  for (const key of FORM_MANAGED_SETTING_KEYS) {
+    delete settingObj[key]
+  }
+  Object.assign(settingObj, {
     force_format: formData.force_format || false,
     thinking_to_content: formData.thinking_to_content || false,
     proxy: formData.proxy?.trim() || '',
     pass_through_body_enabled: formData.pass_through_body_enabled || false,
+    no_charge_empty_failure: formData.no_charge_empty_failure === true,
+    strict_stream_terminal: formData.strict_stream_terminal === true,
     system_prompt: formData.system_prompt || '',
     system_prompt_override: formData.system_prompt_override || false,
-  }
+  })
 
   const protocol = normalizeHttpProtocol(formData.http_protocol)
   const shards =
@@ -500,6 +785,15 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
   if (errorFilterRules.length > 0) {
     settingObj.error_filter_rules = errorFilterRules
   }
+  // Task content download: both keys are omitted when unset (the backend
+  // treats an empty host as "keep the plugin's URL" and 0 as 8 connections).
+  const contentHost = formData.content_host?.trim()
+  if (contentHost) {
+    settingObj.content_host = contentHost
+  }
+  if ((formData.content_connections || 0) > 0) {
+    settingObj.content_connections = formData.content_connections
+  }
   return JSON.stringify(settingObj)
 }
 
@@ -519,19 +813,8 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     }
   }
 
-  // Advanced Custom and legacy Custom channels ignore the override server-side.
-  // On OpenAI / Anthropic channels it only limits the non-governed endpoints.
-  const endpointOverride = supportsEndpointOverride(formData.type)
-    ? normalizeEndpointOverride(
-        formData.type,
-        formData.supported_endpoint_types
-      )
-    : []
-  if (endpointOverride.length > 0) {
-    settingsObj.supported_endpoint_types = endpointOverride
-  } else {
-    delete settingsObj.supported_endpoint_types
-  }
+  // The per-channel endpoint allow-list was removed; drop a leftover key on save.
+  delete settingsObj.supported_endpoint_types
 
   // Add vertex_key_type for Vertex AI channels (type 41)
   if (formData.type === 41) {
@@ -624,22 +907,21 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     delete settingsObj.ollama_openai_chat
   }
 
-  if (formData.type === 8 && formData.advanced_custom?.trim()) {
-    const config = parseAdvancedCustomConfig(formData.advanced_custom)
-    if (config) {
-      settingsObj.advanced_custom = config
-    }
-  } else if ('advanced_custom' in settingsObj) {
-    delete settingsObj.advanced_custom
+  // eflow: an edited or stored routing table goes back as an object. Without
+  // one the key is left as it was (never added). The retired routing keys
+  // (advanced_custom, upstream_protocols, ...) stay untouched in settingsObj.
+  const routing = formData.channel_routing?.trim()
+    ? parseChannelRouting(formData.channel_routing)
+    : null
+  if (routing) {
+    settingsObj.channel_routing = routing
   }
 
   // Upstream model update settings (for model-fetchable channel types)
-  if (isModelFetchableChannel(formData.type, formData.advanced_custom)) {
+  if (isModelFetchableChannel(formData.type, formData.channel_routing)) {
     settingsObj.upstream_model_update_check_enabled =
       formData.upstream_model_update_check_enabled === true
-    settingsObj.upstream_model_update_auto_sync_enabled =
-      settingsObj.upstream_model_update_check_enabled === true &&
-      formData.upstream_model_update_auto_sync_enabled === true
+    settingsObj.upstream_model_update_auto_sync_enabled = false
     settingsObj.upstream_model_update_ignored_models = Array.from(
       new Set(
         String(formData.upstream_model_update_ignored_models || '')

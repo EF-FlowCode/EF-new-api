@@ -1,4 +1,4 @@
-import type { UseFormReturn } from 'react-hook-form'
+import { useWatch, type UseFormReturn } from 'react-hook-form'
 import { ShieldCheck } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -11,6 +11,10 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { PasswordInput } from '@/components/password-input'
+import {
+  PasswordConfirmationStatus,
+  PasswordStrength,
+} from '@/components/password-strength'
 import type { SetupFormValues } from '../types'
 
 interface AdminStepProps {
@@ -20,6 +24,12 @@ interface AdminStepProps {
 
 export function AdminStep({ form, rootInitialized }: AdminStepProps) {
   const { t } = useTranslation()
+  const passwordValue = useWatch({ control: form.control, name: 'password' })
+  const confirmationValue = useWatch({
+    control: form.control,
+    name: 'confirmPassword',
+  })
+
   if (rootInitialized) {
     return (
       <Alert className='border-sky-200 bg-sky-50 dark:border-sky-900/60 dark:bg-sky-950/40'>
@@ -63,7 +73,7 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
         render={({ field }) => (
           <FormItem>
             <FormLabel>{t('Password')}</FormLabel>
-            <FormControl>
+            <FormControl describedBy='setup-admin-password-strength'>
               <PasswordInput
                 {...field}
                 placeholder={t('Set a secure password (min. 8 characters)')}
@@ -74,6 +84,10 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
                 }}
               />
             </FormControl>
+            <PasswordStrength
+              id='setup-admin-password-strength'
+              value={passwordValue ?? ''}
+            />
             <FormMessage />
           </FormItem>
         )}
@@ -82,10 +96,10 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
       <FormField
         control={form.control}
         name='confirmPassword'
-        render={({ field }) => (
+        render={({ field, fieldState }) => (
           <FormItem className='sm:col-span-2'>
             <FormLabel>{t('Confirm password')}</FormLabel>
-            <FormControl>
+            <FormControl describedBy='setup-admin-password-confirmation-status'>
               <PasswordInput
                 {...field}
                 placeholder={t('Repeat the administrator password')}
@@ -96,6 +110,12 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
                 }}
               />
             </FormControl>
+            <PasswordConfirmationStatus
+              id='setup-admin-password-confirmation-status'
+              password={passwordValue ?? ''}
+              confirmation={confirmationValue ?? ''}
+              hasFieldError={!!fieldState.error}
+            />
             <FormMessage />
           </FormItem>
         )}

@@ -21,6 +21,9 @@ import {
   MAX_LOADED_MESSAGES_CHARS,
   MAX_STORED_MESSAGES,
   MAX_STORED_MESSAGES_BYTES,
+  MAX_STORED_SESSION_CHARS,
+  MAX_STORED_SESSIONS_TOTAL_CHARS,
+  SESSION_STORAGE_VERSION,
   STORAGE_VERSION,
   messagesSchema,
   parameterEnabledSchema,
@@ -318,6 +321,10 @@ export function saveConfig(config: Partial<PlaygroundConfig>): void {
  */
 export function loadParameterEnabled(): Partial<ParameterEnabled> {
   try {
+    // 站长 2026-12 决定：参数开关一次性重置为全关，旧键里的开关不再读取。
+    const legacyKey = getUserStorageKey(STORAGE_KEYS.LEGACY_PARAMETER_ENABLED)
+    if (legacyKey) localStorage.removeItem(legacyKey)
+
     const saved = readStoredValue(STORAGE_KEYS.PARAMETER_ENABLED)
     if (!saved) return {}
 
@@ -431,64 +438,383 @@ function prepareLoadedMessages(messages: Message[]): Message[] {
 
 /**
  * Messages saved by the single-conversation Playground, migrated into the
- * first session.
+ * first session. `unreadable` means the old value exists but could not be
+ * parsed; it is then kept as is.
  */
-function loadLegacyMessages(): Message[] {
+function loadLegacyMessages(): { messages: Message[]; unreadable: boolean } {
   try {
     const saved = readStoredMessagesValue()
-    if (!saved) return []
+    if (!saved) return { messages: [], unreadable: false }
     const value = unwrapStoredValue(saved)
     return Array.isArray(value)
-      ? prepareLoadedMessages(parseStoredMessages(value))
-      : []
+      ? {
+          messages: prepareLoadedMessages(parseStoredMessages(value)),
+          unreadable: false,
+        }
+      : { messages: [], unreadable: true }
   } catch (error) {
     // eslint-disable-next-line no-console
     console.error('Failed to load legacy messages:', error)
-    return []
+    return { messages: [], unreadable: true }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 会话存储：按会话分键 playground_session:<用户 ID>:<会话 ID>
+//
+// - 只写有改动的会话（按对象引用判断），删除会话时删它自己的键。
+// - 单个会话值不超过 MAX_STORED_SESSION_CHARS，全部会话合计不超过
+//   MAX_STORED_SESSIONS_TOTAL_CHARS；超出或浏览器存储写满时先去掉图片 / PDF 数据重试，
+//   仍写不进就报告失败，原来存着的那份保持不动。
+// - 读不出来的值（JSON 损坏、格式不对）一律不删、不覆盖，只计数提示。
+// - 旧格式（全部会话一个键 playground_sessions、更早的单会话 playground_messages）
+//   在加载时迁移，迁移可重复执行，见 loadSessionState。
+// ---------------------------------------------------------------------------
+
+type ParsedStoredSession = ReturnType<typeof sessionSchema.parse>
+
+export type SaveSessionsResult = 'saved' | 'saved-without-files' | 'failed'
+
+export type LoadedSessionState = {
+  store: SessionStore
+  // 已存在分键里的会话及其存储大小（字符数）
+  sizes: Map<string, number>
+  // 仍留在旧格式键里、本次没能搬过来的会话（存储写满时）
+  pendingLegacyIds: Set<string>
+  // 读不出来、原样保留的存储值个数
+  unreadable: number
+  // 迁移时因存储写满去掉了图片 / PDF 数据
+  savedWithoutFiles: boolean
+}
+
+export type SaveSessionsReport = {
+  result: SaveSessionsResult
+  failedIds: string[]
+}
+
+export type SessionPersister = {
+  save: (store: SessionStore) => SaveSessionsReport
+}
+
+function getSessionKeyPrefix(): string | null {
+  const base = getUserStorageKey(STORAGE_KEYS.SESSION)
+  return base ? `${base}:` : null
+}
+
+function listSessionKeys(prefix: string): string[] {
+  const keys: string[] = []
+  for (let index = 0; index < localStorage.length; index++) {
+    const key = localStorage.key(index)
+    if (key?.startsWith(prefix)) keys.push(key)
+  }
+  return keys
+}
+
+function toLoadedSession(data: ParsedStoredSession): Session {
+  return {
+    ...data,
+    messages: prepareLoadedMessages(parseStoredMessages(data.messages)),
+  }
+}
+
+function parseStoredSession(raw: string): Session | null {
+  try {
+    const parsed = sessionSchema.safeParse(unwrapStoredValue(JSON.parse(raw)))
+    return parsed.success ? toLoadedSession(parsed.data) : null
+  } catch {
+    return null
+  }
+}
+
+function stripMessageFiles(messages: Message[]): Message[] {
+  return messages.map((message) =>
+    message.attachments?.some((attachment) => attachment.url)
+      ? {
+          ...message,
+          attachments: message.attachments.map(
+            ({ url: _url, ...attachment }) => attachment
+          ),
+        }
+      : message
+  )
+}
+
+function hasFileData(session: Session): boolean {
+  return session.messages.some((message) =>
+    message.attachments?.some((attachment) => attachment.url)
+  )
+}
+
+function serializeSession(session: Session, withoutFiles: boolean): string {
+  const messages = messagesSchema.parse(
+    trimMessages(session.messages)
+  ) as Message[]
+  const data: Session = {
+    id: session.id,
+    title: session.title,
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    messages: withoutFiles ? stripMessageFiles(messages) : messages,
+  }
+  if (session.systemPrompt !== undefined) {
+    data.systemPrompt = session.systemPrompt
+  }
+  return JSON.stringify({ version: SESSION_STORAGE_VERSION, data })
+}
+
+/**
+ * Write one session: full first, then without image / PDF data. `budget` is
+ * the room left under the total cap; null (migration) means only the browser
+ * quota applies, so old history is never refused by our own caps.
+ */
+function writeSessionValue(
+  key: string,
+  session: Session,
+  budget: number | null
+): { result: SaveSessionsResult; size: number } {
+  for (const withoutFiles of [false, true]) {
+    if (withoutFiles && !hasFileData(session)) break
+    let value: string
+    try {
+      value = serializeSession(session, withoutFiles)
+    } catch (error) {
+      // eslint-disable-next-line no-console
+      console.error('Failed to serialize session:', error)
+      return { result: 'failed', size: 0 }
+    }
+    if (
+      budget !== null &&
+      (value.length > MAX_STORED_SESSION_CHARS || value.length > budget)
+    ) {
+      continue
+    }
+    try {
+      localStorage.setItem(key, value)
+      return {
+        result: withoutFiles ? 'saved-without-files' : 'saved',
+        size: value.length,
+      }
+    } catch {
+      // QuotaExceededError：再试去掉文件数据的版本
+    }
+  }
+  return { result: 'failed', size: 0 }
+}
+
+type LegacySessionItems = {
+  key: string | null
+  items: unknown[]
+  unreadable: boolean
+}
+
+function readLegacySessionItems(): LegacySessionItems {
+  const key = getUserStorageKey(STORAGE_KEYS.SESSIONS)
+  const saved = key ? localStorage.getItem(key) : null
+  if (!key || !saved) return { key, items: [], unreadable: false }
+  try {
+    const value = unwrapStoredValue(JSON.parse(saved))
+    if (Array.isArray(value)) return { key, items: value, unreadable: false }
+  } catch {
+    // 损坏的旧数据原样保留
+  }
+  return { key, items: [], unreadable: true }
+}
+
+function getLegacyItemId(item: unknown): string | null {
+  const id = (item as { id?: unknown } | null)?.id
+  return typeof id === 'string' ? id : null
+}
+
+/**
+ * Rewrite the old all-in-one key with only the given items, or remove it when
+ * nothing is left. Writing a smaller value frees space for the per-session keys.
+ */
+function writeLegacySessionItems(key: string, items: unknown[]): void {
+  try {
+    if (items.length === 0) {
+      localStorage.removeItem(key)
+    } else {
+      localStorage.setItem(
+        key,
+        JSON.stringify({ version: STORAGE_VERSION, data: items })
+      )
+    }
+  } catch (error) {
+    // eslint-disable-next-line no-console
+    console.error('Failed to compact legacy sessions:', error)
   }
 }
 
 /**
- * Load all sessions and the active one. Falls back to migrating the
- * single-conversation messages; always returns at least one session.
+ * Drop sessions that now live in per-session keys (or were deleted) from the
+ * old all-in-one key.
  */
-export function loadSessions(): SessionStore {
-  try {
-    const saved = readStoredValue(STORAGE_KEYS.SESSIONS)
-    const value = saved ? unwrapStoredValue(saved) : null
-    if (Array.isArray(value)) {
-      const sessions: Session[] = []
-      for (const item of value) {
-        const parsed = sessionSchema.safeParse(item)
-        if (!parsed.success) continue
-        sessions.push({
-          ...parsed.data,
-          messages: prepareLoadedMessages(
-            parseStoredMessages(parsed.data.messages)
-          ),
-        })
+function removeLegacySessions(ids: ReadonlySet<string>): void {
+  const legacy = readLegacySessionItems()
+  if (!legacy.key || legacy.unreadable) return
+  const kept = legacy.items.filter((item) => {
+    const id = getLegacyItemId(item)
+    return id === null || !ids.has(id)
+  })
+  if (kept.length !== legacy.items.length) {
+    writeLegacySessionItems(legacy.key, kept)
+  }
+}
+
+/**
+ * Load every session plus the active id, migrating older layouts:
+ *
+ * 1. Per-session keys are read first; unreadable values are counted and left
+ *    untouched.
+ * 2. Sessions still in the old all-in-one key are moved one by one. When the
+ *    browser storage is full, the old key is first rewritten without the
+ *    sessions already moved (freeing their space) and the write is retried;
+ *    if it still fails, migration stops and the rest stays in the old key for
+ *    the next load. Every session always has at least one complete copy, and
+ *    running the migration again continues where it stopped (per-session keys
+ *    win over the old key).
+ * 3. With no sessions at all, the single-conversation messages become the
+ *    first session.
+ *
+ * Always returns at least one session.
+ */
+export function loadSessionState(): LoadedSessionState {
+  const sizes = new Map<string, number>()
+  const pendingLegacyIds = new Set<string>()
+  const prefix = getSessionKeyPrefix()
+  if (!prefix) {
+    return {
+      store: createSessionStore(),
+      sizes,
+      pendingLegacyIds,
+      unreadable: 0,
+      savedWithoutFiles: false,
+    }
+  }
+
+  let unreadable = 0
+  let savedWithoutFiles = false
+  const sessions: Session[] = []
+  const seen = new Set<string>()
+
+  for (const key of listSessionKeys(prefix)) {
+    const raw = localStorage.getItem(key)
+    if (raw === null) continue
+    const session = parseStoredSession(raw)
+    if (!session || `${prefix}${session.id}` !== key || seen.has(session.id)) {
+      unreadable++
+      continue
+    }
+    seen.add(session.id)
+    sessions.push(session)
+    sizes.set(session.id, raw.length)
+  }
+
+  const legacy = readLegacySessionItems()
+  if (legacy.unreadable) unreadable++
+  if (legacy.key && legacy.items.length > 0) {
+    const legacyKey = legacy.key
+    const unmoved: unknown[] = []
+    // 旧键里还躺着、但已经有分键副本的会话数；大于 0 时重写旧键能腾出空间
+    let movedButStillInLegacy = 0
+    let stopped = false
+
+    legacy.items.forEach((item, index) => {
+      const parsed = sessionSchema.safeParse(item)
+      if (!parsed.success) {
+        // 单个旧会话读不出来：留在旧键里，不丢
+        unreadable++
+        unmoved.push(item)
+        return
+      }
+      // 上次迁移中途停下时已经搬过的，以分键里的为准
+      if (seen.has(parsed.data.id)) {
+        movedButStillInLegacy++
+        return
       }
 
-      if (sessions.length > 0) {
-        const savedActive = readStoredActiveSessionId()
-        const activeId = sessions.some((session) => session.id === savedActive)
-          ? (savedActive as string)
-          : sessions[0].id
-        return { sessions, activeId }
+      const session = toLoadedSession(parsed.data)
+      seen.add(session.id)
+      sessions.push(session)
+      if (stopped) {
+        unmoved.push(item)
+        pendingLegacyIds.add(session.id)
+        return
+      }
+
+      const key = `${prefix}${session.id}`
+      let written = writeSessionValue(key, session, null)
+      if (written.result === 'failed' && movedButStillInLegacy > 0) {
+        writeLegacySessionItems(legacyKey, [
+          ...unmoved,
+          ...legacy.items.slice(index),
+        ])
+        movedButStillInLegacy = 0
+        written = writeSessionValue(key, session, null)
+      }
+      if (written.result === 'failed') {
+        stopped = true
+        unmoved.push(item)
+        pendingLegacyIds.add(session.id)
+        return
+      }
+      if (written.result === 'saved-without-files') savedWithoutFiles = true
+      sizes.set(session.id, written.size)
+      movedButStillInLegacy++
+    })
+
+    // 一个都没搬走（全读不出或一开始就写满）时旧键原样不动
+    if (unmoved.length !== legacy.items.length) {
+      writeLegacySessionItems(legacyKey, unmoved)
+    }
+  }
+
+  if (sessions.length === 0) {
+    const legacyMessages = loadLegacyMessages()
+    const store = createSessionStore(legacyMessages.messages)
+    if (legacyMessages.unreadable) {
+      // 读不出的单会话旧数据原样保留，新会话等用户有改动时再写
+      return {
+        store,
+        sizes,
+        pendingLegacyIds,
+        unreadable: unreadable + 1,
+        savedWithoutFiles,
       }
     }
-  } catch (error) {
-    // eslint-disable-next-line no-console
-    console.error('Failed to load sessions:', error)
-    // 解析失败时不回写，保留原始存储，避免用空会话覆盖全部历史
-    return createSessionStore()
+    if (legacyMessages.messages.length === 0) {
+      return { store, sizes, pendingLegacyIds, unreadable, savedWithoutFiles }
+    }
+    const [session] = store.sessions
+    const written = writeSessionValue(`${prefix}${session.id}`, session, null)
+    if (written.result !== 'failed') {
+      sizes.set(session.id, written.size)
+      if (written.result === 'saved-without-files') savedWithoutFiles = true
+      removeStoredValue(STORAGE_KEYS.MESSAGES)
+    }
+    return { store, sizes, pendingLegacyIds, unreadable, savedWithoutFiles }
   }
 
-  const store = createSessionStore(loadLegacyMessages())
-  if (saveSessions(store) !== 'failed') {
-    removeStoredValue(STORAGE_KEYS.MESSAGES)
+  sessions.sort((a, b) => b.updatedAt - a.updatedAt)
+  const savedActive = readStoredActiveSessionId()
+  const activeId = sessions.some((session) => session.id === savedActive)
+    ? (savedActive as string)
+    : sessions[0].id
+
+  return {
+    store: { sessions, activeId },
+    sizes,
+    pendingLegacyIds,
+    unreadable,
+    savedWithoutFiles,
   }
-  return store
+}
+
+/**
+ * Load all sessions and the active one (see loadSessionState).
+ */
+export function loadSessions(): SessionStore {
+  return loadSessionState().store
 }
 
 /**
@@ -508,61 +834,94 @@ function readStoredActiveSessionId(): string | null {
   }
 }
 
-export type SaveSessionsResult = 'saved' | 'saved-without-files' | 'failed'
-
 /**
- * Drop image / PDF data from stored history; names and extracted text stay.
+ * Persists sessions into per-session keys. Only sessions whose object changed
+ * since the last successful write are written; deleted sessions lose their
+ * key. Values that could not be read at load time are never touched because
+ * the persister only removes keys it has loaded or written itself.
  */
-function stripAttachmentData(sessions: Session[]): Session[] {
-  return sessions.map((session) => ({
-    ...session,
-    messages: session.messages.map((message) =>
-      message.attachments?.some((attachment) => attachment.url)
-        ? {
-            ...message,
-            attachments: message.attachments.map(
-              ({ url: _url, ...attachment }) => attachment
-            ),
-          }
-        : message
-    ),
-  }))
+export function createSessionPersister(
+  loaded?: LoadedSessionState
+): SessionPersister {
+  const persisted = new Map<string, Session>()
+  const sizes = new Map(loaded?.sizes ?? [])
+  const pendingLegacy = new Set(loaded?.pendingLegacyIds ?? [])
+  for (const session of loaded?.store.sessions ?? []) {
+    if (sizes.has(session.id) || pendingLegacy.has(session.id)) {
+      persisted.set(session.id, session)
+    }
+  }
+  let persistedActiveId: string | null = null
+
+  const totalSize = () =>
+    [...sizes.values()].reduce((total, size) => total + size, 0)
+
+  return {
+    save(store) {
+      const prefix = getSessionKeyPrefix()
+      if (!prefix) return { result: 'saved', failedIds: [] }
+
+      const ids = new Set(store.sessions.map((session) => session.id))
+      for (const id of [...sizes.keys()]) {
+        if (ids.has(id)) continue
+        localStorage.removeItem(`${prefix}${id}`)
+        sizes.delete(id)
+        persisted.delete(id)
+      }
+
+      let result: SaveSessionsResult = 'saved'
+      const failedIds: string[] = []
+      for (const session of store.sessions) {
+        if (persisted.get(session.id) === session) continue
+        const otherSizes = totalSize() - (sizes.get(session.id) ?? 0)
+        const written = writeSessionValue(
+          `${prefix}${session.id}`,
+          session,
+          MAX_STORED_SESSIONS_TOTAL_CHARS - otherSizes
+        )
+        if (written.result === 'failed') {
+          result = 'failed'
+          failedIds.push(session.id)
+          continue
+        }
+        if (written.result === 'saved-without-files' && result === 'saved') {
+          result = 'saved-without-files'
+        }
+        sizes.set(session.id, written.size)
+        persisted.set(session.id, session)
+      }
+
+      // 旧格式键里还没搬走的会话：已写进分键或已被删除的，从旧键里去掉
+      if (pendingLegacy.size > 0) {
+        const resolved = new Set(
+          [...pendingLegacy].filter((id) => sizes.has(id) || !ids.has(id))
+        )
+        if (resolved.size > 0) {
+          removeLegacySessions(resolved)
+          for (const id of resolved) pendingLegacy.delete(id)
+        }
+      }
+
+      if (store.activeId !== persistedActiveId) {
+        try {
+          writeStoredValue(STORAGE_KEYS.ACTIVE_SESSION, store.activeId)
+          persistedActiveId = store.activeId
+        } catch {
+          // 当前会话 ID 写不进去不影响会话内容
+        }
+      }
+
+      return { result, failedIds }
+    },
+  }
 }
 
 /**
- * Persist all sessions. When the browser storage quota is exceeded (large
- * images / PDFs), retry without file data so the text history is still kept.
+ * Persist every session of the store (one-off; the playground keeps a
+ * persister so only changed sessions are written).
  */
 export function saveSessions(store: SessionStore): SaveSessionsResult {
-  let sessions: Session[]
-  try {
-    sessions = store.sessions.map((session) => ({
-      ...session,
-      messages: messagesSchema.parse(
-        trimMessages(session.messages)
-      ) as Message[],
-    }))
-  } catch (error) {
-    // eslint-disable-next-line no-console
-    console.error('Failed to save sessions:', error)
-    return 'failed'
-  }
-
-  try {
-    writeStoredValue(STORAGE_KEYS.SESSIONS, sessions)
-    writeStoredValue(STORAGE_KEYS.ACTIVE_SESSION, store.activeId)
-    return 'saved'
-  } catch (error) {
-    try {
-      writeStoredValue(STORAGE_KEYS.SESSIONS, stripAttachmentData(sessions))
-      writeStoredValue(STORAGE_KEYS.ACTIVE_SESSION, store.activeId)
-      return 'saved-without-files'
-    } catch {
-      // eslint-disable-next-line no-console
-      console.error('Failed to save sessions:', error)
-      return 'failed'
-    }
-  }
+  return createSessionPersister().save(store).result
 }
 
 /**
@@ -603,6 +962,10 @@ function removeStoredValue(baseKey: string): void {
  */
 export function clearPlaygroundData(): void {
   try {
+    const prefix = getSessionKeyPrefix()
+    if (prefix) {
+      for (const key of listSessionKeys(prefix)) localStorage.removeItem(key)
+    }
     for (const baseKey of Object.values(STORAGE_KEYS)) {
       removeStoredValue(baseKey)
     }

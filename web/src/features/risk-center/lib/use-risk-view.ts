@@ -1,7 +1,7 @@
-import { getRouteApi } from '@tanstack/react-router'
+import { useSearch, useNavigate } from '@tanstack/react-router'
 import { type RiskTab, resolveRiskView, riskViewSearchValue } from './tabs'
 
-const route = getRouteApi('/_authenticated/risk-center/')
+// eflow: 宽松读取 search，兼容 /risk-center 与 /admin/security/*。
 
 /**
  * 当前外层标签下的内层视图，读写 URL 的 `view` 参数。
@@ -10,12 +10,13 @@ const route = getRouteApi('/_authenticated/risk-center/')
 export function useRiskView<T extends RiskTab>(tab: T) {
   const view = resolveRiskView(
     tab,
-    route.useSearch({ select: (search) => search.view })
+    (useSearch({ strict: false }) as { view?: string }).view ?? undefined
   )
-  const navigate = route.useNavigate()
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const navigate = useNavigate() as unknown as (opts: any) => void
   const setView = (next: string) => {
     void navigate({
-      search: (previous) => ({
+      search: (previous: Record<string, unknown>) => ({
         ...previous,
         view: riskViewSearchValue(tab, next),
       }),

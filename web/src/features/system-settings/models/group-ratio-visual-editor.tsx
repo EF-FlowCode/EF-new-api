@@ -680,7 +680,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
               )}
               {topupRatioList.length > 0 && (
                 <div className='rounded-md border'>
-                  <Table>
+                  <Table pinActions>
                     <TableHeader>
                       <TableRow>
                         <TableHead>
@@ -800,7 +800,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
                     </p>
                   ) : (
                     <div className='rounded-md border'>
-                      <Table>
+                      <Table pinActions>
                         <TableHeader>
                           <TableRow>
                             <TableHead>{t('Target group')}</TableHead>

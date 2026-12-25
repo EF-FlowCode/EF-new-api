@@ -10,7 +10,12 @@ import {
   type ViewMode,
 } from '../constants'
 import { filterAndSortModels, extractAllTags } from '../lib/filters'
-import type { PricingEndpointOverride, PricingModel, TokenUnit } from '../types'
+import type {
+  ModelOrder,
+  PricingEndpointOverride,
+  PricingModel,
+  TokenUnit,
+} from '../types'
 
 type FilterState = {
   search?: string
@@ -34,7 +39,8 @@ function normalizeViewMode(value: unknown): ViewMode {
 
 export function useFilters(
   models: PricingModel[],
-  groupEndpointOverrides?: Record<string, PricingEndpointOverride>
+  groupEndpointOverrides?: Record<string, PricingEndpointOverride>,
+  modelOrder?: ModelOrder
 ) {
   const search = useSearch({ from: '/_authenticated/pricing/' })
   const [filterState, setFilterState] = useState<FilterState>(() => ({
@@ -51,7 +57,8 @@ export function useFilters(
   }))
 
   const searchInput = filterState.search || ''
-  const sortBy = filterState.sort || SORT_OPTIONS.NAME
+  // 默认「推荐」先展示置顶项，其余依照可访问分组的近期请求量。
+  const sortBy = filterState.sort || SORT_OPTIONS.RECOMMENDED
   const vendorFilter = filterState.vendor || FILTER_ALL
   const groupFilter = filterState.group || FILTER_ALL
   const quotaTypeFilter = filterState.quotaType || QUOTA_TYPES.ALL
@@ -80,7 +87,7 @@ export function useFilters(
   )
   const setSortBy = useCallback(
     (v: string) =>
-      updateFilters({ sort: v === SORT_OPTIONS.NAME ? undefined : v }),
+      updateFilters({ sort: v === SORT_OPTIONS.RECOMMENDED ? undefined : v }),
     [updateFilters]
   )
   const setVendorFilter = useCallback(
@@ -139,6 +146,7 @@ export function useFilters(
       tag: tagFilter,
       sortBy,
       groupEndpointOverrides,
+      modelOrder,
     })
   }, [
     models,
@@ -150,6 +158,7 @@ export function useFilters(
     tagFilter,
     sortBy,
     groupEndpointOverrides,
+    modelOrder,
   ])
 
   const hasActiveFilters = useMemo(

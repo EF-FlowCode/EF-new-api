@@ -138,6 +138,27 @@
     return item.promise
   }
 
+  // Rsbuild puts entry files directly in these directories. Ignore injected
+  // analytics and leave nested async chunks to the retry handler above.
+  function isEntryResource(target) {
+    var base = window.location.origin + '/static/'
+    if (target.tagName === 'SCRIPT' && (target.defer || target.type === 'module')) {
+      return isEntryFile(target.src, base + 'js/')
+    }
+    if (target.tagName === 'LINK' && target.rel === 'stylesheet') {
+      return isEntryFile(target.href, base + 'css/')
+    }
+    return false
+  }
+
+  function isEntryFile(url, directory) {
+    return (
+      url &&
+      url.startsWith(directory) &&
+      /^[^/?#]+(?:[?#]|$)/.test(url.slice(directory.length))
+    )
+  }
+
   window.addEventListener('online', function () {
     pending.forEach(function (item) {
       if (item.status === 'offline' && item.resume) item.resume()
@@ -149,13 +170,7 @@
     'error',
     function (event) {
       var target = event.target
-      if (
-        !started &&
-        target &&
-        ((target.tagName === 'SCRIPT' &&
-          (target.defer || target.type === 'module')) ||
-          (target.tagName === 'LINK' && target.rel === 'stylesheet'))
-      ) {
+      if (!started && target && isEntryResource(target)) {
         startupFailed = true
         render()
       }

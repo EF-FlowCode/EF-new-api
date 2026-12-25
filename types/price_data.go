@@ -40,6 +40,11 @@ type PriceData struct {
 	// the two reserves what is available instead of rejecting.
 	QuotaToPreConsumeFloor int
 	GroupRatioInfo         GroupRatioInfo
+	// eflow: 任务插件提交的计费明细来源：价格规则算出的基础额度（已含分组倍率）与随后相乘的
+	// 任务参数倍率（TaskPluginQuota 的输入）。TaskBaseQuotaSet 为 false 表示不是这条路径。
+	TaskBaseQuota    int                `json:"-"`
+	TaskBaseQuotaSet bool               `json:"-"`
+	TaskQuotaRatios  map[string]float64 `json:"-"`
 }
 
 func (p *PriceData) AddOtherRatio(key string, ratio float64) {

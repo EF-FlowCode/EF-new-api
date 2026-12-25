@@ -29,6 +29,10 @@ func PinGenericTask() gin.HandlerFunc {
 			return
 		}
 		route, err := management.Default.ResolveGenericRoute(c.Request.Context(), c.Param("key"), req.Model)
+		if errors.Is(err, management.ErrBindingStale) {
+			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, management.BindingStaleMessage)
+			return
+		}
 		if err != nil {
 			abortWithOpenAiMessage(c, 409, "Task binding or model is unavailable")
 			return
@@ -60,6 +64,10 @@ func PinNativeTask() gin.HandlerFunc {
 			n.Body = map[string]any{"kind": "json", "value": body}
 		}
 		route, err := management.Default.ResolveNativeRequest(c.Request.Context(), n)
+		if errors.Is(err, management.ErrBindingStale) {
+			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, management.BindingStaleMessage)
+			return
+		}
 		if err != nil {
 			status := 400
 			if errors.Is(err, management.ErrNotFound) {

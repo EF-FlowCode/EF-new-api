@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { ChannelRouting } from './lib/channel-routing'
 
 // ============================================================================
 // Channel Schema & Types
@@ -32,6 +33,7 @@ export const channelSchema = z.object({
   other: z.string().default(''),
   balance: z.number().default(0), // in USD
   balance_updated_time: z.number(),
+  balance_state: z.string().optional(),
   models: z.string().default(''),
   group: z.string().default('default'),
   used_quota: z.number().default(0),
@@ -68,6 +70,8 @@ export interface ChannelSettings {
   http_protocol?: 'auto' | 'http1' | string
   http2_connection_shards?: number
   pass_through_body_enabled?: boolean
+  no_charge_empty_failure?: boolean
+  strict_stream_terminal?: boolean
   system_prompt?: string
   system_prompt_override?: boolean
 }
@@ -101,13 +105,10 @@ export interface UpstreamProtocolProbeResult {
   items: UpstreamProtocolProbeItem[]
 }
 
+// eflow: the retired routing keys (upstream_protocols, rejected_protocols,
+// their confirmation, advanced_custom) may still be stored; they are never
+// read or written (phase 8). channel_routing decides the routing.
 export interface ChannelOtherSettings {
-  supported_endpoint_types?: string[]
-  upstream_protocols?: UpstreamProtocol[]
-  /** Governed protocols set to "not served"; only with upstream_protocols. */
-  rejected_protocols?: UpstreamProtocol[]
-  upstream_protocols_confirmed_at?: number
-  upstream_protocols_confirmed_by?: number
   upstream_protocol_probe?: UpstreamProtocolProbeResult
   azure_responses_version?: string
   vertex_key_type?: 'json' | 'api_key'
@@ -131,15 +132,7 @@ export interface ChannelOtherSettings {
   upstream_model_update_last_detected_models?: string[]
   ratio_sync_access_token?: string
   ratio_sync_user_id?: number
-  advanced_custom?: {
-    advanced_routes: Array<{
-      incoming_path: string
-      upstream_path: string
-      converter?: string
-      models?: string[]
-      auth?: { type?: string; name?: string; value?: string }
-    }>
-  }
+  channel_routing?: ChannelRouting
 }
 
 // ============================================================================
@@ -192,6 +185,7 @@ export interface ChannelBalanceResponse {
   success: boolean
   message?: string
   balance?: number
+  unlimited?: boolean
   raw_response?: string
   currency?: string
 }
@@ -207,7 +201,8 @@ export interface FetchModelsPreviewParams {
   type: number
   key?: string
   channel_id?: number
-  advanced_custom?: string
+  /** Custom channels: the edited routing table (JSON) to preview from. */
+  channel_routing?: string
   header_override?: string
   proxy?: string
 }

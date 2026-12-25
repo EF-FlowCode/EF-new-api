@@ -1,11 +1,5 @@
 package dto
 
-import (
-	"strings"
-
-	"eflow.local/new-api/constant"
-)
-
 // eflow: protocol routing probe results.
 
 const (
@@ -39,85 +33,10 @@ type UpstreamProtocolProbeItem struct {
 }
 
 // UpstreamProtocolProbeResult is the last probe of a channel. It is shown to
-// the administrator for confirmation and never changes routing by itself.
+// the administrator (the routing editor recommends a preset from it) and never
+// changes routing by itself.
 type UpstreamProtocolProbeResult struct {
 	ProbedAt int64                       `json:"probed_at"`
 	Model    string                      `json:"model"`
 	Items    []UpstreamProtocolProbeItem `json:"items"`
-}
-
-// NormalizeUpstreamProtocols lowercases, de-duplicates and drops unknown
-// values, keeping the canonical messages/chat/responses order.
-func NormalizeUpstreamProtocols(values []string) []string {
-	seen := make(map[string]bool, len(values))
-	for _, value := range values {
-		value = strings.ToLower(strings.TrimSpace(value))
-		if constant.IsUpstreamProtocol(value) {
-			seen[value] = true
-		}
-	}
-	result := make([]string, 0, len(seen))
-	for _, protocol := range []string{constant.UpstreamProtocolMessages, constant.UpstreamProtocolChat, constant.UpstreamProtocolResponses} {
-		if seen[protocol] {
-			result = append(result, protocol)
-		}
-	}
-	return result
-}
-
-// DeclaresUpstreamProtocols reports whether the administrator confirmed a
-// protocol set for the channel.
-func (s *ChannelOtherSettings) DeclaresUpstreamProtocols() bool {
-	return s != nil && len(NormalizeUpstreamProtocols(s.UpstreamProtocols)) > 0
-}
-
-// NormalizeRejectedProtocols normalizes the rejected list against the
-// confirmed native set: a native protocol cannot also be rejected, and without
-// any native protocol nothing is rejected (the channel is undeclared).
-func NormalizeRejectedProtocols(native []string, rejected []string) []string {
-	native = NormalizeUpstreamProtocols(native)
-	if len(native) == 0 {
-		return []string{}
-	}
-	result := make([]string, 0, len(rejected))
-	for _, protocol := range NormalizeUpstreamProtocols(rejected) {
-		isNative := false
-		for _, declared := range native {
-			if declared == protocol {
-				isNative = true
-				break
-			}
-		}
-		if !isNative {
-			result = append(result, protocol)
-		}
-	}
-	return result
-}
-
-// RejectsUpstreamProtocol reports whether the administrator set the governed
-// protocol to "not served" on a declared channel.
-func (s *ChannelOtherSettings) RejectsUpstreamProtocol(protocol string) bool {
-	if s == nil {
-		return false
-	}
-	for _, rejected := range NormalizeRejectedProtocols(s.UpstreamProtocols, s.RejectedProtocols) {
-		if rejected == protocol {
-			return true
-		}
-	}
-	return false
-}
-
-// AllowsUpstreamProtocol reports whether protocol is in the confirmed set.
-func (s *ChannelOtherSettings) AllowsUpstreamProtocol(protocol string) bool {
-	if s == nil {
-		return false
-	}
-	for _, declared := range NormalizeUpstreamProtocols(s.UpstreamProtocols) {
-		if declared == protocol {
-			return true
-		}
-	}
-	return false
 }

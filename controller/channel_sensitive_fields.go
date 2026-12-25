@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"eflow.local/new-api/common"
 	"eflow.local/new-api/model"
 	"github.com/gin-gonic/gin"
 )
@@ -14,7 +15,10 @@ import (
 const channelSensitiveWriteScope = "channel:sensitive_write"
 
 func denyChannelSensitiveWrite(c *gin.Context) {
-	writeSecurityStatusError(c, http.StatusForbidden, "ACCESS_TOKEN_SCOPE_DENIED", "The access token lacks the required permission: "+channelSensitiveWriteScope)
+	c.Set("security_error_code", "ACCESS_TOKEN_SCOPE_DENIED")
+	common.ApiErrorStatus(c, http.StatusForbidden,
+		common.NewMessage("The access token lacks the required permission: {{scope}}", map[string]any{"scope": channelSensitiveWriteScope}),
+		gin.H{"code": "ACCESS_TOKEN_SCOPE_DENIED"})
 }
 
 // channelHeaderOverrideChanged 判断请求是否要把请求头覆盖改成与现值不同的内容。

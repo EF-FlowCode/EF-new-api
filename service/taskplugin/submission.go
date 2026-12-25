@@ -68,26 +68,13 @@ func (m *Manager) BeginSubmission(ctx context.Context, task model.Task, p *Produ
 	if !ok {
 		return nil, false, ErrUnavailable
 	}
-	source := ""
-	if p.Binding.Factory {
-		source = m.factories[p.Identity.Key]
-	} else {
-		s, err := m.read(ctx)
-		if err != nil {
-			return nil, false, err
-		}
-		for _, v := range s.Plugins {
-			if v.Key == p.Identity.Key && v.Version == p.Identity.Version {
-				source = v.Source
-				break
-			}
-		}
-	}
-	if sourceHash(source) != p.Identity.SourceHash {
+	// eflow: the accepted task stores exactly the bound source the handle ran.
+	source := p.source
+	if source.SourceHash != p.Identity.SourceHash || sourceHash(source.Source) != p.Identity.SourceHash {
 		return nil, false, model.ErrTaskPluginIdentity
 	}
 	task.PrivateData.Plugin = &model.TaskPluginIdentity{IdentityVersion: 1, APIVersion: p.Handle.Meta().APIVersion, Key: p.Identity.Key, Version: p.Identity.Version, SourceHash: p.Identity.SourceHash, Factory: p.Binding.Factory}
-	return store.BeginPluginSubmission(ctx, task, model.TaskPluginSourceSnapshot{Source: source, Key: p.Identity.Key, Version: p.Identity.Version, SourceHash: p.Identity.SourceHash, APIVersion: p.Handle.Meta().APIVersion}, sub)
+	return store.BeginPluginSubmission(ctx, task, model.TaskPluginSourceSnapshot{Source: source.Source, Key: p.Identity.Key, Version: p.Identity.Version, SourceHash: p.Identity.SourceHash, APIVersion: p.Handle.Meta().APIVersion}, sub)
 }
 
 // StoredSubmitHandle uses the task's durable source rather than today's factory.

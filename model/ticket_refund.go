@@ -248,7 +248,9 @@ func CreateRefundTicket(params CreateRefundTicketParams) (*Ticket, *TicketRefund
 	_ = InvalidateUserCache(params.UserId)
 	RecordLog(params.UserId, LogTypeSystem,
 		fmt.Sprintf("提交退款申请，扣减余额 %s（工单 #%d，冻结待审核）",
-			logger.LogQuota(params.RefundQuota), ticket.Id))
+			logger.LogQuota(params.RefundQuota), ticket.Id),
+		common.NewMessage("Submitted a refund request; {{quota}} deducted from the balance (ticket #{{ticket}}, frozen pending review)",
+			map[string]any{"quota": logger.FormatQuota(params.RefundQuota), "ticket": ticket.Id}))
 	return ticket, refund, message, nil
 }
 
@@ -480,21 +482,35 @@ func UpdateRefundStatus(params UpdateRefundStatusParams) (*TicketRefund, *Ticket
 	adminInfo := map[string]any{"admin_id": params.AdminId}
 	switch params.RefundStatus {
 	case RefundStatusRefunded:
+		// content 照旧写中文（充值明细导出按这些中文前缀识别），结构化正文另存。
 		var logContent string
+		var logPart *common.Message
 		switch mode {
 		case RefundQuotaModeWriteOff:
 			logContent = fmt.Sprintf("管理员批准退款，核销已扣余额 %s（工单 #%d）",
 				logger.LogQuota(originalQuota), ticket.Id)
+			logPart = common.NewMessage("Administrator approved the refund and wrote off the deducted {{quota}} (ticket #{{ticket}})",
+				map[string]any{"quota": logger.FormatQuota(originalQuota), "ticket": ticket.Id})
 		case RefundQuotaModeSubtract:
 			diff := params.ActualRefundQuota - originalQuota
 			var delta string
+			partParams := map[string]any{
+				"quota":     logger.FormatQuota(params.ActualRefundQuota),
+				"ticket":    ticket.Id,
+				"requested": logger.FormatQuota(originalQuota),
+			}
 			switch {
 			case diff > 0:
 				delta = fmt.Sprintf("追加扣减 %s", logger.LogQuota(diff))
+				partParams["delta"] = logger.FormatQuota(diff)
+				logPart = common.NewMessage("Administrator approved the refund and wrote off {{quota}} (ticket #{{ticket}}, requested {{requested}}, additionally deducted {{delta}})", partParams)
 			case diff < 0:
 				delta = fmt.Sprintf("退还 %s", logger.LogQuota(-diff))
+				partParams["delta"] = logger.FormatQuota(-diff)
+				logPart = common.NewMessage("Administrator approved the refund and wrote off {{quota}} (ticket #{{ticket}}, requested {{requested}}, returned {{delta}})", partParams)
 			default:
 				delta = "余额无变动"
+				logPart = common.NewMessage("Administrator approved the refund and wrote off {{quota}} (ticket #{{ticket}}, requested {{requested}}, balance unchanged)", partParams)
 			}
 			logContent = fmt.Sprintf("管理员批准退款，实际核销 %s（工单 #%d，原申请 %s，%s）",
 				logger.LogQuota(params.ActualRefundQuota), ticket.Id,
@@ -503,12 +519,16 @@ func UpdateRefundStatus(params UpdateRefundStatusParams) (*TicketRefund, *Ticket
 			logContent = fmt.Sprintf("管理员批准退款并覆盖余额：工单 #%d，原申请 %s；解冻后余额 %s → 覆盖为 %s",
 				ticket.Id, logger.LogQuota(originalQuota),
 				logger.LogQuota(oldQuotaForOverride), logger.LogQuota(finalQuotaForOverride))
+			logPart = common.NewMessage("Administrator approved the refund and overrode the balance: ticket #{{ticket}}, requested {{requested}}; balance after unfreezing {{old}} → set to {{new}}",
+				map[string]any{"ticket": ticket.Id, "requested": logger.FormatQuota(originalQuota), "old": logger.FormatQuota(oldQuotaForOverride), "new": logger.FormatQuota(finalQuotaForOverride)})
 		}
-		RecordLogWithAdminInfo(userId, LogTypeManage, logContent, adminInfo)
+		RecordLogWithAdminInfo(userId, LogTypeManage, logContent, adminInfo, logPart)
 	case RefundStatusRejected:
 		RecordLogWithAdminInfo(userId, LogTypeManage,
 			fmt.Sprintf("管理员驳回退款，退还额度 %s（工单 #%d）",
-				logger.LogQuota(originalQuota), ticket.Id), adminInfo)
+				logger.LogQuota(originalQuota), ticket.Id), adminInfo,
+			common.NewMessage("Administrator rejected the refund and returned {{quota}} (ticket #{{ticket}})",
+				map[string]any{"quota": logger.FormatQuota(originalQuota), "ticket": ticket.Id}))
 	}
 
 	return &refund, &ticket, prevStatus, nil

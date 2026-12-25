@@ -137,7 +137,30 @@ export const TASK_ACTIONS = {
   FIRST_TAIL_GENERATE: 'firstTailGenerate', // 首尾生视频
   REFERENCE_GENERATE: 'referenceGenerate', // 参照生视频
   REMIX_GENERATE: 'remixGenerate', // 视频 Remix
+
+  // Task plugins (snake_case, eflow)
+  TEXT_TO_VIDEO: 'text_to_video',
+  IMAGE_TO_VIDEO: 'image_to_video',
+  REFERENCE_TO_VIDEO: 'reference_to_video',
+  VIDEO_EDIT: 'video_edit',
+  TEXT_TO_IMAGE: 'text_to_image',
+  IMAGE_TO_IMAGE: 'image_to_image',
 } as const
+
+/**
+ * Actions whose result is a video served by /v1/videos/{task_id}/content.
+ */
+export const VIDEO_TASK_ACTIONS: readonly string[] = [
+  TASK_ACTIONS.GENERATE,
+  TASK_ACTIONS.TEXT_GENERATE,
+  TASK_ACTIONS.FIRST_TAIL_GENERATE,
+  TASK_ACTIONS.REFERENCE_GENERATE,
+  TASK_ACTIONS.REMIX_GENERATE,
+  TASK_ACTIONS.TEXT_TO_VIDEO,
+  TASK_ACTIONS.IMAGE_TO_VIDEO,
+  TASK_ACTIONS.REFERENCE_TO_VIDEO,
+  TASK_ACTIONS.VIDEO_EDIT,
+]
 
 /**
  * Task status
@@ -255,7 +278,37 @@ export const TASK_ACTION_MAPPINGS: Record<string, StatusMapping> = {
     label: 'Video Remix',
     variant: 'blue',
   },
+  [TASK_ACTIONS.TEXT_TO_VIDEO]: { label: 'Text to Video', variant: 'blue' },
+  [TASK_ACTIONS.IMAGE_TO_VIDEO]: { label: 'Image to Video', variant: 'blue' },
+  [TASK_ACTIONS.REFERENCE_TO_VIDEO]: {
+    label: 'Reference Video',
+    variant: 'blue',
+  },
+  [TASK_ACTIONS.VIDEO_EDIT]: { label: 'Video Edit', variant: 'blue' },
+  [TASK_ACTIONS.TEXT_TO_IMAGE]: { label: 'Text to Image', variant: 'violet' },
+  [TASK_ACTIONS.IMAGE_TO_IMAGE]: { label: 'Image to Image', variant: 'violet' },
 }
+
+/**
+ * Task statuses that are still running and will change on their own.
+ */
+export const ACTIVE_TASK_STATUSES: readonly string[] = [
+  TASK_STATUS.NOT_START,
+  TASK_STATUS.SUBMITTED,
+  TASK_STATUS.IN_PROGRESS,
+  TASK_STATUS.SUBMITTING,
+  TASK_STATUS.QUEUED,
+  TASK_STATUS.BILLING_PENDING,
+]
+
+/**
+ * Task statuses a Root review can resolve (refund / attach / settle).
+ */
+export const REVIEWABLE_TASK_STATUSES: readonly string[] = [
+  TASK_STATUS.SUBMITTING,
+  TASK_STATUS.SUBMIT_UNKNOWN,
+  TASK_STATUS.BILLING_PENDING,
+]
 
 /**
  * Task status mappings

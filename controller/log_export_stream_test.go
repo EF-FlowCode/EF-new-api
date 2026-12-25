@@ -1,12 +1,10 @@
 package controller
 
 import (
-	"archive/zip"
 	"bytes"
-	"encoding/csv"
 	"errors"
 	"fmt"
-	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,134 +13,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 以下 legacy* 是导出改成分批读取、边读边写之前的实现，留在测试里当对照：
-// 一次取回全部行（全字段），先把所有行拼成 [][]string 再写 CSV。
-
-// legacyWriteCSVWithBOM 原样保留的旧写法。
-func legacyWriteCSVWithBOM(zw *zip.Writer, name string, rows [][]string) error {
-	w, err := zw.CreateHeader(&zip.FileHeader{
-		Name:   name,
-		Method: zip.Deflate,
-		Flags:  0x800,
-	})
-	if err != nil {
-		return err
-	}
-	if _, err = w.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
-		return err
-	}
-	cw := csv.NewWriter(w)
-	if err = cw.WriteAll(rows); err != nil {
-		return err
-	}
-	cw.Flush()
-	return cw.Error()
-}
-
-// legacyBuildUserLogsExportZip 原样保留的旧拼表逻辑。
-func legacyBuildUserLogsExportZip(logs []*model.Log, truncated bool) ([]byte, error) {
-	detail := [][]string{{
-		"时间", "类型", "模型", "分组", "Token名称",
-		"输入Tokens", "输出Tokens", "用时(秒)", "是否流式", "消费金额(元)", "已返还额度(元)", "RequestID",
-	}}
-
-	type agg struct {
-		count, prompt, completion, quota, refunded int
-	}
-	summary := make(map[string]*agg)
-	var order []string
-	var totalCount, totalPrompt, totalCompletion, totalQuota, totalRefunded int
-
-	for _, l := range logs {
-		stream := "否"
-		if l.IsStream {
-			stream = "是"
-		}
-		refunded := 0
-		if l.UsageRefund != nil {
-			refunded = l.UsageRefund.Quota
-		}
-		detail = append(detail, []string{
-			time.Unix(l.CreatedAt, 0).Format("2006-01-02 15:04:05"),
-			logTypeLabelZh[l.Type],
-			csvSafeText(l.ModelName),
-			csvSafeText(l.Group),
-			csvSafeText(l.TokenName),
-			strconv.Itoa(l.PromptTokens),
-			strconv.Itoa(l.CompletionTokens),
-			strconv.Itoa(l.UseTime),
-			stream,
-			quotaToYuan(l.Quota),
-			quotaToYuan(refunded),
-			csvSafeText(l.RequestId),
-		})
-
-		key := l.ModelName
-		if key == "" {
-			key = "(无模型)"
-		}
-		a := summary[key]
-		if a == nil {
-			a = &agg{}
-			summary[key] = a
-			order = append(order, key)
-		}
-		a.count++
-		a.prompt += l.PromptTokens
-		a.completion += l.CompletionTokens
-		a.quota += l.Quota
-		a.refunded += refunded
-
-		totalCount++
-		totalPrompt += l.PromptTokens
-		totalCompletion += l.CompletionTokens
-		totalQuota += l.Quota
-		totalRefunded += refunded
-	}
-
-	summaryRows := [][]string{{
-		"模型", "调用次数", "输入Tokens合计", "输出Tokens合计", "消费金额(元)合计", "已返还(元)合计", "净消费(元)合计",
-	}}
-	for _, k := range order {
-		a := summary[k]
-		summaryRows = append(summaryRows, []string{
-			csvSafeText(k),
-			strconv.Itoa(a.count),
-			strconv.Itoa(a.prompt),
-			strconv.Itoa(a.completion),
-			quotaToYuan(a.quota),
-			quotaToYuan(a.refunded),
-			quotaToYuan(a.quota - a.refunded),
-		})
-	}
-	summaryRows = append(summaryRows, []string{
-		"总计",
-		strconv.Itoa(totalCount),
-		strconv.Itoa(totalPrompt),
-		strconv.Itoa(totalCompletion),
-		quotaToYuan(totalQuota),
-		quotaToYuan(totalRefunded),
-		quotaToYuan(totalQuota - totalRefunded),
-	})
-	if truncated {
-		summaryRows = append(summaryRows, []string{
-			fmt.Sprintf("注：导出已达单次上限 %d 条，仅含时间最早的部分，请缩小时间范围分批导出", len(logs)),
-			"", "", "", "", "", "",
-		})
-	}
-
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	if err := legacyWriteCSVWithBOM(zw, "使用明细.csv", detail); err != nil {
-		return nil, err
-	}
-	if err := legacyWriteCSVWithBOM(zw, "消费汇总.csv", summaryRows); err != nil {
-		return nil, err
-	}
-	if err := zw.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+// referenceUserLogsExportZip 是对照：一次取回全部行（旧读取方式，全字段），整批交给导出写入器，
+// 充值明细用同一个读取函数。用来核对分批读取、边读边写的结果与之逐字节相同。
+func referenceUserLogsExportZip(t *testing.T, filter model.UserLogExportFilter, opts model.UserLogExportOptions, logs []*model.Log, truncated bool) []byte {
+	t.Helper()
+	w, err := newUserLogsExportWriter(filter)
+	require.NoError(t, err)
+	require.NoError(t, w.writeLogs(logs))
+	recharges, rechargeTruncated, err := model.ListRechargeExportRows(filter, opts)
+	require.NoError(t, err)
+	zipBytes, err := w.finish(truncated, recharges, rechargeTruncated)
+	require.NoError(t, err)
+	return zipBytes
 }
 
 // legacyFetchUserLogsForExport 按旧读取方式取数：一条语句按 created_at、id 升序取 rowLimit+1 行全字段，
@@ -209,7 +91,7 @@ func requireSameExportZip(t *testing.T, want []byte, got []byte, msg string) {
 	require.True(t, bytes.Equal(want, got), "%s: zip bytes differ", msg)
 }
 
-func TestUserLogsExportMatchesLegacyOutputMySQL(t *testing.T) {
+func TestUserLogsExportMatchesSingleQueryOutputMySQL(t *testing.T) {
 	useLogExportFixture(t, 3000)
 
 	all := model.UserLogExportFilter{UserId: logExportFixtureUser}
@@ -247,8 +129,7 @@ func TestUserLogsExportMatchesLegacyOutputMySQL(t *testing.T) {
 		for optionName, opts := range options {
 			msg := fmt.Sprintf("filter %q, options %q", filterName, optionName)
 			logs, truncated := legacyFetchUserLogsForExport(t, filter, opts.RowLimit)
-			want, err := legacyBuildUserLogsExportZip(logs, truncated)
-			require.NoError(t, err, msg)
+			want := referenceUserLogsExportZip(t, filter, opts, logs, truncated)
 
 			got, err := buildUserLogsExport(filter, opts)
 			require.NoError(t, err, msg)
@@ -263,6 +144,20 @@ func TestUserLogsExportMatchesLegacyOutputMySQL(t *testing.T) {
 	require.GreaterOrEqual(t, truncatedCases, 8, "the row limit must be exercised")
 }
 
+// 同步下载与离线邮件导出格式一致：没有触达行数上限时两者产物逐字节相同。
+func TestSyncAndOfflineExportsAreIdenticalMySQL(t *testing.T) {
+	useLogExportFixture(t, 2000)
+	filter := model.UserLogExportFilter{UserId: logExportFixtureUser}
+	syncExport, err := buildUserLogsExport(filter, model.SyncUserLogExportOptions())
+	require.NoError(t, err)
+	offlineExport, err := buildUserLogsExport(filter, offlineUserLogExportOptions())
+	require.NoError(t, err)
+	require.False(t, syncExport.truncated)
+	requireSameExportZip(t, syncExport.zip, offlineExport.zip, "sync vs offline")
+	s := readExportSheets(t, syncExport.zip)
+	require.Greater(t, len(s.recharge), 1, "fixture top-ups appear in the recharge sheet")
+}
+
 func TestUserLogsExportWithoutRowsMySQL(t *testing.T) {
 	useLogExportFixture(t, 50)
 
@@ -272,16 +167,15 @@ func TestUserLogsExportWithoutRowsMySQL(t *testing.T) {
 	require.False(t, got.truncated)
 
 	entries := readExportZipEntries(t, got.zip)
-	require.Len(t, entries, 2)
+	require.Len(t, entries, 4)
 	require.Equal(t, "使用明细.csv", entries[0].name)
-	require.Equal(t,
-		"\xEF\xBB\xBF时间,类型,模型,分组,Token名称,输入Tokens,输出Tokens,用时(秒),是否流式,消费金额(元),已返还额度(元),RequestID\n",
-		string(entries[0].data))
-	require.Equal(t, "消费汇总.csv", entries[1].name)
-	require.Equal(t,
-		"\xEF\xBB\xBF模型,调用次数,输入Tokens合计,输出Tokens合计,消费金额(元)合计,已返还(元)合计,净消费(元)合计\n"+
-			"总计,0,0,0,0.000000,0.000000,0.000000\n",
-		string(entries[1].data))
+	require.Equal(t, "\xEF\xBB\xBF时间,类型,"+strings.Join(detailHeader, ",")+"\n", string(entries[0].data))
+	require.Equal(t, "充值明细.csv", entries[1].name)
+	require.Equal(t, "\xEF\xBB\xBF时间,类型,金额(元),额度,实付金额,支付方式,订单号或兑换码,是否计入余额,说明\n", string(entries[1].data))
+	require.Equal(t, "对账汇总.csv", entries[2].name)
+	require.Contains(t, string(entries[2].data), "\n总计,0,0,0,0,0,0.000000,0.000000,0.000000,0,0\n")
+	require.Contains(t, string(entries[2].data), "期间净变化,0.000000,0,")
+	require.Equal(t, "价格说明.csv", entries[3].name)
 }
 
 // 查询失败时同步导出仍然返回 JSON 错误，没有写出任何 ZIP 内容或下载响应头；
@@ -297,10 +191,10 @@ func TestSyncLogExportReturnsJSONWhenQueryFailsMySQL(t *testing.T) {
 	w := runSyncLogExport(t, filter)
 	require.Contains(t, w.Header().Get("Content-Type"), "application/json")
 	require.Empty(t, w.Header().Get("Content-Disposition"))
-	require.JSONEq(t, `{"success":false,"message":"导出日志失败"}`, w.Body.String())
+	require.JSONEq(t, `{"success":false,"message":"Failed to export logs","message_key":"Failed to export logs"}`, w.Body.String())
 
 	_, err := buildUserLogsExport(filter, offlineUserLogExportOptions())
-	require.EqualError(t, err, "导出日志失败")
+	require.EqualError(t, err, "Failed to export logs")
 	var packErr *userLogsExportPackError
 	require.False(t, errors.As(err, &packErr))
 }

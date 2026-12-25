@@ -16,10 +16,11 @@ func ResponseOpenAI2Gemini(openAIResponse *dto.OpenAITextResponse, info convmeta
 		Candidates:       make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices)),
 		HasUsageMetadata: true,
 		UsageMetadata: dto.GeminiUsageMetadata{
-			PromptTokenCount:     openAIResponse.PromptTokens,
-			CandidatesTokenCount: openAIResponse.CompletionTokens,
-			TotalTokenCount:      totalTokens,
-			BillingUsage:         openAIBillingUsageFromUsage(&openAIResponse.Usage),
+			PromptTokenCount:        openAIResponse.PromptTokens,
+			CandidatesTokenCount:    openAIResponse.CompletionTokens,
+			TotalTokenCount:         totalTokens,
+			CachedContentTokenCount: geminiCachedContentTokenCount(&openAIResponse.Usage),
+			BillingUsage:            openAIBillingUsageFromUsage(&openAIResponse.Usage),
 		},
 	}
 	if metadata, ok := geminiBillingMetadataFromOpenAIUsage(&openAIResponse.Usage); ok {
@@ -108,29 +109,7 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 		return nil
 	}
 
-	estimatePromptTokens := 0
-	if info != nil {
-		estimatePromptTokens = info.GetEstimatePromptTokens()
-	}
-	geminiResponse := &dto.GeminiChatResponse{
-		Candidates:       make([]dto.GeminiChatCandidate, 0, len(openAIResponse.Choices)),
-		HasUsageMetadata: true,
-		UsageMetadata: dto.GeminiUsageMetadata{
-			PromptTokenCount:     estimatePromptTokens,
-			CandidatesTokenCount: 0, // 流式响应中可能没有完整的 usage 信息
-			TotalTokenCount:      estimatePromptTokens,
-		},
-	}
-
-	if openAIResponse.Usage != nil {
-		geminiResponse.UsageMetadata.PromptTokenCount = openAIResponse.Usage.PromptTokens
-		geminiResponse.UsageMetadata.CandidatesTokenCount = openAIResponse.Usage.CompletionTokens
-		geminiResponse.UsageMetadata.TotalTokenCount = openAIResponse.Usage.TotalTokens
-		geminiResponse.UsageMetadata.BillingUsage = openAIBillingUsageFromUsage(openAIResponse.Usage)
-		if metadata, ok := geminiBillingMetadataFromOpenAIUsage(openAIResponse.Usage); ok {
-			geminiResponse.UsageMetadata = metadata
-		}
-	}
+	geminiResponse := newGeminiStreamResponse(openAIResponse.Usage, info, len(openAIResponse.Choices))
 
 	for _, choice := range openAIResponse.Choices {
 		candidate := dto.GeminiChatCandidate{
@@ -199,6 +178,50 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 	}
 
 	return geminiResponse
+}
+
+func newGeminiStreamResponse(usage *dto.Usage, info convmeta.Meta, candidates int) *dto.GeminiChatResponse {
+	estimatePromptTokens := 0
+	if info != nil {
+		estimatePromptTokens = info.GetEstimatePromptTokens()
+	}
+	response := &dto.GeminiChatResponse{
+		Candidates:       make([]dto.GeminiChatCandidate, 0, candidates),
+		HasUsageMetadata: true,
+		UsageMetadata: dto.GeminiUsageMetadata{
+			PromptTokenCount:     estimatePromptTokens,
+			CandidatesTokenCount: 0, // 流式响应中可能没有完整的 usage 信息
+			TotalTokenCount:      estimatePromptTokens,
+		},
+	}
+	if usage == nil {
+		return response
+	}
+	response.UsageMetadata.PromptTokenCount = usage.PromptTokens
+	response.UsageMetadata.CandidatesTokenCount = usage.CompletionTokens
+	response.UsageMetadata.TotalTokenCount = usage.TotalTokens
+	response.UsageMetadata.CachedContentTokenCount = geminiCachedContentTokenCount(usage)
+	response.UsageMetadata.BillingUsage = openAIBillingUsageFromUsage(usage)
+	if metadata, ok := geminiBillingMetadataFromOpenAIUsage(usage); ok {
+		response.UsageMetadata = metadata
+	}
+	return response
+}
+
+// geminiCachedContentTokenCount 返回已计入 prompt 的缓存读取 token。Gemini 的 promptTokenCount
+// 含缓存内容，由 Chat usage 构造 usageMetadata 时要同步填 cachedContentTokenCount。
+// Chat usage 放在 PromptTokensDetails，经 UsageFromChatUsage 归一后的 usage 放在 InputTokensDetails。
+func geminiCachedContentTokenCount(usage *dto.Usage) int {
+	if usage == nil {
+		return 0
+	}
+	if usage.PromptTokensDetails.CachedTokens > 0 {
+		return usage.PromptTokensDetails.CachedTokens
+	}
+	if usage.InputTokensDetails != nil && usage.InputTokensDetails.CachedTokens > 0 {
+		return usage.InputTokensDetails.CachedTokens
+	}
+	return 0
 }
 
 func geminiBillingMetadataFromOpenAIUsage(usage *dto.Usage) (dto.GeminiUsageMetadata, bool) {

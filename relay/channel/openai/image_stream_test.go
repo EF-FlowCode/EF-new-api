@@ -25,15 +25,15 @@ func TestReconcileOaiImageCountProtectsClientAbortBilling(t *testing.T) {
 	}
 
 	info := newInfo(3)
-	reconcileOaiImageCount(info, 1, false)
+	info.ReconcileImageCount(1, false)
 	require.Equal(t, 3.0, info.PriceData.OtherRatios["n"])
 
 	info = newInfo(1)
-	reconcileOaiImageCount(info, 2, false)
-	require.Equal(t, 2.0, info.PriceData.OtherRatios["n"])
+	info.ReconcileImageCount(2, false)
+	require.Equal(t, 1.0, info.PriceData.OtherRatios["n"], "aborts cannot increase the requested charge either")
 
 	info = newInfo(3)
-	reconcileOaiImageCount(info, 2, true)
+	info.ReconcileImageCount(2, true)
 	require.Equal(t, 2.0, info.PriceData.OtherRatios["n"])
 }
 

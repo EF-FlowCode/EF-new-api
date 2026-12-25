@@ -19,6 +19,9 @@ func publicTaskErrorFields(code string, status int, taskID string) map[string]an
 		typ, message, state, action = "task_submission_error", "Task submission is recorded but provider acceptance is not confirmed. Retrieve the task; reuse the original Idempotency-Key if repeating the request. Do not submit with a new key.", "unknown", "retrieve_task"
 	case "plugin_submission_failed":
 		typ, message, state, action = "task_execution_error", "The original task failed. This Idempotency-Key cannot create another task. Retrieve the task for its status.", "failed", "retrieve_task"
+	case "plugin_submission_rejected":
+		// eflow: an explicit provider refusal; the task is failed and refunded.
+		typ, message, state, action = "task_execution_error", "The provider rejected the task before accepting it. The task failed and its reserved quota was refunded. Check the request or try again later.", "failed", "check_request"
 	case "plugin_not_sent":
 		typ, message, state, action = "task_submission_error", "The task was not sent to the provider. Retrieve the recorded task to check its status before submitting again.", "not_sent", "retrieve_task"
 	case "plugin_idempotency_conflict":

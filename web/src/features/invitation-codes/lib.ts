@@ -3,6 +3,9 @@ import { INVITATION_CODE_STATUS, type InvitationCode } from './types'
 /** 管理端列表的查询 key 前缀；写操作成功后按它让列表重新取数 */
 export const INVITATION_CODES_QUERY_KEY = ['invitation-codes'] as const
 
+/** 用户端「我的邀请码」（列表 + 额度）的查询 key 前缀 */
+export const MY_INVITATION_CODES_QUERY_KEY = ['my-invitation-codes'] as const
+
 export type InvitationCodeState =
   | 'active'
   | 'disabled'

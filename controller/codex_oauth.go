@@ -82,11 +82,11 @@ func startCodexOAuthWithChannelID(c *gin.Context, channelID int) {
 			return
 		}
 		if ch == nil {
-			c.JSON(http.StatusOK, gin.H{"success": false, "message": "channel not found"})
+			common.ApiErrorT(c, "Channel does not exist")
 			return
 		}
 		if ch.Type != constant.ChannelTypeCodex {
-			c.JSON(http.StatusOK, gin.H{"success": false, "message": "channel type is not Codex"})
+			common.ApiErrorT(c, "Channel type is not Codex")
 			return
 		}
 	}
@@ -135,15 +135,15 @@ func completeCodexOAuthWithChannelID(c *gin.Context, channelID int) {
 	code, state, err := parseCodexAuthorizationInput(req.Input)
 	if err != nil {
 		common.SysError("failed to parse codex authorization input: " + err.Error())
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "解析授权信息失败，请检查输入格式"})
+		common.ApiErrorT(c, "Failed to parse the authorization input. Check the format")
 		return
 	}
 	if strings.TrimSpace(code) == "" {
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "missing authorization code"})
+		common.ApiErrorT(c, "Missing authorization code")
 		return
 	}
 	if strings.TrimSpace(state) == "" {
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "missing state in input"})
+		common.ApiErrorT(c, "Missing state in the input")
 		return
 	}
 
@@ -155,11 +155,11 @@ func completeCodexOAuthWithChannelID(c *gin.Context, channelID int) {
 			return
 		}
 		if ch == nil {
-			c.JSON(http.StatusOK, gin.H{"success": false, "message": "channel not found"})
+			common.ApiErrorT(c, "Channel does not exist")
 			return
 		}
 		if ch.Type != constant.ChannelTypeCodex {
-			c.JSON(http.StatusOK, gin.H{"success": false, "message": "channel type is not Codex"})
+			common.ApiErrorT(c, "Channel type is not Codex")
 			return
 		}
 		channelProxy = ch.GetSetting().Proxy
@@ -176,11 +176,11 @@ func completeCodexOAuthWithChannelID(c *gin.Context, channelID int) {
 	_ = session.Save()
 	if strings.TrimSpace(expectedState) == "" || strings.TrimSpace(verifier) == "" ||
 		createdAt == 0 || time.Since(time.Unix(createdAt, 0)) > codexOAuthFlowMaxAge {
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "oauth flow not started or session expired"})
+		common.ApiErrorT(c, "OAuth flow not started or session expired")
 		return
 	}
 	if state != expectedState {
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "state mismatch"})
+		common.ApiErrorT(c, "State mismatch")
 		return
 	}
 
@@ -190,13 +190,13 @@ func completeCodexOAuthWithChannelID(c *gin.Context, channelID int) {
 	tokenRes, err := service.ExchangeCodexAuthorizationCodeWithProxy(ctx, code, verifier, channelProxy)
 	if err != nil {
 		common.SysError("failed to exchange codex authorization code: " + err.Error())
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "授权码交换失败，请重试"})
+		common.ApiErrorT(c, "Failed to exchange the authorization code. Please try again")
 		return
 	}
 
 	accountID, ok := service.ExtractCodexAccountIDFromJWT(tokenRes.AccessToken)
 	if !ok {
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "failed to extract account_id from access_token"})
+		common.ApiErrorT(c, "Failed to extract account_id from access_token")
 		return
 	}
 	email, _ := service.ExtractEmailFromJWT(tokenRes.AccessToken)

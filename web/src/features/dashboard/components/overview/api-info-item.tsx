@@ -23,31 +23,31 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
   const status = props.status
 
   return (
-    <div className='group hover:bg-muted/40 flex items-center justify-between gap-2 px-3 py-2.5 transition-colors sm:gap-3 sm:px-5 sm:py-3'>
-      <div className='flex min-w-0 flex-1 items-center gap-2 sm:gap-3'>
+    <div className='hover:bg-muted/40 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-2.5 transition-colors sm:px-5 sm:py-3'>
+      <div className='flex min-w-0 flex-[1_1_12rem] items-start gap-2 sm:gap-3'>
         <span
           className={cn(
-            'inline-block size-2 shrink-0 rounded-full',
+            'mt-1.5 inline-block size-2 shrink-0 rounded-full',
             getBgColorClass(item.color)
           )}
         />
 
         <div className='flex min-w-0 flex-1 flex-col gap-0.5'>
-          <div className='flex items-baseline gap-2'>
-            <span className='font-mono text-sm font-semibold'>
-              {item.route}
-            </span>
-            <span className='text-muted-foreground/60 hidden truncate text-xs md:inline'>
+          <span className='text-sm font-semibold break-words'>
+            {item.route}
+          </span>
+          {item.description && (
+            <span className='text-muted-foreground text-xs break-words'>
               {item.description}
             </span>
-          </div>
-          <span className='text-muted-foreground/40 truncate font-mono text-xs'>
+          )}
+          <span className='text-muted-foreground font-mono text-xs break-all'>
             {item.url}
           </span>
         </div>
       </div>
 
-      <div className='flex shrink-0 items-center gap-2'>
+      <div className='ms-auto flex shrink-0 items-center gap-2'>
         <div className='flex items-center'>
           {status.testing && (
             <StatusBadge
@@ -81,6 +81,7 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
             disabled={status.testing}
             className='size-7 p-0'
             title={t('Test Latency')}
+            aria-label={t('Test Latency')}
           >
             <Zap
               className={cn('size-3.5', status.testing && 'animate-pulse')}
@@ -91,8 +92,9 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
             variant='ghost'
             size='sm'
             onClick={() => openExternalSpeedTest(item.url)}
-            className='hidden size-7 p-0 sm:inline-flex'
+            className='size-7 p-0'
             title={t('External Speed Test')}
+            aria-label={t('External Speed Test')}
           >
             <Gauge className='size-3.5' />
           </Button>
@@ -111,10 +113,15 @@ export function ApiInfoItemComponent(props: ApiInfoItemProps) {
             variant='ghost'
             size='sm'
             asChild
-            className='hidden size-7 p-0 sm:inline-flex'
+            className='size-7 p-0'
             title={t('Open in New Tab')}
           >
-            <a href={item.url} target='_blank' rel='noreferrer'>
+            <a
+              href={item.url}
+              target='_blank'
+              rel='noreferrer'
+              aria-label={t('Open in New Tab')}
+            >
               <ExternalLink className='size-3.5' />
             </a>
           </Button>

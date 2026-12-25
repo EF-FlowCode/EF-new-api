@@ -20,7 +20,9 @@ import {
 import { CompactDateTimeRangePicker } from '@/components/compact-date-time-range-picker'
 import { ErrorState } from '@/components/error-state'
 import { PageFooterPortal } from '@/components/layout'
+import { DebouncedSearchInput } from './debounced-search-input'
 import { MobileCardList } from './mobile-card-list'
+import { pinnedActionsCell, pinnedActionsHead } from './pinned-actions'
 import { ServerPagination } from './server-pagination'
 import { TableEmpty } from './table-empty'
 import { TableSkeleton } from './table-skeleton'
@@ -32,6 +34,8 @@ type ServerDataTableProps<TData> = {
   controller: ServerTableController<TData>
   /** 关键字搜索框的占位文案（useServerTable 传了 searchKey 时才有搜索框） */
   searchPlaceholder?: string
+  /** 页面需要组合查询时替换默认工具栏。 */
+  toolbar?: React.ReactNode
   /** 工具栏上方的视图切换（如「全部 / 仅自己」） */
   viewSwitcher?: React.ReactNode
   /** 工具栏里的自定义筛选控件，值用 controller.extra / setExtra 读写 */
@@ -85,7 +89,7 @@ export function ServerDataTable<TData>(props: ServerDataTableProps<TData>) {
     className,
   } = props
   const { t } = useTranslation()
-  const isMobile = useMediaQuery('(max-width: 640px)')
+  const isMobile = useMediaQuery('(max-width: 767px)')
   const { table, total, isLoading, isFetching, isError, error } = controller
   const rows = table.getRowModel().rows
   const columnCount = Math.max(1, table.getVisibleLeafColumns().length)
@@ -157,22 +161,31 @@ export function ServerDataTable<TData>(props: ServerDataTableProps<TData>) {
     <>
       <div className={cn('space-y-3 sm:space-y-4', className)}>
         {viewSwitcher}
-        <DataTableToolbar
-          table={table}
-          searchMode='manual'
-          searchPlaceholder={searchPlaceholder}
-          customSearch={controller.hasKeywordSearch ? undefined : null}
-          filters={controller.filters.map((filter) => ({
-            columnId: filter.columnId,
-            title: filter.title,
-            options: filter.options,
-            singleSelect: !filter.multiple,
-          }))}
-          additionalSearch={additionalFilters}
-          hasAdditionalFilters={controller.hasAdditionalFilters}
-          onReset={controller.resetAdditionalFilters}
-          actions={actions}
-        />
+        {props.toolbar ?? (
+          <DataTableToolbar
+            table={table}
+            customSearch={
+              controller.hasKeywordSearch ? (
+                <DebouncedSearchInput
+                  value={String(table.getState().globalFilter ?? '')}
+                  onCommit={(value) => table.setGlobalFilter(value)}
+                  placeholder={searchPlaceholder ?? t('Search...')}
+                  className='h-9 min-w-0 flex-1 sm:h-8 sm:max-w-64 sm:min-w-40'
+                />
+              ) : null
+            }
+            filters={controller.filters.map((filter) => ({
+              columnId: filter.columnId,
+              title: filter.title,
+              options: filter.options,
+              singleSelect: !filter.multiple,
+            }))}
+            additionalSearch={additionalFilters}
+            hasAdditionalFilters={controller.hasAdditionalFilters}
+            onReset={controller.resetAdditionalFilters}
+            actions={actions}
+          />
+        )}
         {isMobile ? (
           errorState ? (
             <div className='rounded-lg border'>{errorState}</div>
@@ -209,7 +222,10 @@ export function ServerDataTable<TData>(props: ServerDataTableProps<TData>) {
                         <TableHead
                           key={header.id}
                           colSpan={header.colSpan}
-                          className={header.column.columnDef.meta?.className}
+                          className={pinnedActionsHead(
+                            header.column.id,
+                            header.column.columnDef.meta?.className
+                          )}
                         >
                           {header.isPlaceholder
                             ? null
@@ -255,7 +271,9 @@ export function ServerDataTable<TData>(props: ServerDataTableProps<TData>) {
                         {row.getVisibleCells().map((cell) => (
                           <TableCell
                             key={cell.id}
-                            className={cell.column.columnDef.meta?.className}
+                            className={pinnedActionsCell(cell.column.id, {
+                              className: cell.column.columnDef.meta?.className,
+                            })}
                           >
                             {flexRender(
                               cell.column.columnDef.cell,

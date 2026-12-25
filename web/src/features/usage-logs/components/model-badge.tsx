@@ -37,12 +37,12 @@ function ModelBadgeContent(props: ModelBadgeProps) {
       showDot={icons.length === 0}
       autoColor={provider ? undefined : props.modelName}
       className={cn(
-        'border-border/60 bg-muted/30 rounded-md border px-1.5 py-0.5 font-mono',
+        'border-border/60 bg-muted/30 max-w-full min-w-0 rounded-md border px-1.5 py-0.5 font-mono',
         provider && 'text-foreground',
         props.className
       )}
     >
-      <span className='flex items-center gap-1.5'>
+      <span className='flex min-w-0 items-center gap-1.5'>
         {icons.length > 0 && (
           <span
             className='flex size-3.5 shrink-0 items-center justify-center'
@@ -52,7 +52,10 @@ function ModelBadgeContent(props: ModelBadgeProps) {
             <ModelIcon candidates={icons} size={14} />
           </span>
         )}
-        <span>{props.modelName}</span>
+        {/* 长模型名截断，不盖住旁边的列；悬停看全名，点击复制全名 */}
+        <span className='truncate' title={props.modelName}>
+          {props.modelName}
+        </span>
       </span>
     </StatusBadge>
   )

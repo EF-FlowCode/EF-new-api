@@ -1,24 +1,30 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { DEFAULT_CONFIG, DEFAULT_PARAMETER_ENABLED } from '../constants'
 import {
-  addSession,
+  DEFAULT_CONFIG,
+  DEFAULT_PARAMETER_ENABLED,
+  DEFAULT_SESSION_TITLE,
+  MAX_SESSIONS,
+} from '../constants'
+import {
+  addSessionWithLimit,
   applyMessageStateUpdate,
+  createSessionPersister,
   createSessionStore,
   getActiveSession,
   getInitialParameterEnabled,
   getInitialPlaygroundConfig,
-  loadSessions,
+  loadSessionState,
   removeSession,
   renameSession as renameSessionInStore,
   saveConfig,
   saveParameterEnabled,
-  saveSessions,
   setActiveSystemPrompt,
   switchSession as switchSessionInStore,
   updateActiveSessionMessages,
   type MessageStateUpdater,
+  type SessionPersister,
   type SessionStore,
 } from '../lib'
 import type {
@@ -30,6 +36,7 @@ import type {
 } from '../types'
 
 const SESSION_SAVE_DEBOUNCE_MS = 500
+const SAVE_FAILED_TOAST_ID = 'playground-save-failed'
 const EMPTY_MESSAGES: Message[] = []
 
 /**
@@ -50,7 +57,8 @@ export function usePlaygroundState() {
   const [isLoadingMessages, setIsLoadingMessages] = useState(true)
   const saveTimerRef = useRef<number | null>(null)
   const latestStoreRef = useRef<SessionStore>(store)
-  const hasLoadedSessionsRef = useRef(false)
+  // 加载完成前为 null：此前的任何改动都不落盘，避免空会话覆盖已存历史
+  const persisterRef = useRef<SessionPersister | null>(null)
   const fileDropNoticeShownRef = useRef(false)
 
   const [models, setModels] = useState<ModelOption[]>([])
@@ -61,7 +69,20 @@ export function usePlaygroundState() {
 
   const writeSessions = useCallback(
     (storeToSave: SessionStore) => {
-      const result = saveSessions(storeToSave)
+      const persister = persisterRef.current
+      if (!persister) return
+      const { result } = persister.save(storeToSave)
+      if (result === 'failed') {
+        // 常驻提示，直到下一次保存成功
+        toast.error(
+          t(
+            'Conversations could not be saved: browser storage is full. Export or delete old conversations to keep new messages.'
+          ),
+          { id: SAVE_FAILED_TOAST_ID, duration: Number.POSITIVE_INFINITY }
+        )
+        return
+      }
+      toast.dismiss(SAVE_FAILED_TOAST_ID)
       if (result === 'saved-without-files' && !fileDropNoticeShownRef.current) {
         fileDropNoticeShownRef.current = true
         toast.warning(
@@ -80,7 +101,7 @@ export function usePlaygroundState() {
     (storeToSave: SessionStore, immediate = false) => {
       latestStoreRef.current = storeToSave
 
-      if (!hasLoadedSessionsRef.current) {
+      if (!persisterRef.current) {
         return
       }
 
@@ -106,20 +127,39 @@ export function usePlaygroundState() {
     let cancelled = false
 
     window.setTimeout(() => {
-      const loadedStore = loadSessions()
+      const loaded = loadSessionState()
       if (cancelled) {
         return
       }
 
-      latestStoreRef.current = loadedStore
-      hasLoadedSessionsRef.current = true
-      setStore(loadedStore)
+      latestStoreRef.current = loaded.store
+      persisterRef.current = createSessionPersister(loaded)
+      setStore(loaded.store)
       setIsLoadingMessages(false)
+
+      if (loaded.unreadable > 0) {
+        toast.warning(
+          t(
+            '{{count}} saved conversations could not be read and were left untouched.',
+            { count: loaded.unreadable }
+          )
+        )
+      }
+      if (loaded.savedWithoutFiles) {
+        fileDropNoticeShownRef.current = true
+        toast.warning(
+          t(
+            'Browser storage is full; images and PDFs were not saved to local history.'
+          )
+        )
+      }
     }, 0)
 
     return () => {
       cancelled = true
     }
+    // 只在进入页面时加载一次；切换界面语言不能重新加载（会丢掉未落盘的改动）
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   // Flush pending changes when the page is hidden or the playground unmounts.
@@ -128,7 +168,7 @@ export function usePlaygroundState() {
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current)
         saveTimerRef.current = null
-        saveSessions(latestStoreRef.current)
+        persisterRef.current?.save(latestStoreRef.current)
       }
     }
     window.addEventListener('pagehide', flush)
@@ -202,8 +242,27 @@ export function usePlaygroundState() {
   }, [updateStore])
 
   const createSession = useCallback(() => {
-    updateStore(addSession, true)
-  }, [updateStore])
+    // 显式点击：直接基于当前 store 计算，才能在提交后给出淘汰提示
+    const { store: nextStore, evicted } = addSessionWithLimit(
+      latestStoreRef.current
+    )
+    if (nextStore === latestStoreRef.current) return
+    updateStore(() => nextStore, true)
+    if (evicted) {
+      toast.info(
+        t(
+          'The oldest conversation "{{title}}" was removed to keep at most {{count}} conversations.',
+          {
+            title:
+              evicted.title === DEFAULT_SESSION_TITLE
+                ? t('New Chat')
+                : evicted.title,
+            count: MAX_SESSIONS,
+          }
+        )
+      )
+    }
+  }, [t, updateStore])
 
   const switchSession = useCallback(
     (id: string) => {

@@ -39,11 +39,13 @@ import type { Session } from '../../types'
 
 export type PlaygroundSessionActions = {
   onCreate: () => void
-  onSwitch: (id: string) => void
+  /**
+   * Open a session. With an active search, `matchingMessageKeys` lists the
+   * matching messages to scroll to (empty otherwise).
+   */
+  onSwitch: (id: string, matchingMessageKeys: string[]) => void
   onRename: (id: string, title: string) => void
   onDelete: (id: string) => void
-  /** Called when a search result is opened, with the matching message keys. */
-  onRevealMatches: (sessionId: string, messageKeys: string[]) => void
 }
 
 type PlaygroundSessionListProps = PlaygroundSessionActions & {
@@ -86,7 +88,6 @@ export function PlaygroundSessionList({
   onSwitch,
   onRename,
   onDelete,
-  onRevealMatches,
   onNavigate,
 }: PlaygroundSessionListProps) {
   const { t } = useTranslation()
@@ -120,11 +121,7 @@ export function PlaygroundSessionList({
 
   const handleOpen = (session: Session) => {
     if (disabled) return
-    onSwitch(session.id)
-    const matches = getMatchingMessageKeys(session, query)
-    if (matches.length > 0) {
-      onRevealMatches(session.id, matches)
-    }
+    onSwitch(session.id, getMatchingMessageKeys(session, query))
     onNavigate?.()
   }
 
@@ -242,7 +239,7 @@ export function PlaygroundSessionList({
                       <DropdownMenuTrigger asChild>
                         <Button
                           aria-label={t('More actions')}
-                          className='text-muted-foreground hover:text-foreground data-[state=open]:bg-background absolute right-1 size-7 opacity-0 group-hover/session:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 max-md:opacity-100'
+                          className='text-muted-foreground hover:text-foreground data-[state=open]:bg-background absolute right-1 size-7 opacity-0 group-focus-within/session:opacity-100 group-hover/session:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 max-md:opacity-100'
                           size='icon'
                           variant='ghost'
                         >
@@ -307,82 +304,99 @@ export function PlaygroundSessionList({
 }
 
 type PlaygroundSessionSidebarProps = PlaygroundSessionListProps & {
+  // 宽屏（≥1280px）下用户是否手动收起
   collapsed: boolean
-  onCollapsedChange: (collapsed: boolean) => void
+  // 点图标条的“展开会话列表”：宽屏原地展开，中屏打开浮层
+  onExpand: () => void
+  onCollapse: () => void
 }
 
+/**
+ * Desktop session sidebar. Below md it is hidden (the toolbar opens a sheet);
+ * from md to xl only the icon strip is shown so the chat keeps its width; from
+ * xl the full list is shown unless the user collapsed it.
+ */
 export function PlaygroundSessionSidebar({
   collapsed,
-  onCollapsedChange,
+  onExpand,
+  onCollapse,
   ...listProps
 }: PlaygroundSessionSidebarProps) {
   const { t } = useTranslation()
 
-  if (collapsed) {
-    return (
-      <aside className='border-border/60 bg-muted/20 hidden w-12 shrink-0 flex-col items-center gap-1 border-r py-3 md:flex'>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              aria-label={t('Show conversations')}
-              className='text-muted-foreground size-8'
-              onClick={() => onCollapsedChange(false)}
-              size='icon'
-              variant='ghost'
-            >
-              <PanelLeftOpenIcon className='size-4' />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side='right'>
-            <p>{t('Show conversations')}</p>
-          </TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              aria-label={t('New chat')}
-              className='text-muted-foreground size-8'
-              disabled={listProps.disabled}
-              onClick={listProps.onCreate}
-              size='icon'
-              variant='ghost'
-            >
-              <PlusIcon className='size-4' />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side='right'>
-            <p>{t('New chat')}</p>
-          </TooltipContent>
-        </Tooltip>
-      </aside>
-    )
-  }
+  const strip = (
+    <aside
+      className={cn(
+        'border-border/60 bg-muted/20 hidden w-12 shrink-0 flex-col items-center gap-1 border-r py-3 md:flex',
+        !collapsed && 'xl:hidden'
+      )}
+    >
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            aria-label={t('Show conversations')}
+            className='text-muted-foreground size-8'
+            onClick={onExpand}
+            size='icon'
+            variant='ghost'
+          >
+            <PanelLeftOpenIcon className='size-4' />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side='right'>
+          <p>{t('Show conversations')}</p>
+        </TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            aria-label={t('New chat')}
+            className='text-muted-foreground size-8'
+            disabled={listProps.disabled}
+            onClick={listProps.onCreate}
+            size='icon'
+            variant='ghost'
+          >
+            <PlusIcon className='size-4' />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side='right'>
+          <p>{t('New chat')}</p>
+        </TooltipContent>
+      </Tooltip>
+    </aside>
+  )
+
+  if (collapsed) return strip
 
   return (
-    <aside className='border-border/60 bg-muted/20 hidden w-64 shrink-0 flex-col border-r md:flex'>
-      <div className='flex items-center justify-between gap-2 px-3 pt-3'>
-        <div className='text-muted-foreground flex items-center gap-2 text-xs font-medium'>
-          <MessageSquareIcon className='size-3.5' />
-          {t('Conversations')}
+    <>
+      {strip}
+      <aside className='border-border/60 bg-muted/20 hidden w-64 shrink-0 flex-col border-r xl:flex'>
+        <div className='flex items-center justify-between gap-2 px-3 pt-3'>
+          <div className='text-muted-foreground flex items-center gap-2 text-xs font-medium'>
+            <MessageSquareIcon className='size-3.5' />
+            {t('Conversations')}
+          </div>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                aria-label={t('Hide conversations')}
+                className='text-muted-foreground size-7'
+                onClick={onCollapse}
+                size='icon'
+                variant='ghost'
+              >
+                <PanelLeftCloseIcon className='size-4' />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side='right'>
+              <p>{t('Hide conversations')}</p>
+            </TooltipContent>
+          </Tooltip>
         </div>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              aria-label={t('Hide conversations')}
-              className='text-muted-foreground size-7'
-              onClick={() => onCollapsedChange(true)}
-              size='icon'
-              variant='ghost'
-            >
-              <PanelLeftCloseIcon className='size-4' />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side='right'>
-            <p>{t('Hide conversations')}</p>
-          </TooltipContent>
-        </Tooltip>
-      </div>
-      <PlaygroundSessionList {...listProps} />
-    </aside>
+        <PlaygroundSessionList {...listProps} />
+      </aside>
+    </>
   )
 }

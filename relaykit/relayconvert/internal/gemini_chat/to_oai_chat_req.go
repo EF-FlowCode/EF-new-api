@@ -23,29 +23,39 @@ func GeminiGenerateContentRequestToOpenAIChat(geminiRequest *dto.GeminiChatReque
 		Model:  modelName,
 		Stream: kitutil.GetPointer(isStream),
 	}
-	reasoningIntent, err := reasoning.FromGemini(geminiRequest)
-	if err != nil {
-		return nil, reasoning.AsClientError(err)
-	}
 	sourceModelName := modelName
 	if info != nil && info.GetOriginModelName() != "" {
 		sourceModelName = info.GetOriginModelName()
 	}
 	baseSourceModel := sourceModelName
+	// Rewrite the native thinkingConfig into the dialect the addressed Gemini
+	// model accepts before reading it (upstream 8a11b4305), so an unsupported
+	// level or a budget on a level model is converted instead of rejected.
+	// eflow normalizes a copy: the client's request is never rewritten here
+	// (e827f34aa), only the converted OpenAI request reflects the mapping.
+	intentSource := geminiRequest
+	if baseSourceModel != "" && geminiRequest.GenerationConfig.ThinkingConfig != nil {
+		thinkingConfig := *geminiRequest.GenerationConfig.ThinkingConfig
+		generation := dto.GeminiChatGenerationConfig{ThinkingConfig: &thinkingConfig}
+		if _, err := reasoning.NormalizeGeminiThinkingConfig(baseSourceModel, &generation); err != nil {
+			return nil, reasoning.AsClientError(err)
+		}
+		intentSource = &dto.GeminiChatRequest{GenerationConfig: generation}
+	}
+	reasoningIntent, adjustments, err := reasoning.FromGemini(intentSource)
+	if err != nil {
+		return nil, reasoning.AsClientError(err)
+	}
+	convmeta.AddReasoningAdjustments(info, adjustments...)
 	opts := convmeta.OptionsOf(info)
 	preserveSuffix := opts.ShouldPreserveThinkingSuffix(sourceModelName)
 	if !preserveSuffix {
 		if suffix := reasoning.IntentFromState(convmeta.ReasoningStateOf(info)); !suffix.IsEmpty() {
-			reasoningIntent, err = reasoning.MergeExplicitAndSuffix(reasoningIntent, suffix, sourceModelName)
+			reasoningIntent, adjustments, err = reasoning.MergeExplicitAndSuffix(reasoningIntent, suffix, sourceModelName)
 			if err != nil {
 				return nil, reasoning.AsClientError(err)
 			}
-		}
-	}
-	if baseSourceModel != "" && geminiRequest.GenerationConfig.ThinkingConfig != nil {
-		_, err = reasoning.ValidateGeminiThinkingConfig(baseSourceModel, geminiRequest.GenerationConfig.ThinkingConfig)
-		if err != nil {
-			return nil, reasoning.AsClientError(err)
+			convmeta.AddReasoningAdjustments(info, adjustments...)
 		}
 	}
 	reasoningIntent = reasoning.ResolveGeminiDefault(baseSourceModel, reasoningIntent)
@@ -57,6 +67,7 @@ func GeminiGenerateContentRequestToOpenAIChat(geminiRequest *dto.GeminiChatReque
 		info.SetReasoningEffort(string(effectiveEffort))
 	}
 
+	callHistory := newFunctionCallHistory(geminiRequest.Contents)
 	var messages []dto.Message
 	for _, content := range geminiRequest.Contents {
 		message := dto.Message{
@@ -93,8 +104,12 @@ func GeminiGenerateContentRequestToOpenAIChat(geminiRequest *dto.GeminiChatReque
 				}
 				mediaContents = append(mediaContents, mediaContent)
 			} else if part.FunctionCall != nil {
+				if strings.TrimSpace(part.FunctionCall.FunctionName) == "" {
+					callHistory.drop(part.FunctionCall)
+					continue
+				}
 				toolCall := dto.ToolCallRequest{
-					ID:   fmt.Sprintf("call_%d", len(toolCalls)+1),
+					ID:   callHistory.add(part.FunctionCall),
 					Type: "function",
 					Function: dto.FunctionRequest{
 						Name:      part.FunctionCall.FunctionName,
@@ -103,9 +118,13 @@ func GeminiGenerateContentRequestToOpenAIChat(geminiRequest *dto.GeminiChatReque
 				}
 				toolCalls = append(toolCalls, toolCall)
 			} else if part.FunctionResponse != nil {
+				callID, dropped := callHistory.match(part.FunctionResponse)
+				if dropped {
+					continue
+				}
 				toolMessage := dto.Message{
 					Role:       "tool",
-					ToolCallId: fmt.Sprintf("call_%d", len(toolCalls)),
+					ToolCallId: callID,
 				}
 				toolMessage.SetStringContent(jsonutil.ToJSONString(part.FunctionResponse.Response))
 				messages = append(messages, toolMessage)
@@ -183,6 +202,106 @@ func GeminiGenerateContentRequestToOpenAIChat(geminiRequest *dto.GeminiChatReque
 	}
 
 	return openaiRequest, nil
+}
+
+type pendingFunctionCall struct {
+	id   string
+	name string
+}
+
+// functionCallHistory gives every call of a Gemini history a unique ID and
+// pairs results with calls (参考上游 0ed497f06). The client's own IDs win. A
+// result without a known ID takes the oldest unanswered call of the same name:
+// parallel results may arrive in any order, and same-name calls carry no
+// stronger identity than their order.
+type functionCallHistory struct {
+	reservedIDs map[string]bool
+	resultIDs   map[string]bool
+	pending     []pendingFunctionCall
+	nextID      int
+}
+
+func newFunctionCallHistory(contents []dto.GeminiChatContent) *functionCallHistory {
+	history := &functionCallHistory{reservedIDs: map[string]bool{}, resultIDs: map[string]bool{}}
+	for _, content := range contents {
+		for _, part := range content.Parts {
+			if part.FunctionCall != nil && part.FunctionCall.ID != "" {
+				history.reservedIDs[part.FunctionCall.ID] = true
+			}
+			if part.FunctionResponse != nil {
+				if id := kitutil.JsonRawMessageToString(part.FunctionResponse.ID); id != "" {
+					history.reservedIDs[id] = true
+					history.resultIDs[id] = true
+				}
+			}
+		}
+	}
+	return history
+}
+
+func (h *functionCallHistory) add(call *dto.FunctionCall) string {
+	id := call.ID
+	if id == "" {
+		id = h.newID()
+	}
+	h.pending = append(h.pending, pendingFunctionCall{id: id, name: call.FunctionName})
+	return id
+}
+
+// drop leaves a call without a name out of the converted request, which
+// upstreams reject. eflow 修复前的流会把一个调用拆成多个，后面几个没有名字，客户端
+// 已把它们存进历史；连同结果一起去掉，这些会话才能继续。
+func (h *functionCallHistory) drop(call *dto.FunctionCall) {
+	h.pending = append(h.pending, pendingFunctionCall{id: call.ID})
+}
+
+// match returns the ID of the call a result answers, or dropped when that call
+// was left out and the result has to go with it.
+func (h *functionCallHistory) match(response *dto.GeminiFunctionResponse) (callID string, dropped bool) {
+	id := kitutil.JsonRawMessageToString(response.ID)
+	if id != "" {
+		for i, call := range h.pending {
+			if call.id == id {
+				return h.take(i)
+			}
+		}
+	}
+	// A dropped call has an empty name, so a result without a name takes one of
+	// those first, and a named result only when no call has its name.
+	for _, name := range []string{response.Name, ""} {
+		for i, call := range h.pending {
+			// A call another result names by ID is not up for grabs.
+			if call.name == name && !h.resultIDs[call.id] {
+				return h.take(i)
+			}
+		}
+	}
+	if response.Name == "" {
+		for i, call := range h.pending {
+			if !h.resultIDs[call.id] {
+				return h.take(i)
+			}
+		}
+	}
+	if id != "" {
+		return id, false
+	}
+	return h.newID(), false
+}
+
+func (h *functionCallHistory) take(i int) (callID string, dropped bool) {
+	call := h.pending[i]
+	h.pending = append(h.pending[:i], h.pending[i+1:]...)
+	return call.id, call.name == ""
+}
+
+func (h *functionCallHistory) newID() string {
+	for {
+		h.nextID++
+		if id := fmt.Sprintf("call_%d", h.nextID); !h.reservedIDs[id] {
+			return id
+		}
+	}
 }
 
 func convertGeminiRoleToOpenAI(geminiRole string) string {

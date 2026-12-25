@@ -1,5 +1,6 @@
 import { DescriptionDialog } from './dialogs/description-dialog'
 import { MissingModelsDialog } from './dialogs/missing-models-dialog'
+import { ModelSquareOrderDialog } from './dialogs/model-square-order-dialog'
 import { PrefillGroupManagement } from './dialogs/prefill-group-management'
 import { SyncWizardDialog } from './dialogs/sync-wizard-dialog'
 import { UpstreamConflictDialog } from './dialogs/upstream-conflict-dialog'
@@ -54,6 +55,12 @@ export function ModelsDialogs() {
       {/* Prefill Groups Management */}
       <PrefillGroupManagement
         open={open === 'prefill-groups'}
+        onOpenChange={(v) => !v && setOpen(null)}
+      />
+
+      {/* Model Square Order (Root only) */}
+      <ModelSquareOrderDialog
+        open={open === 'model-square-order'}
         onOpenChange={(v) => !v && setOpen(null)}
       />
 

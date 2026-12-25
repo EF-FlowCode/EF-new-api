@@ -6,24 +6,24 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
+	"eflow.local/new-api/internal/routingfixture"
 	"eflow.local/new-api/internal/testconfig"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/setting/model_setting"
 	"github.com/stretchr/testify/require"
 )
 
-func protocolStateTestChannel(t *testing.T, channelType int, settings dto.ChannelOtherSettings) *model.Channel {
+// protocolStateTestChannel stores the routing table of a channel described by
+// its native and rejected protocols (routingfixture.ProtocolTable).
+func protocolStateTestChannel(t *testing.T, channelType int, native []string, rejected []string) *model.Channel {
 	t.Helper()
-	other, err := common.Marshal(settings)
+	other, err := common.Marshal(dto.ChannelOtherSettings{ChannelRouting: routingfixture.ProtocolTable(channelType, native, rejected)})
 	require.NoError(t, err)
 	return &model.Channel{Id: 7, Type: channelType, OtherSettings: string(other)}
 }
 
 func TestResolveProtocolTestPathFollowsProtocolStates(t *testing.T) {
-	channel := protocolStateTestChannel(t, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{
-		UpstreamProtocols: []string{"responses"},
-		RejectedProtocols: []string{"chat", "messages"},
-	})
+	channel := protocolStateTestChannel(t, constant.ChannelTypeOpenAI, []string{"responses"}, []string{"chat", "messages"})
 
 	// The automatic test moves off the rejected Chat path to a native one.
 	endpoint, path, err := resolveProtocolTestPath(channel, "m", "", "/v1/chat/completions")
@@ -47,21 +47,19 @@ func TestResolveProtocolTestPathFollowsProtocolStates(t *testing.T) {
 
 func TestResolveProtocolTestPathKeepsFallbackAndLegacy(t *testing.T) {
 	// A fallback entry is still tested on its own path (through Chat).
-	fallback := protocolStateTestChannel(t, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{
-		UpstreamProtocols: []string{"chat"},
-	})
+	fallback := protocolStateTestChannel(t, constant.ChannelTypeOpenAI, []string{"chat"}, nil)
 	_, path, err := resolveProtocolTestPath(fallback, "m", string(constant.EndpointTypeAnthropic), "/v1/messages")
 	require.NoError(t, err)
 	require.Equal(t, "/v1/messages", path)
 
-	// Undeclared channels keep the legacy test, manual override included.
-	legacy := protocolStateTestChannel(t, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{
-		SupportedEndpointTypes: []string{"openai-response"},
-	})
-	endpoint, path, err := resolveProtocolTestPath(legacy, "m", "", "/v1/chat/completions")
-	require.NoError(t, err)
-	require.Equal(t, "", endpoint)
-	require.Equal(t, "/v1/chat/completions", path)
+	// Channels without routes (type defaults) keep the plain test.
+	for _, settings := range []string{"", `{"upstream_protocols":["responses"],"rejected_protocols":["chat"]}`} {
+		legacy := &model.Channel{Id: 8, Type: constant.ChannelTypeOpenAI, OtherSettings: settings}
+		endpoint, path, err := resolveProtocolTestPath(legacy, "m", "", "/v1/chat/completions")
+		require.NoError(t, err)
+		require.Equal(t, "", endpoint)
+		require.Equal(t, "/v1/chat/completions", path)
+	}
 }
 
 func TestResolveProtocolTestPathSwitchOff(t *testing.T) {
@@ -69,10 +67,7 @@ func TestResolveProtocolTestPathSwitchOff(t *testing.T) {
 	routing.Enabled = false
 	testconfig.Set(t, "global", map[string]string{"protocol_routing": testconfig.JSON(t, routing)})
 
-	channel := protocolStateTestChannel(t, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{
-		UpstreamProtocols: []string{"responses"},
-		RejectedProtocols: []string{"chat"},
-	})
+	channel := protocolStateTestChannel(t, constant.ChannelTypeOpenAI, []string{"responses"}, []string{"chat"})
 	endpoint, path, err := resolveProtocolTestPath(channel, "m", "", "/v1/chat/completions")
 	require.NoError(t, err)
 	require.Equal(t, "", endpoint)

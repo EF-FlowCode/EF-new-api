@@ -85,7 +85,7 @@ func GetChats() []map[string]string {
 func Chats2JsonString() string {
 	jsonBytes, err := json.Marshal(GetChats())
 	if err != nil {
-		common.SysLog("error marshalling chats: " + err.Error())
+		common.SysLog(common.LogText("error marshalling chats: %s", err.Error()))
 		return "[]"
 	}
 	return string(jsonBytes)

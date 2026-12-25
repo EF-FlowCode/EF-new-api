@@ -234,6 +234,8 @@ func migrateDB(includeLogModel bool) error {
 		&GroupMonitoringStat{},
 		&MonitoringHistory{},
 		&PerfMetric{},
+		&ModelChange{},
+		&Sub2APIChange{},
 		&UserAccessToken{},
 	}
 	if includeLogModel {

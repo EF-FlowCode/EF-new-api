@@ -6,6 +6,7 @@ export type AdvancedCustomConverter =
   | 'openai_chat_completions_to_openai_responses'
   | 'openai_responses_to_openai_chat_completions'
   | 'openai_responses_to_gemini_generate_content'
+  | 'openai_responses_to_claude_messages'
   | 'gemini_generate_content_to_openai_chat_completions'
   | 'openai_chat_completions_to_gemini_generate_content'
 
@@ -38,6 +39,19 @@ export type AdvancedCustomEditorState = {
 export const ADVANCED_CUSTOM_MODEL_LIST_PATH = '/v1/models'
 export const ADVANCED_CUSTOM_BALANCE_PATH =
   '/v1/dashboard/billing/credit_grants'
+
+/**
+ * 可视化编辑器“模型列表上游路径”的初始值：第一次配置（原值为空）时默认
+ * 上游 /v1/models（大多数 OpenAI 兼容上游都是这个路径）；已保存过的配置
+ * 原样返回，不补默认值。
+ */
+export function initialAdvancedCustomModelListPath(
+  rawValue: string,
+  savedPath: string
+): string {
+  if (savedPath) return savedPath
+  return rawValue.trim() ? '' : ADVANCED_CUSTOM_MODEL_LIST_PATH
+}
 
 export const ADVANCED_CUSTOM_INCOMING_PATH_OPTIONS = [
   '/v1/chat/completions',
@@ -78,6 +92,10 @@ export const ADVANCED_CUSTOM_CONVERTER_OPTIONS: Array<{
     label: 'OpenAI Responses to Gemini',
   },
   {
+    value: 'openai_responses_to_claude_messages',
+    label: 'OpenAI Responses to Anthropic Messages',
+  },
+  {
     value: 'gemini_generate_content_to_openai_chat_completions',
     label: 'Gemini to OpenAI Chat',
   },
@@ -113,6 +131,7 @@ export function getAdvancedCustomConverterUpstreamPath(
     case 'gemini_generate_content_to_openai_chat_completions':
       return '/v1/chat/completions'
     case 'openai_chat_completions_to_anthropic_messages':
+    case 'openai_responses_to_claude_messages':
       return '/v1/messages'
     case 'openai_chat_completions_to_openai_responses':
       return '/v1/responses'
@@ -121,6 +140,67 @@ export function getAdvancedCustomConverterUpstreamPath(
       return ADVANCED_CUSTOM_GEMINI_UPSTREAM_PATH
     default:
       return incomingPath
+  }
+}
+
+/** Header the relay sends when a route configures no authentication. */
+export const ADVANCED_CUSTOM_DEFAULT_AUTH_HEADER = {
+  name: 'Authorization',
+  value: 'Bearer {api_key}',
+}
+
+/**
+ * Authentication a converter's target protocol normally uses, or null when the
+ * relay default (Authorization: Bearer) fits. Anthropic Messages upstreams
+ * authenticate with x-api-key.
+ */
+export function getAdvancedCustomConverterAuth(
+  converter: string
+): AdvancedCustomRouteAuth | null {
+  switch (converter) {
+    case 'openai_chat_completions_to_anthropic_messages':
+    case 'openai_responses_to_claude_messages':
+      return { type: 'header', name: 'x-api-key', value: '{api_key}' }
+    default:
+      return null
+  }
+}
+
+export type AdvancedCustomAuthDraft = {
+  authMode: 'default' | 'none' | 'header' | 'query'
+  authName: string
+  authValue: string
+  /** Set while the auth is a converter default the editor filled in. */
+  authFollowsConverter?: boolean
+}
+
+/**
+ * Authentication of a visual-editor route after its converter changes. It
+ * follows the new converter's default only while the operator has not chosen
+ * one: the relay default, or a converter default the editor filled in during
+ * this edit. Authentication loaded from a saved route or set by hand is kept.
+ */
+export function followAdvancedCustomConverterAuth(
+  draft: AdvancedCustomAuthDraft,
+  nextConverter: string
+): AdvancedCustomAuthDraft {
+  const untouched =
+    draft.authMode === 'default' || draft.authFollowsConverter === true
+  if (!untouched) return draft
+  const nextDefault = getAdvancedCustomConverterAuth(nextConverter)
+  if (nextDefault) {
+    return {
+      authMode: nextDefault.type as AdvancedCustomAuthDraft['authMode'],
+      authName: nextDefault.name ?? '',
+      authValue: nextDefault.value ?? '',
+      authFollowsConverter: true,
+    }
+  }
+  return {
+    authMode: 'default',
+    authName: ADVANCED_CUSTOM_DEFAULT_AUTH_HEADER.name,
+    authValue: ADVANCED_CUSTOM_DEFAULT_AUTH_HEADER.value,
+    authFollowsConverter: false,
   }
 }
 
@@ -161,16 +241,6 @@ export function getAdvancedCustomEndpointType(
 }
 
 /** Relay (non-management) routes of a raw Advanced Custom value. */
-export function getAdvancedCustomRelayRoutes(
-  value: string | undefined
-): AdvancedCustomRoute[] {
-  const config = parseAdvancedCustomConfig(value || '')
-  if (!config) return []
-  return config.advanced_routes.filter(
-    (route) => !isAdvancedCustomManagementPath(route.incoming_path)
-  )
-}
-
 export function createAdvancedCustomConfig(): AdvancedCustomConfig {
   return { advanced_routes: [] }
 }
@@ -468,6 +538,7 @@ export function isAdvancedCustomConverterPathAllowed(
       return incoming === '/v1/chat/completions'
     case 'openai_responses_to_openai_chat_completions':
     case 'openai_responses_to_gemini_generate_content':
+    case 'openai_responses_to_claude_messages':
       return incoming === '/v1/responses'
     case 'gemini_generate_content_to_openai_chat_completions':
       return (
@@ -523,12 +594,14 @@ export function createAdvancedCustomEditorState(
 }
 
 /**
- * Return whether a raw Advanced Custom value (or a channel settings JSON
- * object containing one) declares the exact model discovery route.  The
- * helper deliberately does not infer support from a generic Custom channel;
- * legacy Custom channels must keep their existing UI behavior.
+ * Return whether a Custom channel's routing table declares the exact model
+ * discovery route. value is the table (JSON text or object) or a channel
+ * settings object holding it as channel_routing; the retired advanced_custom
+ * key is not read. The helper deliberately does not infer support from a
+ * generic Custom channel; Custom channels without the route keep their
+ * existing UI behavior.
  */
-export function hasAdvancedCustomModelListRoute(value: unknown): boolean {
+export function hasModelListRoute(value: unknown): boolean {
   if (!value) return false
   let candidate: unknown = value
   if (typeof value === 'string') {
@@ -539,14 +612,18 @@ export function hasAdvancedCustomModelListRoute(value: unknown): boolean {
     }
   }
   if (!isRecord(candidate)) return false
-  const config = isRecord(candidate.advanced_custom)
-    ? candidate.advanced_custom
+  const table = isRecord(candidate.channel_routing)
+    ? candidate.channel_routing
     : candidate
-  if (!Array.isArray(config.advanced_routes)) return false
-  return config.advanced_routes.some(
+  if (!Array.isArray(table.routes)) return false
+  return table.routes.some(
     (route) =>
       isRecord(route) &&
       typeof route.incoming_path === 'string' &&
-      route.incoming_path.trim() === ADVANCED_CUSTOM_MODEL_LIST_PATH
+      route.incoming_path.trim() === ADVANCED_CUSTOM_MODEL_LIST_PATH &&
+      (route.mode === 'proxy' ||
+        (route.mode === undefined &&
+          typeof route.upstream_path === 'string' &&
+          route.upstream_path.trim() !== ''))
   )
 }

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"eflow.local/new-api/common"
+	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
 	"eflow.local/new-api/logger"
 	relaycommon "eflow.local/new-api/relay/common"
@@ -15,6 +16,7 @@ import (
 	"eflow.local/new-api/types"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 // mergeResponsesUsage normalizes the Responses API's input_tokens_details
@@ -130,6 +132,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 	info.ObserveResponseModel(responsesResponse.Model)
+	info.ObserveResponsesSearch(responseBody)
 
 	if responsesResponse.HasImageGenerationCall() {
 		c.Set("image_generation_call", true)
@@ -190,7 +193,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	var usage = &dto.Usage{}
 	var responseTextBuilder strings.Builder
-	var terminal, hasUsage bool
+	var terminal, hasInput, hasOutput bool
 	var streamErr *types.NewAPIError
 	fail := func(err error, sr *helper.StreamResult) {
 		streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
@@ -204,8 +207,17 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			fail(fmt.Errorf("invalid responses stream event: %w", err), sr)
 			return
 		}
+		info.ObserveResponsesStreamEvent(streamResponse.Type, data)
 		if streamResponse.Response != nil {
 			info.ObserveResponseModel(streamResponse.Response.Model)
+			// A failed stream can still carry authoritative usage. Ignore initial
+			// zero placeholders, but keep explicit zeroes on valid final frames.
+			if src := streamResponse.Response.Usage; src != nil && streamResponse.Type != "response.completed" && streamResponse.Type != "response.incomplete" &&
+				src.InputTokens >= 0 && src.OutputTokens >= 0 && (src.InputTokens > 0 || src.OutputTokens > 0) {
+				mergeResponsesUsage(usage, src)
+				hasInput = hasInput || src.InputTokens > 0
+				hasOutput = hasOutput || src.OutputTokens > 0
+			}
 		}
 		switch streamResponse.Type {
 		case "error", "response.error", "response.failed":
@@ -251,28 +263,37 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			}
 			terminal = true
 			if streamResponse.Response.Usage != nil {
-				hasUsage = true
+				if streamResponse.Response.Usage.InputTokens < 0 || streamResponse.Response.Usage.OutputTokens < 0 {
+					terminal = false
+					fail(fmt.Errorf("responses terminal usage contains negative counts"), sr)
+					return
+				}
+				// Distinguish absent fields from zero counts, independently per side.
+				metrics := gjson.Get(data, "response.usage")
+				if metrics.Get("input_tokens").Type == gjson.Number {
+					hasInput = true
+					usage.PromptTokens = streamResponse.Response.Usage.InputTokens
+					usage.InputTokens = usage.PromptTokens
+				}
+				if metrics.Get("output_tokens").Type == gjson.Number {
+					hasOutput = true
+					usage.CompletionTokens = streamResponse.Response.Usage.OutputTokens
+					usage.OutputTokens = usage.CompletionTokens
+				}
 				mergeResponsesUsage(usage, streamResponse.Response.Usage)
-			}
-			if responseTextBuilder.Len() == 0 {
-				// 部分上游只在终态事件里带输出，没有增量；供省略 usage 时估算输出。
-				responseTextBuilder.WriteString(service.ExtractOutputTextFromResponses(streamResponse.Response))
 			}
 			if streamResponse.Response.HasImageGenerationCall() {
 				c.Set("image_generation_call", true)
 				c.Set("image_generation_call_quality", streamResponse.Response.GetQuality())
 				c.Set("image_generation_call_size", streamResponse.Response.GetSize())
 			}
-		case "response.output_text.delta", "response.function_call_arguments.delta",
-			"response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.refusal.delta":
-			// 这些增量都是上游按输出 token 计费的生成内容，终态省略 usage 时一并用于估算输出。
-			responseTextBuilder.WriteString(streamResponse.Delta)
 		case dto.ResponsesOutputTypeItemDone:
 			// 函数调用处理
 			if streamResponse.Item != nil {
 				countResponsesBuiltInToolCall(info, streamResponse.Item.Type)
 			}
 		}
+		discarded := relaycommon.UsageGraceActive(c)
 		if err := sendResponsesStreamData(c, streamResponse, data); err != nil {
 			if c.Request.Context().Err() != nil {
 				sr.Stop(nil)
@@ -281,34 +302,53 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			}
 			return
 		}
-		info.SendResponseCount++
+		// Only successfully written frames can contribute to the fallback.
+		// A cancelled client may still drain upstream usage without writing.
+		if !discarded && !relaycommon.UsageGraceActive(c) {
+			info.SendResponseCount++
+			switch streamResponse.Type {
+			case "response.output_text.delta", "response.function_call_arguments.delta", "response.custom_tool_call_input.delta",
+				"response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.refusal.delta":
+				responseTextBuilder.WriteString(streamResponse.Delta)
+			case "response.completed", "response.incomplete":
+				if responseTextBuilder.Len() == 0 {
+					responseTextBuilder.WriteString(service.ExtractOutputTextFromResponses(streamResponse.Response))
+				}
+			}
+		}
 		if terminal {
 			sr.Done()
 		}
-	})
+	}, helper.WithFirstResponsePredicate(helper.HasResponsesStreamOutput))
 
 	if streamErr == nil && !terminal && c.Request.Context().Err() == nil {
 		err := fmt.Errorf("responses stream ended without a terminal event (%s)", info.StreamStatus.EndReason)
 		info.StreamStatus.RecordError(err.Error())
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonHandlerStop, err)
 		streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 	}
-	if streamErr != nil {
+	delivered, _ := info.StreamStatus.Delivery()
+	if streamErr != nil && !delivered {
 		streamErr.SetSkipRetry(relaycommon.ResponseOutputWritten(c) || c.Request.Context().Err() != nil)
 		return nil, streamErr
 	}
-
-	if !hasUsage && usage.CompletionTokens == 0 {
-		// 计算输出文本的 token 数量
-		tempStr := responseTextBuilder.String()
-		if len(tempStr) > 0 {
-			// Compatibility fallback for providers omitting terminal usage, or client cancellation.
-			completionTokens := service.CountTextToken(tempStr, info.UpstreamModelName)
-			usage.CompletionTokens = completionTokens
+	if streamErr != nil && !info.StreamStatus.ClientCancelled() && c.Request.Context().Err() == nil && info.StreamStatus.BeginErrorEvent() {
+		public := streamErr.ForClient(c.GetString(common.RequestIdKey)).ToOpenAIError()
+		data, err := common.Marshal(gin.H{"type": "error", "code": public.Code, "message": public.Message, "param": public.Param})
+		if err == nil {
+			_ = helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, string(data))
 		}
 	}
 
-	if !hasUsage && usage.PromptTokens == 0 && usage.CompletionTokens != 0 {
+	if delivered && !hasOutput && responseTextBuilder.Len() > 0 {
+		usage.CompletionTokens = service.CountTextToken(responseTextBuilder.String(), info.UpstreamModelName)
+		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+		common.SetContextKey(c, constant.ContextKeyBillingAnomaly, constant.BillingAnomalyOutputEstimated)
+	}
+	if delivered && !hasInput && usage.CompletionTokens != 0 {
 		usage.PromptTokens = info.GetEstimatePromptTokens()
+		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+		common.SetContextKey(c, constant.ContextKeyBillingAnomaly, constant.BillingAnomalyInputEstimated)
 	}
 
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens

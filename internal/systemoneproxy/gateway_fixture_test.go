@@ -125,7 +125,7 @@ func (f *systemOneFixture) proxy(t *testing.T, endpoint, protocol, key string, l
 		upstreamHandler.ServeHTTP(w, r)
 	}))
 	t.Cleanup(upstream.Close)
-	f.channel(t, upstream.URL+"/test", key, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{SupportedEndpointTypes: []string{"openai"}})
+	f.channel(t, upstream.URL+"/test", key, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{})
 	return p.PublicHandler()
 }
 

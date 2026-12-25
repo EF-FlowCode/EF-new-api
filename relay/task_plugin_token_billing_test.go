@@ -60,7 +60,7 @@ func TestPluginTokenPricingSnapshotSubmissionMySQL(t *testing.T) {
 				require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"task-token-alias":99}`))
 			}
 			m := durableTestManager(t, "doubao", source, 54)
-			require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: handle.Identity().Version, Factory: true, Enabled: true}))
+			require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: handle.Identity().Version, Enabled: true}))
 			var calls atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)

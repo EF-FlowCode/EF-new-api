@@ -1,7 +1,7 @@
 /**
  * 按界面语言格式化相对时间（如「2 小时前」/「2 hours ago」）。
- * dayjs 的 fromNow 未加载任何 locale，始终输出英文；这里改用浏览器内置的
- * Intl.RelativeTimeFormat，跟随 i18n 当前语言。
+ * 用浏览器内置的 Intl.RelativeTimeFormat，跟随 i18n 当前语言；
+ * 不用 dayjs 的 fromNow，它没有加载任何 locale，始终输出英文。
  */
 
 /** i18n 语言码 → Intl locale；无法识别时交给浏览器默认语言。 */

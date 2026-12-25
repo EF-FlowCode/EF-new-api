@@ -6,14 +6,13 @@ import { sendEmailVerification } from '../api'
 import { EMAIL_VERIFICATION_COUNTDOWN } from '../constants'
 
 interface UseEmailVerificationOptions {
-  turnstileToken?: string
-  validateTurnstile?: () => boolean
+  consumeTurnstileToken: () => string | null
 }
 
 /**
  * Hook for managing email verification code sending
  */
-export function useEmailVerification(options?: UseEmailVerificationOptions) {
+export function useEmailVerification(options: UseEmailVerificationOptions) {
   const [isSending, setIsSending] = useState(false)
   const {
     secondsLeft,
@@ -30,17 +29,19 @@ export function useEmailVerification(options?: UseEmailVerificationOptions) {
       return false
     }
 
-    // Validate turnstile if validation function is provided
-    if (options?.validateTurnstile && !options.validateTurnstile()) {
-      return false
-    }
+    const token = options.consumeTurnstileToken()
+    if (token === null) return false
 
     setIsSending(true)
     try {
-      const res = await sendEmailVerification(email, options?.turnstileToken)
+      const res = await sendEmailVerification(email, token)
       if (res?.success) {
         startCountdown()
-        toast.success(i18next.t('Verification email sent'))
+        toast.success(
+          i18next.t(
+            'If this email is eligible, we will send a verification code.'
+          )
+        )
         return true
       }
       return false

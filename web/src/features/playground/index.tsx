@@ -1,13 +1,14 @@
 import { useCallback, useRef, useState } from 'react'
-import { PanelLeftOpenIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { Button } from '@/components/ui/button'
+import { toast } from 'sonner'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   Sheet,
   SheetContent,
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
   PlaygroundChat,
   type PlaygroundChatRevealTarget,
@@ -16,16 +17,21 @@ import {
   PlaygroundSessionList,
   PlaygroundSessionSidebar,
 } from './components/chat/playground-session-sidebar'
-import { PlaygroundContextUsage } from './components/input/playground-context-usage'
-import { PlaygroundInput } from './components/input/playground-input'
+import {
+  PlaygroundInput,
+  type PlaygroundSuggestion,
+} from './components/input/playground-input'
 import {
   useChatHandler,
   usePlaygroundConversation,
   usePlaygroundOptions,
   usePlaygroundState,
+  useUnsavedEditGuard,
 } from './hooks'
+import type { Message } from './types'
 
 const SIDEBAR_COLLAPSED_KEY = 'playground_sidebar_collapsed'
+const WIDE_LAYOUT_QUERY = '(min-width: 1280px)'
 
 function readSidebarCollapsed(): boolean {
   try {
@@ -82,7 +88,7 @@ export function Playground() {
     sendChat,
   })
 
-  const { isLoadingModels } = usePlaygroundOptions({
+  const { isLoadingModels, modelIssue, retryOptions } = usePlaygroundOptions({
     currentGroup: config.group,
     currentModel: config.model,
     setGroups,
@@ -90,8 +96,15 @@ export function Playground() {
     updateConfig,
   })
 
+  // 点示例只填进输入框，由用户改完再发送
+  const [suggestion, setSuggestion] = useState<PlaygroundSuggestion | null>(
+    null
+  )
+
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed)
-  const [mobileSessionsOpen, setMobileSessionsOpen] = useState(false)
+  const [sessionsSheetOpen, setSessionsSheetOpen] = useState(false)
+  // ≥1280px 才在页面里展开会话列表；更窄时用浮层，不挤占对话区宽度
+  const isWide = useMediaQuery(WIDE_LAYOUT_QUERY)
   const [revealTarget, setRevealTarget] =
     useState<PlaygroundChatRevealTarget | null>(null)
   const revealCursorRef = useRef<{ sessionId: string; index: number } | null>(
@@ -107,42 +120,87 @@ export function Playground() {
     }
   }
 
+  const handleExpandSidebar = () => {
+    if (isWide) {
+      handleSidebarCollapsedChange(false)
+    } else {
+      setSessionsSheetOpen(true)
+    }
+  }
+
+  const [hasUnsavedEdit, setHasUnsavedEdit] = useState(false)
+  const closeEditor = useCallback(
+    () => handleEditOpenChange(false),
+    [handleEditOpenChange]
+  )
+  const editGuard = useUnsavedEditGuard({
+    isEditing: editingMessageKey !== null,
+    hasUnsavedChanges: hasUnsavedEdit,
+    closeEditor,
+  })
+
   const handleClearMessages = () => {
-    handleEditOpenChange(false)
-    clearMessages()
+    editGuard.runGuarded(() => {
+      clearMessages()
+      toast.success(t('Conversation cleared'))
+    })
+  }
+
+  // 裁剪会删掉正在编辑的那条消息时才需要关闭编辑器
+  const handleTrimMessages = (nextMessages: Message[]) => {
+    if (
+      editingMessageKey &&
+      !nextMessages.some((message) => message.key === editingMessageKey)
+    ) {
+      editGuard.runGuarded(() => updateMessages(nextMessages))
+      return
+    }
+    updateMessages(nextMessages)
   }
 
   const handleCreateSession = () => {
-    handleEditOpenChange(false)
-    revealCursorRef.current = null
-    setRevealTarget(null)
-    createSession()
-  }
-
-  const handleSwitchSession = (id: string) => {
-    if (id === activeSessionId) return
-    handleEditOpenChange(false)
-    revealCursorRef.current = null
-    setRevealTarget(null)
-    switchSession(id)
+    editGuard.runGuarded(() => {
+      revealCursorRef.current = null
+      setRevealTarget(null)
+      createSession()
+    })
   }
 
   // Opening the same search result again moves on to the next match.
-  const handleRevealMatches = useCallback(
-    (sessionId: string, messageKeys: string[]) => {
-      const cursor = revealCursorRef.current
-      const index =
-        cursor?.sessionId === sessionId
-          ? (cursor.index + 1) % messageKeys.length
-          : 0
-      revealCursorRef.current = { sessionId, index }
-      setRevealTarget((previous) => ({
-        messageKey: messageKeys[index],
-        nonce: (previous?.nonce ?? 0) + 1,
-      }))
-    },
-    []
-  )
+  const revealMatch = (sessionId: string, messageKeys: string[]) => {
+    if (messageKeys.length === 0) return
+    const cursor = revealCursorRef.current
+    const index =
+      cursor?.sessionId === sessionId
+        ? (cursor.index + 1) % messageKeys.length
+        : 0
+    revealCursorRef.current = { sessionId, index }
+    setRevealTarget((previous) => ({
+      messageKey: messageKeys[index],
+      nonce: (previous?.nonce ?? 0) + 1,
+    }))
+  }
+
+  const handleSwitchSession = (id: string, matchingMessageKeys: string[]) => {
+    if (id === activeSessionId) {
+      revealMatch(id, matchingMessageKeys)
+      return
+    }
+    editGuard.runGuarded(() => {
+      revealCursorRef.current = null
+      setRevealTarget(null)
+      switchSession(id)
+      revealMatch(id, matchingMessageKeys)
+    })
+  }
+
+  const handleDeleteSession = (id: string) => {
+    if (id === activeSessionId) {
+      editGuard.runGuarded(() => deleteSession(id))
+      return
+    }
+    deleteSession(id)
+  }
 
   const sessionListProps = {
     sessions,
@@ -151,8 +209,7 @@ export function Playground() {
     onCreate: handleCreateSession,
     onSwitch: handleSwitchSession,
     onRename: renameSession,
-    onDelete: deleteSession,
-    onRevealMatches: handleRevealMatches,
+    onDelete: handleDeleteSession,
   }
 
   return (
@@ -160,32 +217,23 @@ export function Playground() {
       <PlaygroundSessionSidebar
         {...sessionListProps}
         collapsed={sidebarCollapsed}
-        onCollapsedChange={handleSidebarCollapsedChange}
+        onCollapse={() => handleSidebarCollapsedChange(true)}
+        onExpand={handleExpandSidebar}
       />
 
-      <Sheet onOpenChange={setMobileSessionsOpen} open={mobileSessionsOpen}>
+      <Sheet onOpenChange={setSessionsSheetOpen} open={sessionsSheetOpen}>
         <SheetContent className='flex w-72 flex-col gap-0 p-0' side='left'>
           <SheetHeader className='border-border/60 border-b'>
             <SheetTitle>{t('Conversations')}</SheetTitle>
           </SheetHeader>
           <PlaygroundSessionList
             {...sessionListProps}
-            onNavigate={() => setMobileSessionsOpen(false)}
+            onNavigate={() => setSessionsSheetOpen(false)}
           />
         </SheetContent>
       </Sheet>
 
       <div className='relative flex min-w-0 flex-1 flex-col overflow-hidden'>
-        <Button
-          aria-label={t('Show conversations')}
-          className='bg-background/80 absolute top-2 left-2 z-10 size-8 backdrop-blur md:hidden'
-          onClick={() => setMobileSessionsOpen(true)}
-          size='icon'
-          variant='outline'
-        >
-          <PanelLeftOpenIcon className='size-4' />
-        </Button>
-
         {/* Full-width scroll container: scrolling works even over side whitespace */}
         <div className='flex min-h-0 flex-1 flex-col overflow-hidden'>
           <PlaygroundChat
@@ -196,13 +244,19 @@ export function Playground() {
             onEditMessage={handleEditMessage}
             onDeleteMessage={handleDeleteMessage}
             onSwitchVersion={handleSwitchVersion}
-            onSelectPrompt={handleSendMessage}
+            onSelectPrompt={(text) =>
+              setSuggestion((previous) => ({
+                text,
+                id: (previous?.id ?? 0) + 1,
+              }))
+            }
             isGenerating={isGenerating}
             editingKey={editingMessageKey}
             onCancelEdit={handleEditOpenChange}
             onSaveEdit={(newContent) => applyEdit(newContent, false)}
             onSaveEditAndSubmit={(newContent) => applyEdit(newContent, true)}
             revealTarget={revealTarget}
+            onUnsavedEditChange={setHasUnsavedEdit}
           />
         </div>
 
@@ -215,12 +269,16 @@ export function Playground() {
             groupValue={config.group}
             isGenerating={isGenerating}
             isModelLoading={isLoadingModels}
+            modelIssue={modelIssue}
+            onRetryModels={retryOptions}
+            suggestion={suggestion}
             modelValue={config.model}
             models={models}
             onGroupChange={(value) => updateConfig('group', value)}
             onConfigChange={updateConfig}
             onClearMessages={handleClearMessages}
             onModelChange={(value) => updateConfig('model', value)}
+            onOpenSessions={() => setSessionsSheetOpen(true)}
             onParameterEnabledChange={updateParameterEnabled}
             onStop={stopGeneration}
             onSubmit={handleSendMessage}
@@ -228,15 +286,24 @@ export function Playground() {
             parameterEnabled={parameterEnabled}
             systemPrompt={systemPrompt}
             hasMessages={messages.length > 0}
-          />
-          <PlaygroundContextUsage
-            disabled={isGenerating}
             messages={messages}
-            onTrim={updateMessages}
-            systemPrompt={systemPrompt}
+            onTrimMessages={handleTrimMessages}
           />
         </div>
       </div>
+
+      <ConfirmDialog
+        cancelBtnText={t('Stay')}
+        confirmText={t('Leave')}
+        desc={t('You have unsaved changes. Are you sure you want to leave?')}
+        destructive
+        handleConfirm={editGuard.confirmLeave}
+        onOpenChange={(open) => {
+          if (!open) editGuard.stay()
+        }}
+        open={editGuard.isConfirmOpen}
+        title={t('Unsaved changes')}
+      />
     </div>
   )
 }

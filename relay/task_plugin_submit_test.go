@@ -38,7 +38,7 @@ func TestHappyhorseUnifiedSubmission(t *testing.T) {
 	source, err := plugins.Source("happyhorse")
 	require.NoError(t, err)
 	m := durableTestManager(t, "happyhorse", source, 58)
-	require.NoError(t, m.BindProduction(t.Context(), 58, management.ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 58, management.ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Enabled: true}))
 	for _, name := range []string{"happyhorse-1.0-t2v", "happyhorse-1.0-i2v", "happyhorse-1.0-r2v", "happyhorse-1.0-video-edit"} {
 		t.Run(name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -75,6 +75,7 @@ func (s *submitPluginStore) Update(_ context.Context, fn func(*model.TaskPluginS
 		return model.TaskPluginSnapshot{}, err
 	}
 	next.Revision++
+	next.NewSources = nil // this fake keeps no source table
 	s.state = next
 	return next.Clone(), nil
 }
@@ -124,7 +125,7 @@ func TestPluginSubmitSingleAttemptAndDeferredResponse(t *testing.T) {
 			require.NoError(t, err)
 			store := &submitPluginStore{state: model.TaskPluginSnapshot{Revision: 1, Enabled: true, FactoryEnabled: true}}
 			manager := management.NewManager(store, map[string]string{"alibaba": source})
-			require.NoError(t, manager.BindProduction(t.Context(), 17, management.ProductionBindingRequest{Key: "alibaba", Version: h.Identity().Version, Factory: true, Enabled: true}))
+			require.NoError(t, manager.BindProduction(t.Context(), 17, management.ProductionBindingRequest{Key: "alibaba", Version: h.Identity().Version, Enabled: true}))
 			if tc.disabled {
 				store.state.Enabled = false
 			}

@@ -9,12 +9,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"eflow.local/new-api/common"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/pkg/jsplugin"
 	host "eflow.local/new-api/relay/channel/task/jsplugin"
@@ -39,6 +41,11 @@ type runtimeView struct {
 	appliedAt  time.Time
 	shadow     map[int]*shadowBinding
 	production map[int]*productionBinding
+	// stale holds enabled production bindings whose stored source cannot run
+	// on this node (eflow). They do not route.
+	stale map[int]*staleBinding
+	// bindings reports every production binding of the snapshot (eflow).
+	bindings []BindingStatus
 	// loaded is false only for the placeholder view before any snapshot.
 	loaded bool
 	// fenced holds snapshot bindings that do not route (paused, master switch
@@ -49,6 +56,8 @@ type runtimeView struct {
 type productionBinding struct {
 	binding model.TaskPluginProductionBinding
 	handle  *host.Handle
+	// source is the stored row the handle was compiled from (eflow).
+	source model.TaskPluginSourceSnapshot
 }
 
 // fencedBinding keeps a non-routable binding's declared models off the
@@ -68,6 +77,10 @@ type Manager struct {
 	factories        map[string]string
 	factoryOnce      sync.Once
 	factoryDecl      map[string]factoryDeclaration
+	builtinOnce      sync.Once
+	builtin          builtinSet
+	sourceCache      sync.Map // source hash -> stored model.TaskPluginSourceSnapshot
+	seeded           atomic.Bool
 	mu               sync.Mutex
 	view             atomic.Pointer[runtimeView]
 	lastError        string
@@ -175,20 +188,36 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	s, err := m.read(ctx)
 	if err == nil {
 		m.observedRevision = s.Revision
-		if s.Revision == m.view.Load().revision {
+		// eflow: a binding whose source was missing is retried until another
+		// process stores it; otherwise an unchanged revision needs no rebuild.
+		if s.Revision == m.view.Load().revision && !m.view.Load().awaitingSource() {
 			m.lastError = ""
 			return nil
 		}
 		var r *runtimeView
-		r, err = m.buildView(s)
+		prev := m.view.Load()
+		r, err = m.buildView(ctx, &s, false)
 		if err == nil {
 			m.publish(r, s.Revision)
+			if !slices.Equal(prev.staleStatus(), r.staleStatus()) {
+				logStaleBindings(r)
+			}
 		}
 	}
 	if err != nil {
 		m.lastError = err.Error()
 	}
 	return err
+}
+
+// awaitingSource reports a stale binding that a later refresh may resolve.
+func (v *runtimeView) awaitingSource() bool {
+	for _, s := range v.stale {
+		if s.reason == StaleReasonSourceMissing {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) update(ctx context.Context, change func(*model.TaskPluginSnapshot) error) error {
@@ -202,7 +231,7 @@ func (m *Manager) update(ctx context.Context, change func(*model.TaskPluginSnaps
 			return err
 		}
 		var err error
-		candidate, err = m.buildView(*s)
+		candidate, err = m.buildView(ctx, s, true)
 		if err != nil {
 			validationErr = fmt.Errorf("%w: %v", ErrConflict, err)
 			return validationErr
@@ -218,6 +247,10 @@ func (m *Manager) update(ctx context.Context, change func(*model.TaskPluginSnaps
 		}
 		return err
 	}
+	// Sources written by this transaction are committed now.
+	for _, b := range candidate.production {
+		m.sourceCache.Store(b.source.SourceHash, b.source)
+	}
 	m.observedRevision = s.Revision
 	m.publish(candidate, s.Revision)
 	return nil
@@ -225,12 +258,28 @@ func (m *Manager) update(ctx context.Context, change func(*model.TaskPluginSnaps
 
 // Start performs a bounded initial refresh, then polls until stopped. The
 // returned stop function waits for the poller before the caller closes its DB.
+//
+// eflow: serving processes first store this binary's embedded plugins in the
+// source store (the migrate role never starts the manager), retrying on later
+// polls until it succeeds.
 func (m *Manager) Start(parent context.Context, interval time.Duration, report func(error)) func() {
 	ctx, cancel := context.WithCancel(parent)
 	stopShadow := m.startShadow(ctx)
 	refresh := func() {
 		c, stop := context.WithTimeout(ctx, 15*time.Second)
 		defer stop()
+		if !m.seeded.Load() {
+			if inserted, err := m.SeedBuiltins(c); err != nil {
+				if report != nil {
+					report(fmt.Errorf("store embedded task plugin sources: %w", err))
+				}
+			} else {
+				m.seeded.Store(true)
+				if inserted > 0 {
+					common.SysLog(fmt.Sprintf("task plugin source store: %d embedded plugin sources stored", inserted))
+				}
+			}
+		}
 		if err := m.Refresh(c); err != nil && report != nil {
 			report(err)
 		}
@@ -261,13 +310,22 @@ type Status struct {
 	LastAttempt           time.Time `json:"last_attempt"`
 	LastError             string    `json:"last_error,omitempty"`
 	TaskDispatchConnected bool      `json:"task_dispatch_connected"`
+	// StaleBindings lists production bindings this process cannot run (eflow).
+	StaleBindings []StaleBindingStatus `json:"stale_bindings"`
+	// ProductionBindings reports every binding as this node applies it:
+	// bound hash, whether it is stored, the embedded plugin and whether it
+	// differs (eflow).
+	ProductionBindings []BindingStatus `json:"production_bindings"`
+	// Builtins are the plugins embedded in this binary (seed sources only).
+	Builtins []BuiltinPlugin `json:"builtins"`
 }
 
 func (m *Manager) Status() Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	v := m.view.Load()
-	return Status{AppliedRevision: v.revision, ObservedRevision: m.observedRevision, Enabled: v.registry.Enabled(), AppliedAt: v.appliedAt, LastAttempt: m.lastAttempt, LastError: m.lastError, TaskDispatchConnected: true}
+	return Status{AppliedRevision: v.revision, ObservedRevision: m.observedRevision, Enabled: v.registry.Enabled(), AppliedAt: v.appliedAt, LastAttempt: m.lastAttempt, LastError: m.lastError, TaskDispatchConnected: true,
+		StaleBindings: v.staleStatus(), ProductionBindings: v.bindingStatus(), Builtins: m.Builtins()}
 }
 
 type UploadRequest struct {
@@ -356,14 +414,17 @@ func (m *Manager) Activate(ctx context.Context, key, version string) error {
 
 func (m *Manager) SetStatus(ctx context.Context, key string, enabled bool) error {
 	return m.update(ctx, func(s *model.TaskPluginSnapshot) error {
+		// eflow: DisabledFactory is the per-plugin switch for every binding
+		// of the key, so enabling clears it even when an override is active.
+		found := false
 		for i := range s.Plugins {
 			row := &s.Plugins[i]
 			if row.Key == key && row.Active {
 				row.Enabled = enabled
-				return nil
+				found = true
 			}
 		}
-		if _, ok := m.factories[key]; !ok {
+		if _, ok := m.factories[key]; !ok && !found {
 			return ErrNotFound
 		}
 		keys := make([]string, 0, len(s.DisabledFactory)+1)
@@ -372,7 +433,7 @@ func (m *Manager) SetStatus(ctx context.Context, key string, enabled bool) error
 				keys = append(keys, k)
 			}
 		}
-		if !enabled {
+		if !enabled && !found {
 			keys = append(keys, key)
 		}
 		sort.Strings(keys)
@@ -403,9 +464,15 @@ func (m *Manager) Configure(ctx context.Context, settings Settings) error {
 
 func (m *Manager) Delete(ctx context.Context, key, version string) error {
 	return m.update(ctx, func(s *model.TaskPluginSnapshot) error {
+		// An older binary still reads a production binding's source from its
+		// uploaded row, so a bound row stays until the binding moves.
 		for _, b := range s.Production {
-			if !b.Factory && b.Key == key && b.Version == version {
-				return fmt.Errorf("%w: version is referenced by a production binding", ErrConflict)
+			if b.Key == key && b.Version == version {
+				for _, p := range s.Plugins {
+					if p.Key == key && p.Version == version && p.SourceHash == b.SourceHash {
+						return fmt.Errorf("%w: version is referenced by a production binding", ErrConflict)
+					}
+				}
 			}
 		}
 		for _, b := range s.Bindings {

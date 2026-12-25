@@ -130,15 +130,26 @@ type RelayInfo struct {
 	RequestId         string
 	IsClaudeBetaQuery bool // /v1/messages?beta=true
 	// ProtocolAttemptMode is "native", "chat_fallback" or "adaptor_fallback"
-	// when the channel's confirmed protocol set governs this attempt, else "".
-	ProtocolAttemptMode       string
+	// when the channel's routing explicitly governs this attempt's
+	// Chat / Responses / Messages entry, else "".
+	ProtocolAttemptMode string
+	// RouteProxy reports that this attempt relays through a proxy route (the
+	// Advanced Custom adaptor); see UsesRouteProxy.
+	RouteProxy bool
+	// RouteFallbackToChat reports that a failed native attempt may retry once
+	// on the same channel through Chat (the route's fallback_to_chat).
+	RouteFallbackToChat       bool
 	IsChannelTest             bool // channel test request
 	RetryIndex                int
 	LastError                 *types.NewAPIError
 	RuntimeHeadersOverride    map[string]any
 	UseRuntimeHeadersOverride bool
 	ParamOverrideAudit        []string
-	RiskAudit                 *types.RiskAudit
+	// ReasoningAdjustments 记录思考参数冲突按上游口径（8a11b4305）消解而非报错的情况
+	// （如 native_overrode_standard），写进日志 admin_info.reasoning_adjustments；
+	// 每次尝试（换渠道重试）清空。
+	ReasoningAdjustments []string
+	RiskAudit            *types.RiskAudit
 	// RiskGroup is a snapshot of UsingGroup taken when RiskControlBeforeRelay
 	// runs, so the after-relay defer (and any auto cross-group retry that
 	// rewrites UsingGroup) still records the start/finish pair against the
@@ -153,6 +164,9 @@ type RelayInfo struct {
 	UpstreamRequestBodySize int64
 
 	PriceData types.PriceData
+	// ImageSettlement is set only when a per-image response supplies a
+	// reliable count. The original pre-consume amount stays in PriceData.
+	ImageSettlement *ImageSettlement
 
 	// QuotaClamp records a saturated quota conversion for safe rejection and auditing.
 	QuotaClamp *common.QuotaClamp
@@ -178,6 +192,10 @@ type RelayInfo struct {
 	// 每次换渠道重试时清空。
 	ResponseModel *ResponseModel
 
+	// SearchAudit 是搜索次数对比（只写进管理员日志，不影响扣费，见 search_audit.go），
+	// 每次换渠道重试时清空。
+	SearchAudit *SearchAudit
+
 	// UpstreamCacheTTL 记录本次尝试发往上游的请求体是否要求了 1 小时缓存，
 	// 由 DoApiRequest 扫描写入、每次换渠道重试时清空（见 upstream_cache_ttl.go）。
 	UpstreamCacheTTL UpstreamCacheTTL
@@ -194,10 +212,13 @@ type RelayInfo struct {
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	// A retry must not inherit the previous attempt's stream outcome.
 	info.ResponseModel = nil
+	info.SearchAudit = nil
 	info.UpstreamCacheTTL = UpstreamCacheTTLUnknown
 	info.StreamStatus = nil
+	info.ImageSettlement = nil
 	common.SetContextKey(c, constant.ContextKeyRelayStreamStatus, (*StreamStatus)(nil))
 	info.GeminiReasoningState = nil
+	info.ReasoningAdjustments = nil
 	info.ResponsesTools = nil
 	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)
 	paramOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelParamOverride)
@@ -238,19 +259,6 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		channelMeta.ChannelOtherSettings = channelOtherSettings
 	}
 
-	// A native-forwarding Advanced Custom route may forward the client body
-	// unchanged even when the channel-wide pass-through switch is off.
-	if constant.SupportsAdvancedCustomRoutes(channelType) && !channelMeta.ChannelSetting.PassThroughBodyEnabled {
-		requestPath := strings.TrimSpace(strings.Split(info.RequestURLPath, "?")[0])
-		if strings.HasPrefix(requestPath, "/pg/") {
-			requestPath = "/v1" + strings.TrimPrefix(requestPath, "/pg")
-		}
-		route, matched := channelMeta.ChannelOtherSettings.AdvancedCustom.MatchPathForModel(requestPath, info.OriginModelName)
-		if matched && route.PassThroughBodyEnabled && route.SupportsPassThroughBody() {
-			channelMeta.ChannelSetting.PassThroughBodyEnabled = true
-		}
-	}
-
 	if streamSupportedChannels[channelMeta.ChannelType] {
 		channelMeta.SupportStreamOptions = true
 	}
@@ -260,19 +268,11 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.RequestConversionChain = nil
 	info.FinalRequestRelayFormat = ""
 	info.InitRequestConversionChain()
-	info.applyProtocolRoute(c, channelMeta)
+	// eflow: channel routing picks the route of this attempt (proxy routes,
+	// route pass-through, stream_options, protocol attempt mode).
+	info.applyChannelRouting(c, channelMeta)
 
 	info.ChannelMeta = channelMeta
-	// Advanced Custom reuses the legacy Custom channel type (8), so it cannot
-	// be represented in the static streamSupportedChannels map. Enable the
-	// stream_options contract only when the advanced route configuration is
-	// present; ordinary Custom channels retain their legacy behavior. vLLM and
-	// SGLang always carry a relay route preset.
-	if constant.SupportsAdvancedCustomRoutes(channelMeta.ChannelType) &&
-		channelMeta.ChannelOtherSettings.AdvancedCustom != nil &&
-		channelMeta.ChannelOtherSettings.AdvancedCustom.HasRelayRoutes() {
-		channelMeta.SupportStreamOptions = true
-	}
 
 	// reset some fields based on channel meta
 	// 重置某些字段，例如模型名称等
@@ -736,6 +736,34 @@ func (info *RelayInfo) GetEstimatePromptTokens() int {
 	return info.estimatePromptTokens
 }
 
+// StreamInterruptedAfterOutput reports whether a stream being settled ended
+// abnormally on the server or upstream side after content had reached the
+// client: a timeout, scanner error or panic, or a handler stopped by an error
+// (an upstream error event, an unparsable event). Such a stream is settled for
+// the delivered part and counts as a success for availability; group
+// monitoring counts it separately. A client that left on its own is not an
+// interruption, and keepalive pings alone are not content.
+// eflow 自加：分组监控单独计数「已送达后中断」。
+func (info *RelayInfo) StreamInterruptedAfterOutput(c *gin.Context) bool {
+	if info == nil || !info.IsStream || info.StreamStatus == nil {
+		return false
+	}
+	status := info.StreamStatus
+	interrupted := status.IsServerSideError() || status.HandlerStoppedWithError()
+	if !interrupted || status.ClientCancelled() {
+		return false
+	}
+	if delivered, observed := status.Delivery(); observed {
+		return delivered
+	}
+	return info.ClientReceivedOutput(c)
+}
+
+// IsFirstResponsePending reports whether the first response time is still unset.
+func (info *RelayInfo) IsFirstResponsePending() bool {
+	return info != nil && info.isFirstResponse
+}
+
 func (info *RelayInfo) SetFirstResponseTime() {
 	if info.isFirstResponse {
 		info.FirstResponseTime = time.Now()
@@ -761,8 +789,8 @@ func (info *RelayInfo) ClientReceivedOutput(c *gin.Context) bool {
 
 // ResponseOutputWritten reports whether the client got response output. A
 // stream writer that records its payload (relay/helper's SSE writer) answers
-// for itself: keepalive pings commit headers but are not output, so a request
-// that only sent pings can still be retried and refunded. Other writers count
+// for itself: keepalive pings commit headers but are not billable output. Retry guards
+// also check Writer.Written to avoid replay after pings. Other writers count
 // as soon as anything was written.
 func ResponseOutputWritten(c *gin.Context) bool {
 	if c == nil || c.Writer == nil {

@@ -53,10 +53,7 @@ func GetRiskCenterConfig(c *gin.Context) {
 func UpdateRiskCenterConfig(c *gin.Context) {
 	var req operation_setting.RiskControlSetting
 	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": "无效的参数",
-		})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
 	operation_setting.NormalizeRiskControlSetting(&req)
@@ -107,7 +104,7 @@ func CreateRiskRule(c *gin.Context) {
 func UpdateRiskRule(c *gin.Context) {
 	ruleID, err := strconv.Atoi(c.Param("id"))
 	if err != nil || ruleID <= 0 {
-		common.ApiErrorMsg(c, "无效的规则 ID")
+		common.ApiErrorT(c, "Invalid rule ID")
 		return
 	}
 	rule, err := bindRiskRuleRequest(c, ruleID)
@@ -126,7 +123,7 @@ func UpdateRiskRule(c *gin.Context) {
 func DeleteRiskRule(c *gin.Context) {
 	ruleID, err := strconv.Atoi(c.Param("id"))
 	if err != nil || ruleID <= 0 {
-		common.ApiErrorMsg(c, "无效的规则 ID")
+		common.ApiErrorT(c, "Invalid rule ID")
 		return
 	}
 	if err = service.DeleteRiskRule(ruleID); err != nil {
@@ -180,12 +177,12 @@ func UnblockRiskSubject(c *gin.Context) {
 	scope := c.Param("scope")
 	subjectID, err := strconv.Atoi(c.Param("id"))
 	if err != nil || subjectID <= 0 {
-		common.ApiErrorMsg(c, "无效的主体 ID")
+		common.ApiErrorT(c, "Invalid subject ID")
 		return
 	}
 	group := strings.TrimSpace(c.Query("group"))
 	if group == "" {
-		common.ApiErrorMsg(c, "解封必须指定分组")
+		common.ApiErrorT(c, "A group must be specified to unblock")
 		return
 	}
 	operator := fmt.Sprintf("%s#%d", c.GetString("username"), c.GetInt("id"))

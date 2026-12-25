@@ -1,196 +1,125 @@
-import fs from 'node:fs/promises'
+// eflow 私改：语言文件体检 + 排序。不再用英文补缺：缺了就如实报告缺失数并以退出码 1 结束。
+// 只在 Docker 里运行：scripts/docker-check.sh i18n-sync [--prune-baseline]
+//
+// 做的事：
+//   1. 以 en.json 为 key 基准，逐语言统计缺失 / 多余 key、占位符不一致、空值或损坏值、重复 key、
+//      与英文一字不差的“疑似没翻译”（以及 ja 与 zh 一字不差）及其中不在基线里的新增条目；
+//   2. 把 6 个文件按 key 排序（不增删任何 key 和译文）；
+//   3. 明细写到 src/i18n/locales/_reports/（已 gitignore，不提交），没有问题的语言删掉旧报告。
+// --prune-baseline：把 untranslated-baseline.json 里已经翻译掉的条目删掉（只减不增）。
+// --report-only：只出报告，不排序、不改语言文件。
+// 基线文件不存在时可以用 --init-baseline 按当前状态生成一次。
+import fs from 'node:fs'
 import path from 'node:path'
+import {
+  BASE_LOCALE,
+  LOCALE_CODES,
+  compareKeys,
+  computeBaseline,
+  duplicateKeys,
+  localesDir,
+  readAllLocales,
+  samePlaceholders,
+  sortTranslation,
+  valueProblem,
+  writeLocales,
+} from './i18n-locales.mjs'
 
-// This script is executed from the web/ package root (see package.json script).
-const LOCALES_DIR = path.resolve('src/i18n/locales')
-const FALLBACK_COMPARE_LOCALE = 'en' // used for "still English" detection only
-const OBFUSCATED_KEYS = [
-  {
-    runtime: ['footer', 'new' + 'api', 'projectAttributionSuffix'].join('.'),
-    serialized: 'footer.new\\u0061pi.projectAttributionSuffix',
-  },
-]
+const args = new Set(process.argv.slice(2))
+const dir = localesDir()
+const reportsDir = path.join(dir, '_reports')
+const baselineFile = path.resolve('src/i18n/untranslated-baseline.json')
 
-function isPlainObject(v) {
-  return typeof v === 'object' && v !== null && !Array.isArray(v)
+const loaded = readAllLocales(dir)
+const all = Object.fromEntries(LOCALE_CODES.map((l) => [l, loaded[l].translation]))
+const en = all[BASE_LOCALE]
+
+let baseline = null
+if (fs.existsSync(baselineFile)) {
+  baseline = JSON.parse(fs.readFileSync(baselineFile, 'utf8'))
+} else if (!args.has('--init-baseline')) {
+  console.warn(`baseline not found: ${path.relative(process.cwd(), baselineFile)}`)
+}
+const current = computeBaseline(all)
+
+const summary = { base: `${BASE_LOCALE}.json`, keys: Object.keys(en).length, locales: {} }
+let failed = false
+fs.mkdirSync(reportsDir, { recursive: true })
+
+for (const l of LOCALE_CODES) {
+  const tr = all[l]
+  const missing = Object.keys(en).filter((k) => !(k in tr))
+  const extras = Object.keys(tr).filter((k) => !(k in en))
+  const placeholderMismatch = Object.keys(tr).filter((k) => k in en && !samePlaceholders(tr[k], en[k]))
+  const badValues = Object.keys(tr).filter((k) => valueProblem(tr[k]))
+  const duplicates = duplicateKeys(loaded[l].raw)
+  const sameAsEn = l === BASE_LOCALE ? [] : current.sameAsEn[l]
+  const allowed = new Set(baseline?.sameAsEn?.[l] ?? [])
+  const newSameAsEn = sameAsEn.filter((k) => !allowed.has(k))
+  const jaZh = l === 'ja' ? current.jaSameAsZh : []
+  const allowedJaZh = new Set(baseline?.jaSameAsZh ?? [])
+  const newJaZh = jaZh.filter((k) => !allowedJaZh.has(k))
+
+  const hardFail = missing.length + extras.length + placeholderMismatch.length + badValues.length + duplicates.length
+  if (hardFail) failed = true
+  summary.locales[l] = {
+    keys: Object.keys(tr).length,
+    missingCount: missing.length,
+    extrasCount: extras.length,
+    placeholderMismatchCount: placeholderMismatch.length,
+    badValueCount: badValues.length,
+    duplicateCount: duplicates.length,
+    sameAsEnCount: sameAsEn.length,
+    sameAsEnNotInBaseline: newSameAsEn.length,
+    ...(l === 'ja' ? { jaSameAsZhCount: jaZh.length, jaSameAsZhNotInBaseline: newJaZh.length } : {}),
+  }
+
+  const detailFile = path.join(reportsDir, `${l}.json`)
+  const detail = {
+    missing,
+    extras: Object.fromEntries(extras.map((k) => [k, tr[k]])),
+    placeholderMismatch: Object.fromEntries(placeholderMismatch.map((k) => [k, { en: en[k], [l]: tr[k] }])),
+    badValues: Object.fromEntries(badValues.map((k) => [k, tr[k]])),
+    duplicates,
+    sameAsEnNotInBaseline: Object.fromEntries(newSameAsEn.map((k) => [k, tr[k]])),
+    ...(l === 'ja' ? { jaSameAsZhNotInBaseline: Object.fromEntries(newJaZh.map((k) => [k, tr[k]])) } : {}),
+  }
+  const hasDetail = Object.values(detail).some((v) => (Array.isArray(v) ? v.length : Object.keys(v).length))
+  if (hasDetail) fs.writeFileSync(detailFile, JSON.stringify(detail, null, 2) + '\n', 'utf8')
+  else if (fs.existsSync(detailFile)) fs.rmSync(detailFile)
 }
 
-function stableStringify(obj) {
-  let text = JSON.stringify(obj, null, 2)
-  for (const key of OBFUSCATED_KEYS) {
-    text = text.replaceAll(`"${key.runtime}":`, `"${key.serialized}":`)
-  }
-  return text + '\n'
+// 旧版脚本留下的报告文件名，清掉免得误读。
+for (const name of fs.readdirSync(reportsDir)) {
+  if (name.endsWith('.untranslated.json')) fs.rmSync(path.join(reportsDir, name))
+}
+fs.writeFileSync(path.join(reportsDir, '_sync-report.json'), JSON.stringify(summary, null, 2) + '\n', 'utf8')
+
+// 排序写回（不补任何 key）；--report-only 时只出报告、不动语言文件。
+if (!args.has('--report-only')) {
+  writeLocales(Object.fromEntries(LOCALE_CODES.map((l) => [l, sortTranslation(all[l])])), dir)
 }
 
-function countLeafKeys(obj) {
-  if (Array.isArray(obj)) return obj.length
-  if (!isPlainObject(obj)) return 0
-  let count = 0
-  for (const k of Object.keys(obj)) {
-    const v = obj[k]
-    if (isPlainObject(v) || Array.isArray(v)) count += countLeafKeys(v)
-    else count += 1
+const writeBaseline = (b) =>
+  fs.writeFileSync(baselineFile, JSON.stringify(b, null, 2) + '\n', 'utf8')
+if (args.has('--init-baseline') && !baseline) {
+  writeBaseline(current)
+  console.log(`baseline created: ${path.relative(process.cwd(), baselineFile)}`)
+} else if (args.has('--prune-baseline') && baseline) {
+  const pruned = { sameAsEn: {}, jaSameAsZh: [] }
+  for (const [l, keys] of Object.entries(baseline.sameAsEn ?? {})) {
+    const now = new Set(current.sameAsEn[l] ?? [])
+    pruned.sameAsEn[l] = keys.filter((k) => now.has(k)).sort(compareKeys)
   }
-  return count
+  const nowJa = new Set(current.jaSameAsZh)
+  pruned.jaSameAsZh = (baseline.jaSameAsZh ?? []).filter((k) => nowJa.has(k)).sort(compareKeys)
+  writeBaseline(pruned)
+  console.log('baseline pruned (only entries still untranslated are kept)')
 }
 
-function reorderLikeBase(base, target, fill, extras, missing, currentPath = []) {
-  // If base is an object, we keep base's key order and recurse.
-  if (isPlainObject(base)) {
-    const out = {}
-    const t = isPlainObject(target) ? target : {}
-    const f = isPlainObject(fill) ? fill : {}
-
-    for (const key of Object.keys(base)) {
-      const nextPath = [...currentPath, key]
-      if (Object.prototype.hasOwnProperty.call(t, key)) {
-        out[key] = reorderLikeBase(base[key], t[key], f[key], extras, missing, nextPath)
-      } else {
-        missing.push(nextPath.join('.'))
-        out[key] = reorderLikeBase(base[key], undefined, f[key], extras, missing, nextPath)
-      }
-    }
-
-    for (const key of Object.keys(t)) {
-      if (!Object.prototype.hasOwnProperty.call(base, key)) {
-        const nextPath = [...currentPath, key].join('.')
-        extras[nextPath] = t[key]
-      }
-    }
-
-    return out
-  }
-
-  // For arrays: prefer target if it's also an array; otherwise use base.
-  if (Array.isArray(base)) {
-    if (Array.isArray(target)) return target
-    if (Array.isArray(fill)) return fill
-    return base
-  }
-
-  // For primitives: prefer target if defined, else base.
-  return target === undefined ? (fill ?? base) : target
-}
-
-function isLikelyUntranslated({ locale, baseValue, value }) {
-  if (typeof value !== 'string' || typeof baseValue !== 'string') return false
-  if (value !== baseValue) return false
-
-  // Skip short tokens / acronyms / ids
-  const s = baseValue.trim()
-  if (s.length < 6) return false
-  if (!/[A-Za-z]{3,}/.test(s)) return false
-
-  // For locales with non-latin scripts, equality with EN is a strong signal.
-  if (locale === 'ja' || locale === 'zh') return true
-  if (locale === 'ru') return true
-
-  // For fr/vi: still useful but noisier; keep it conservative.
-  if (locale === 'fr' || locale === 'vi') return /\b(the|and|or|to|with|please)\b/i.test(s)
-
-  return false
-}
-
-async function main() {
-  const entries = await fs.readdir(LOCALES_DIR, { withFileTypes: true })
-  const localeFiles = entries
-    .filter((e) => e.isFile() && e.name.endsWith('.json'))
-    .map((e) => e.name)
-    .sort((a, b) => a.localeCompare(b))
-
-  // Auto-pick base locale as the one with the most leaf keys under translation (most "rich").
-  const parsedByLocale = {}
-  for (const filename of localeFiles) {
-    const locale = filename.replace(/\.json$/i, '')
-    const raw = await fs.readFile(path.join(LOCALES_DIR, filename), 'utf8')
-    parsedByLocale[locale] = JSON.parse(raw.replace(/^\uFEFF/, ''))
-  }
-
-  const baseLocale = Object.keys(parsedByLocale)
-    .map((locale) => {
-      const json = parsedByLocale[locale]
-      const trans = json?.translation ?? {}
-      return { locale, score: countLeafKeys(trans) }
-    })
-    .sort((a, b) => b.score - a.score || a.locale.localeCompare(b.locale))[0]?.locale
-
-  if (!baseLocale) throw new Error('No locale files found.')
-
-  const baseFile = `${baseLocale}.json`
-  const baseJson = parsedByLocale[baseLocale]
-
-  const compareJson = parsedByLocale[FALLBACK_COMPARE_LOCALE] ?? baseJson
-
-  const report = {
-    base: baseFile,
-    locales: {},
-  }
-
-  const extrasDir = path.join(LOCALES_DIR, '_extras')
-  const reportsDir = path.join(LOCALES_DIR, '_reports')
-  await fs.mkdir(extrasDir, { recursive: true })
-  await fs.mkdir(reportsDir, { recursive: true })
-
-  for (const filename of localeFiles) {
-    const locale = filename.replace(/\.json$/i, '')
-    const full = path.join(LOCALES_DIR, filename)
-    const json = parsedByLocale[locale]
-
-    const extras = {}
-    const missing = []
-    const fixed = reorderLikeBase(baseJson, json, compareJson, extras, missing)
-
-    // Untranslated scan (translation namespace only)
-    const untranslated = {}
-    const compareTrans = compareJson?.translation ?? {}
-    const trans = fixed?.translation ?? {}
-    if (
-      isPlainObject(compareTrans) &&
-      isPlainObject(trans) &&
-      locale !== FALLBACK_COMPARE_LOCALE &&
-      locale !== baseLocale
-    ) {
-      for (const k of Object.keys(compareTrans)) {
-        const baseValue = compareTrans[k]
-        const value = trans[k]
-        if (isLikelyUntranslated({ locale, baseValue, value })) {
-          untranslated[k] = value
-        }
-      }
-    }
-
-    report.locales[locale] = {
-      file: filename,
-      missingCount: missing.length,
-      extrasCount: Object.keys(extras).length,
-      untranslatedCount: Object.keys(untranslated).length,
-    }
-
-    if (Object.keys(extras).length > 0) {
-      await fs.writeFile(path.join(extrasDir, `${locale}.extras.json`), stableStringify(extras), 'utf8')
-    }
-    if (Object.keys(untranslated).length > 0) {
-      await fs.writeFile(
-        path.join(reportsDir, `${locale}.untranslated.json`),
-        stableStringify(untranslated),
-        'utf8',
-      )
-    }
-
-    // Rewrite locale file in base order (even for en to normalize formatting)
-    await fs.writeFile(full, stableStringify(fixed), 'utf8')
-  }
-
-  await fs.writeFile(path.join(reportsDir, '_sync-report.json'), stableStringify(report), 'utf8')
-   
-  console.log(`i18n sync done. Report: ${path.join(reportsDir, '_sync-report.json')}`)
-}
-
-main().catch((err) => {
-   
-  console.error(err)
+console.table(summary.locales)
+console.log(`report: ${path.relative(process.cwd(), reportsDir)}`)
+if (failed) {
+  console.error('i18n sync: locale files are incomplete or inconsistent (see report); nothing was filled in.')
   process.exitCode = 1
-})
-
-
+}

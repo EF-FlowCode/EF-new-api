@@ -108,7 +108,7 @@ func TestConsumeMonitoringRecordedWhenConsumeLogDisabled(t *testing.T) {
 	prevHook := common.GroupMonitoringHook
 	t.Cleanup(func() { common.GroupMonitoringHook = prevHook })
 	var successes int
-	common.GroupMonitoringHook = func(group string, channelId int, isSuccess bool, _, _, _, _ int, _ string, _ int, _ string) {
+	common.GroupMonitoringHook = func(group string, channelId int, isSuccess bool, _, _, _, _ int, _ string, _ int, _ string, _ bool) {
 		if isSuccess && group == "vip" && channelId == 9 {
 			successes++
 		}
@@ -120,4 +120,22 @@ func TestConsumeMonitoringRecordedWhenConsumeLogDisabled(t *testing.T) {
 	var count int64
 	require.NoError(t, LOG_DB.Model(&Log{}).Count(&count).Error)
 	require.Zero(t, count, "consume log stays disabled")
+}
+
+// eflow: 消费日志 other 里的「已送达后中断」标记原样交给分组监控，仍按成功记。
+func TestConsumeMonitoringPassesInterruptedAfterOutput(t *testing.T) {
+	useModelIntegrationTestDB(t, &Log{}, &User{})
+	require.NoError(t, common.UpdateFeatureSettings(map[string]string{"LogConsumeEnabled": "false"}))
+	prevHook := common.GroupMonitoringHook
+	t.Cleanup(func() { common.GroupMonitoringHook = prevHook })
+	var got []bool
+	common.GroupMonitoringHook = func(_ string, _ int, isSuccess bool, _, _, _, _ int, _ string, _ int, _ string, interrupted bool) {
+		require.True(t, isSuccess)
+		got = append(got, interrupted)
+	}
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	RecordConsumeLog(c, 1, RecordConsumeLogParams{Group: "vip", ChannelId: 9, ModelName: "m", Other: map[string]any{common.LogOtherStreamInterruptedAfterOutput: true}})
+	RecordConsumeLog(c, 1, RecordConsumeLogParams{Group: "vip", ChannelId: 9, ModelName: "m", Other: map[string]any{}})
+	require.Equal(t, []bool{true, false}, got)
 }

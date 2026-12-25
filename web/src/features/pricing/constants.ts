@@ -7,6 +7,11 @@ import type { TokenUnit } from './types'
 
 /** Sort options for pricing models */
 export const SORT_OPTIONS = {
+  // eflow: 按上游 c27abf362，推荐 / 请求最多 / Token 最多跟随 /api/pricing 返回的
+  // model_order（只有模型名顺序，没有用量数值）。
+  RECOMMENDED: 'recommended',
+  MOST_REQUESTS: 'requests',
+  MOST_TOKENS: 'tokens',
   NAME: 'name',
   // eflow: 按上游 c9f7b6208，按输入 / 输出 / 按次价格分别排序。
   INPUT_PRICE_LOW: 'input-price-low',
@@ -19,8 +24,18 @@ export const SORT_OPTIONS = {
 
 export type SortOption = (typeof SORT_OPTIONS)[keyof typeof SORT_OPTIONS]
 
+/** Sorts that follow the model order sent with the pricing data. */
+export const MODEL_ORDER_SORTS: ReadonlySet<string> = new Set([
+  SORT_OPTIONS.RECOMMENDED,
+  SORT_OPTIONS.MOST_REQUESTS,
+  SORT_OPTIONS.MOST_TOKENS,
+])
+
 export function getSortLabels(t: TFunction): Record<SortOption, string> {
   return {
+    [SORT_OPTIONS.RECOMMENDED]: t('Recommended'),
+    [SORT_OPTIONS.MOST_REQUESTS]: t('Most requests'),
+    [SORT_OPTIONS.MOST_TOKENS]: t('Most tokens'),
     [SORT_OPTIONS.NAME]: t('Name'),
     [SORT_OPTIONS.INPUT_PRICE_LOW]: t('Input Price: Low to High'),
     [SORT_OPTIONS.INPUT_PRICE_HIGH]: t('Input Price: High to Low'),

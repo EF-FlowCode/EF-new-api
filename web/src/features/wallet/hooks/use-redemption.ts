@@ -3,6 +3,7 @@ import i18next from 'i18next'
 import { toast } from 'sonner'
 import { getSelf } from '@/lib/api'
 import { formatQuota } from '@/lib/format'
+import { getServerMessage } from '@/lib/server-error-message'
 import { redeemTopupCode } from '../api'
 
 // ============================================================================
@@ -33,7 +34,7 @@ export function useRedemption() {
         return true
       }
 
-      toast.error(response.message || i18next.t('Redemption failed'))
+      toast.error(getServerMessage(response) || i18next.t('Redemption failed'))
       return false
     } catch (_error) {
       toast.error(i18next.t('Redemption failed'))

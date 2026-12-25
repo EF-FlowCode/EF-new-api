@@ -122,6 +122,7 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 		switch state.LastMessagesType {
 		case convmeta.LastMessageTypeTools:
 			state.Index = state.ToolCallBaseIndex + state.ToolCallMaxIndexOffset + 1
+			state.ToolCallClosed += state.ToolCallMaxIndexOffset + 1
 			state.ToolCallBaseIndex = 0
 			state.ToolCallMaxIndexOffset = 0
 		default:
@@ -314,6 +315,11 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 				stopOpenBlocksAndAdvance()
 				state.ToolCallBaseIndex = state.Index
 				state.ToolCallMaxIndexOffset = 0
+				state.ToolCallIndexShift = 0
+				// An upstream that restarts at 0 needs no shift.
+				if first := toolCalls[0].Index; first != nil && *first >= state.ToolCallClosed {
+					state.ToolCallIndexShift = state.ToolCallClosed
+				}
 			}
 			state.LastMessagesType = convmeta.LastMessageTypeTools
 			base := state.ToolCallBaseIndex
@@ -322,7 +328,7 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 			for i, toolCall := range toolCalls {
 				offset := 0
 				if toolCall.Index != nil {
-					offset = *toolCall.Index
+					offset = max(*toolCall.Index-state.ToolCallIndexShift, 0)
 				} else {
 					offset = i
 				}

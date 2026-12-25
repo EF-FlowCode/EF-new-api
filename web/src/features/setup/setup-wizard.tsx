@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { isAccountPasswordLengthValid } from '@/lib/password-policy'
 import { cn } from '@/lib/utils'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import {
@@ -206,6 +207,16 @@ export function SetupWizard() {
         message: t('Password must be at least 8 characters long'),
       })
       toast.error(t('Password must be at least 8 characters long'))
+      return false
+    }
+
+    // 后端 validate:"max=20"（按字符计）会拒绝更长的密码，提前在前端拦下。
+    if (!isAccountPasswordLengthValid(password)) {
+      form.setError('password', {
+        type: 'manual',
+        message: t('Password must be between 8 and 20 characters'),
+      })
+      toast.error(t('Password must be between 8 and 20 characters'))
       return false
     }
 

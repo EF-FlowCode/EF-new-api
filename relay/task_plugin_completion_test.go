@@ -34,7 +34,7 @@ func TestWANCompletionSubmission(t *testing.T) {
 	source, err := plugins.Source("alibaba")
 	require.NoError(t, err)
 	m := durableTestManager(t, "alibaba", source, 17)
-	require.NoError(t, m.BindProduction(t.Context(), 17, management.ProductionBindingRequest{Key: "alibaba", Version: "1.3.0", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 17, management.ProductionBindingRequest{Key: "alibaba", Version: "1.3.0", Enabled: true}))
 	for _, name := range []string{"wan2.2-s2v", "wan3.0-video", "wan3.0-video-prime"} {
 		for _, mode := range []string{"duration", "fixed", "expression", "missing_price"} {
 			t.Run(name+"/"+mode, func(t *testing.T) {

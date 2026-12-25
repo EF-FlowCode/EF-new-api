@@ -52,6 +52,14 @@ func isGroupMonitored(group string) bool {
 }
 
 func RecordMonitoringMetric(group string, channelId int, isSuccess bool, promptTokens, cacheTokens, useTimeMs, frtMs int, modelName string, statusCode int, content string) {
+	recordMonitoringMetric(group, channelId, isSuccess, promptTokens, cacheTokens, useTimeMs, frtMs, modelName, statusCode, content, false)
+}
+
+// recordMonitoringMetric writes one sample into the minute bucket.
+// interruptedAfterOutput (eflow) marks a success that was a stream interrupted
+// after content reached the client and settled for the delivered part: it
+// stays a success for availability and is also counted in "ia".
+func recordMonitoringMetric(group string, channelId int, isSuccess bool, promptTokens, cacheTokens, useTimeMs, frtMs int, modelName string, statusCode int, content string, interruptedAfterOutput bool) {
 	if !common.RedisEnabled || group == "" || group == "auto" {
 		return
 	}
@@ -92,6 +100,9 @@ func RecordMonitoringMetric(group string, channelId int, isSuccess bool, promptT
 		pipe.HIncrBy(ctx, key, "t", 1)
 		if isSuccess {
 			pipe.HIncrBy(ctx, key, "s", 1)
+			if interruptedAfterOutput {
+				pipe.HIncrBy(ctx, key, "ia", 1)
+			}
 		} else {
 			pipe.HIncrBy(ctx, key, "e", 1)
 		}

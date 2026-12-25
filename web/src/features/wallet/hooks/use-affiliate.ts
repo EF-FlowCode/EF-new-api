@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import i18next from 'i18next'
 import { toast } from 'sonner'
 import { getSelf } from '@/lib/api'
+import { getServerMessage } from '@/lib/server-error-message'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { getAffiliateCode, transferAffiliateQuota } from '../api'
 import { generateAffiliateLink } from '../lib'
@@ -14,6 +15,7 @@ export function useAffiliate() {
   const [affiliateCode, setAffiliateCode] = useState<string>('')
   const [affiliateLink, setAffiliateLink] = useState<string>('')
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(false)
   const [transferring, setTransferring] = useState(false)
   const { copyToClipboard } = useCopyToClipboard()
 
@@ -21,16 +23,20 @@ export function useAffiliate() {
   const fetchAffiliateCode = useCallback(async () => {
     try {
       setLoading(true)
+      setError(false)
       const response = await getAffiliateCode()
 
       if (response.success && response.data) {
         setAffiliateCode(response.data)
         const link = generateAffiliateLink(response.data)
         setAffiliateLink(link)
+      } else {
+        setError(true)
       }
     } catch (error) {
       // eslint-disable-next-line no-console
       console.error('Failed to fetch affiliate code:', error)
+      setError(true)
     } finally {
       setLoading(false)
     }
@@ -48,12 +54,14 @@ export function useAffiliate() {
       const response = await transferAffiliateQuota({ quota })
 
       if (response.success) {
-        toast.success(response.message || i18next.t('Transfer successful'))
+        toast.success(
+          getServerMessage(response) || i18next.t('Transfer successful')
+        )
         await getSelf()
         return true
       }
 
-      toast.error(response.message || i18next.t('Transfer failed'))
+      toast.error(getServerMessage(response) || i18next.t('Transfer failed'))
       return false
     } catch (_error) {
       toast.error(i18next.t('Transfer failed'))
@@ -71,6 +79,7 @@ export function useAffiliate() {
     affiliateCode,
     affiliateLink,
     loading,
+    error,
     transferring,
     copyAffiliateLink,
     transferQuota,

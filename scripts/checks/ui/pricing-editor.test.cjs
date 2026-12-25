@@ -15,7 +15,7 @@ const server = http.createServer((request, response) => {
     request.url === "/fixture.js"
       ? bundle
       : `<!doctype html><html><head>
-    <style>svg{width:16px;height:16px}button,input,textarea{margin:4px} [role=dialog]{background:white;position:relative} [role=listbox]{background:white} </style>
+    <style id="fixture-style">svg{width:16px;height:16px}button,input,textarea{margin:4px} [role=dialog]{background:white;position:relative} [role=listbox]{background:white} </style>
     </head><body><div id="root"></div><script type="module" src="/fixture.js"></script></body></html>`,
   );
 });
@@ -338,6 +338,52 @@ let cases = 0;
       assert.deepEqual(JSON.parse(await page.evaluate(()=>document.documentElement.dataset.migrationRequest)),{source_hash:'a'.repeat(64)});
       assert.equal(await page.getByRole('button',{name:'Confirm task price migration',exact:true}).count(),0);
     }
+    cases++;
+  }
+  // Use the application's actual layout rules for the prompt, including field-sizing.
+  const webRequire = require("node:module").createRequire("/src/web/package.json");
+  const postcss = webRequire("postcss");
+  const tailwind = webRequire("@tailwindcss/postcss");
+  const from = "/src/web/src/styles/index.css";
+  const { css } = await postcss([tailwind({ base: "/src/web" })]).process(
+    fs.readFileSync(from, "utf8"), { from },
+  );
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await load(daytime, true, true);
+    await mode("Expression editor");
+    await page.locator("#fixture-style").evaluate((el, css) => {
+      el.textContent = css;
+    }, css);
+    const dialog = page.getByRole("dialog");
+    const trigger = dialog.getByRole("button", { name: "LLM prompt helper" });
+    const prompt = dialog.getByRole("textbox", { name: "LLM prompt helper" });
+    const expression = dialog.locator("textarea:not([readonly])").first();
+    const original = await expression.inputValue();
+    await dialog.evaluate((el) =>
+      Promise.all(el.getAnimations().map((animation) => animation.finished)),
+    );
+    await trigger.scrollIntoViewIfNeeded();
+    const before = await trigger.boundingBox();
+    for (let i = 0; i < 2; i++) {
+      await trigger.click();
+      await prompt.waitFor();
+      assert.deepEqual(await trigger.boundingBox(), before, `opening at ${width}px`);
+      assert(await prompt.evaluate((el) => el.scrollHeight > el.clientHeight));
+      assert(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
+      assert.equal((await prompt.boundingBox()).width, (await expression.boundingBox()).width);
+      await dialog.getByRole("button", { name: "Copy prompt" }).click();
+      assert.equal(
+        await page.evaluate(() => navigator.clipboard.readText()),
+        await prompt.inputValue(),
+      );
+      await trigger.click();
+      await prompt.waitFor({ state: "hidden" });
+      assert.deepEqual(await trigger.boundingBox(), before, `closing at ${width}px`);
+    }
+    assert.equal(await expression.inputValue(), original);
+    assert.equal(await page.getByTestId("saved").textContent(), "");
     cases++;
   }
   assert.deepEqual(errors, []);

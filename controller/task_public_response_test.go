@@ -94,6 +94,7 @@ func TestPublicErrorContract(t *testing.T) {
 		{"task_observation_limit", 429, "", "not_submitted", "retry_later"},
 		{"plugin_submission_unknown", 409, "task1", "unknown", "retrieve_task"},
 		{"plugin_submission_failed", 409, "task1", "failed", "retrieve_task"},
+		{"plugin_submission_rejected", 503, "task1", "failed", "check_request"},
 		{"plugin_not_sent", 503, "task1", "not_sent", "retrieve_task"},
 		{"task_wait_timeout", 504, "task1", "recorded", "retrieve_task"},
 		{"task_render_failed", 500, "task1", "recorded", "retrieve_task"},

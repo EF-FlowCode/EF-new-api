@@ -7,7 +7,9 @@ import (
 	"testing"
 
 	"eflow.local/new-api/common"
+	"eflow.local/new-api/constant"
 	rootdto "eflow.local/new-api/dto"
+	"eflow.local/new-api/internal/routingfixture"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/relaykit/dto"
 	"eflow.local/new-api/service"
@@ -50,10 +52,10 @@ func TestFetchAdvancedCustomManagementBodyDoesNotFollowRedirect(t *testing.T) {
 			Type: dto.AdvancedCustomAuthTypeHeader, Name: "X-API-Key", Value: "{api_key}",
 		}},
 	}}
-	settings, err := common.Marshal(rootdto.ChannelOtherSettings{AdvancedCustom: config})
+	settings, err := common.Marshal(rootdto.ChannelOtherSettings{ChannelRouting: routingfixture.ProxyTable(config.Routes...)})
 	require.NoError(t, err)
 	baseURL := upstream.URL
-	channel := &model.Channel{BaseURL: &baseURL, Key: "sk-channel-secret", OtherSettings: string(settings)}
+	channel := &model.Channel{Type: constant.ChannelTypeCustom, BaseURL: &baseURL, Key: "sk-channel-secret", OtherSettings: string(settings)}
 
 	_, err = fetchAdvancedCustomManagementBody(channel, dto.AdvancedCustomModelListPath)
 	require.ErrorContains(t, err, "status code: 302")

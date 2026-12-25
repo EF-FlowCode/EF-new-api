@@ -33,6 +33,8 @@ type DataTableFacetedFilterProps<TData, TValue> = {
   }[]
   /** Enable single select mode (only one option can be selected at a time) */
   singleSelect?: boolean
+  /** Group names and other user-defined labels must be displayed verbatim. */
+  translateOptionLabels?: boolean
 }
 
 export function DataTableFacetedFilter<TData, TValue>({
@@ -40,8 +42,11 @@ export function DataTableFacetedFilter<TData, TValue>({
   title,
   options,
   singleSelect = false,
+  translateOptionLabels = true,
 }: DataTableFacetedFilterProps<TData, TValue>) {
   const { t } = useTranslation()
+  const displayLabel = (label: string) =>
+    translateOptionLabels ? t(label) : label
   const facets = column?.getFacetedUniqueValues()
   const filterValue = column?.getFilterValue() as string[] | undefined
   const selectedValues = new Set(filterValue)
@@ -78,7 +83,7 @@ export function DataTableFacetedFilter<TData, TValue>({
                         key={option.value}
                         className='rounded-sm px-1 font-normal'
                       >
-                        {t(option.label)}
+                        {displayLabel(option.label)}
                       </Badge>
                     ))
                 )}
@@ -141,9 +146,9 @@ export function DataTableFacetedFilter<TData, TValue>({
                     ) : null}
                     <span
                       className='min-w-0 flex-1 truncate'
-                      title={t(option.label)}
+                      title={displayLabel(option.label)}
                     >
-                      {t(option.label)}
+                      {displayLabel(option.label)}
                     </span>
                     {typeof option.count === 'number' ? (
                       <span className='text-muted-foreground ms-auto flex h-4 min-w-4 items-center justify-center font-mono text-xs'>

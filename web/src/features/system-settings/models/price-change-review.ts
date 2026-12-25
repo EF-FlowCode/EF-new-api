@@ -49,13 +49,13 @@ const OPTION_KEYS = [
 ] as const
 
 type OptionKey = (typeof OPTION_KEYS)[number]
-type ParsedOptions = Record<OptionKey, Record<string, unknown>>
+export type ParsedOptions = Record<OptionKey, Record<string, unknown>>
 
 const FLAT_PRICE_LABELS: Array<[keyof FlatTokenPrices, string]> = [
   ['inputPrice', 'Input price'],
   ['outputPrice', 'Output price'],
   ['cacheReadPrice', 'Cache read price'],
-  ['cacheCreatePrice', 'Cache write price (5m)'],
+  ['cacheCreatePrice', 'Cache write price (5m/30m)'],
   ['cacheCreate1hPrice', 'Cache write price (1h)'],
   ['cacheCreate12hPrice', 'Cache write price (12h)'],
   ['imageInputPrice', 'Image input price'],
@@ -76,7 +76,7 @@ function parseMap(raw: string | undefined): Record<string, unknown> {
   }
 }
 
-function parseOptions(options: PricingOptionMaps): ParsedOptions {
+export function parseOptions(options: PricingOptionMaps): ParsedOptions {
   return Object.fromEntries(
     OPTION_KEYS.map((key) => [key, parseMap(options[key])])
   ) as ParsedOptions
@@ -96,6 +96,12 @@ function describeModelPrice(
   model: string
 ): Map<string, string> {
   const lines = new Map<string, string>()
+  const addPrices = (prices: FlatTokenPrices) => {
+    for (const [field, label] of FLAT_PRICE_LABELS) {
+      const value = prices[field]
+      if (value) lines.set(label, `$${value} / 1M`)
+    }
+  }
   const mode = text(options.BillingMode[model])
   const expression = text(options.BillingExpr[model])
   const fixedPrice = text(options.ModelPrice[model])
@@ -105,10 +111,7 @@ function describeModelPrice(
     const flat = parseFlatTokenPriceExpr(expression)
     if (flat) {
       lines.set('Billing Mode', 'Fixed token price')
-      for (const [field, label] of FLAT_PRICE_LABELS) {
-        const value = flat[field]
-        if (value) lines.set(label, `$${value} / 1M`)
-      }
+      addPrices(flat)
     } else {
       lines.set('Billing Mode', 'Dynamic Pricing')
       lines.set('Billing expression', expression)
@@ -127,10 +130,7 @@ function describeModelPrice(
       audioCompletionRatio: text(options.AudioCompletionRatio[model]),
     })
     lines.set('Billing Mode', 'Token-based')
-    for (const [field, label] of FLAT_PRICE_LABELS) {
-      const value = prices[field]
-      if (value) lines.set(label, `$${value} / 1M`)
-    }
+    addPrices(prices)
   } else if (expression) {
     // An expression saved without an expression mode does not bill yet.
     lines.set('Billing expression', expression)
@@ -172,7 +172,18 @@ export function buildModelPriceChanges(
         before: oldLines.get(label) ?? null,
         after: newLines.get(label) ?? null,
       }))
-    if (lines.length > 0) changes.push({ model, lines })
+    if (!lines.length) {
+      // Raw JSON can also change fields which are inactive in the current
+      // mode. Keep those edits visible and subject to confirmation.
+      for (const key of OPTION_KEYS) {
+        const oldValue = JSON.stringify(before[key][model]) ?? null
+        const newValue = JSON.stringify(after[key][model]) ?? null
+        if (oldValue !== newValue) {
+          lines.push({ label: key, before: oldValue, after: newValue })
+        }
+      }
+    }
+    changes.push({ model, lines })
   }
   return changes
 }

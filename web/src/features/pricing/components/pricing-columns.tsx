@@ -309,7 +309,10 @@ export function usePricingColumns(
               <div className='flex min-w-[220px] flex-col gap-1.5'>
                 {dynamicSummary.tierRows.slice(0, 2).map((tierRow, index) => {
                   const entryMap = new Map(
-                    tierRow.entries.map((entry) => [entry.field, entry])
+                    tierRow.effectiveEntries.map((entry) => [
+                      entry.field,
+                      entry,
+                    ])
                   )
                   const input = entryMap.get('inputPrice')
                   const output = entryMap.get('outputPrice')
@@ -540,7 +543,7 @@ export function usePricingColumns(
             <div className='flex min-w-[150px] flex-col gap-1.5'>
               {tierRows.map((tierRow, index) => {
                 const entryMap = new Map(
-                  tierRow.entries.map((entry) => [entry.field, entry])
+                  tierRow.effectiveEntries.map((entry) => [entry.field, entry])
                 )
                 return (
                   <div

@@ -1,9 +1,9 @@
 package common
 
 import (
-	"bytes"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"mime/multipart"
 	"net/http"
@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"eflow.local/new-api/constant"
+	"eflow.local/new-api/relaykit/relayconvert/kitutil"
 	"github.com/pkg/errors"
 
 	"github.com/gin-gonic/gin"
@@ -124,36 +125,33 @@ func UnmarshalBodyReusable(c *gin.Context, v any) error {
 	}
 	contentType := c.Request.Header.Get("Content-Type")
 
-	// disk-backed JSON: stream-decode directly from the file to avoid
-	// materializing the entire payload back into a transient []byte
-	// (diskStorage.Bytes() would ReadFull the whole file into the heap).
-	if storage.IsDisk() && strings.HasPrefix(contentType, "application/json") {
-		if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
-			return seekErr
+	switch {
+	case strings.HasPrefix(contentType, "application/json"):
+		if storage.IsDisk() {
+			// Decode disk-backed JSON through a reader of its own instead of
+			// materializing the payload (diskStorage.Bytes() reads the whole
+			// file into the heap) or moving the shared storage cursor.
+			reader, readErr := storage.NewReader()
+			if readErr != nil {
+				return readErr
+			}
+			defer reader.Close()
+			err = DecodeJsonBody(reader, v)
+		} else {
+			requestBody, readErr := storage.Bytes()
+			if readErr != nil {
+				return readErr
+			}
+			err = Unmarshal(requestBody, v)
 		}
-		if err := DecodeJson(storage, v); err != nil {
-			return err
+	case strings.Contains(contentType, gin.MIMEPOSTForm):
+		requestBody, readErr := storage.Bytes()
+		if readErr != nil {
+			return readErr
 		}
-		if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
-			return seekErr
-		}
-		c.Request.Body = io.NopCloser(storage)
-		return nil
-	}
-
-	requestBody, err := storage.Bytes()
-	if err != nil {
-		return err
-	}
-	if strings.HasPrefix(contentType, "application/json") {
-		err = Unmarshal(requestBody, v)
-	} else if strings.Contains(contentType, gin.MIMEPOSTForm) {
 		err = parseFormData(requestBody, v)
-	} else if strings.Contains(contentType, gin.MIMEMultipartPOSTForm) {
-		err = parseMultipartFormData(c, requestBody, v)
-	} else {
-		// skip for now
-		// TODO: someday non json request have variant model, we will need to implementation this
+	case strings.Contains(contentType, gin.MIMEMultipartPOSTForm):
+		err = parseMultipartFormData(c, v)
 	}
 	if err != nil {
 		return err
@@ -208,18 +206,90 @@ func GetContextKeyType[T any](c *gin.Context, key constant.ContextKey) (T, bool)
 	return t, false
 }
 
+// ApiError responds with err's text. When err is or wraps a *Message, the
+// response also carries message_key and message_params for the web console.
 func ApiError(c *gin.Context, err error) {
-	c.JSON(http.StatusOK, gin.H{
+	ApiErrorStatus(c, http.StatusOK, err)
+}
+
+// ApiErrorStatus is ApiError with another HTTP status. fields adds response
+// fields such as a stable error code or data.
+func ApiErrorStatus(c *gin.Context, status int, err error, fields ...gin.H) {
+	// 网络诊断可能只出现在参数里。保留“已入账但刷新失败”等业务结果，
+	// 渲染前单独脱敏参数，不改动原始错误或调用者提供的参数。
+	if msg, ok := err.(*Message); ok && msg != nil {
+		params := maps.Clone(msg.Params)
+		for k, v := range params {
+			if text, ok := v.(string); ok {
+				params[k] = PublicErrorText(text)
+			}
+		}
+		err = NewMessage(PublicErrorText(msg.Key), params)
+	} else if kitutil.IsNetworkError(err) {
+		err = NewMessage(kitutil.NetworkErrorMessage)
+	}
+	body := gin.H{
 		"success": false,
 		"message": err.Error(),
-	})
+	}
+	var message *Message
+	if errors.As(err, &message) {
+		maps.Copy(body, message.Fields())
+		// eflow: message 按读者语言渲染，子站和脚本直接展示它（见 i18n/console.go）。
+		if err.Error() == message.Error() {
+			body["message"] = localizedMessageText(c, message)
+		}
+	}
+	for _, extra := range fields {
+		maps.Copy(body, extra)
+	}
+	if id := c.GetString(RequestIdKey); id != "" {
+		body["request_id"] = id
+	}
+	// A translated message also exposes interpolations separately. Project
+	// both representations without changing the error used by the caller.
+	payload, encodeErr := Marshal(body)
+	if encodeErr != nil {
+		c.JSON(status, gin.H{"success": false, "message": "Request failed", "request_id": c.GetString(RequestIdKey)})
+		return
+	}
+	c.Data(status, "application/json; charset=utf-8", []byte(PublicErrorFieldsJSON(string(payload))))
+}
+
+// LocalizeMessage renders a web console message in the language of the reader
+// of the request; ok is false when the English text should be kept. Set by
+// the i18n package once the web console's zh locale is registered.
+var LocalizeMessage func(c *gin.Context, m *Message) (string, bool)
+
+func localizedMessageText(c *gin.Context, m *Message) string {
+	if LocalizeMessage != nil {
+		if text, ok := LocalizeMessage(c, m); ok {
+			return text
+		}
+	}
+	return m.Error()
+}
+
+// ApiErrorT responds with a web console message; key is the English source
+// text, which the web console translates with params.
+func ApiErrorT(c *gin.Context, key string, params ...map[string]any) {
+	ApiError(c, NewMessage(key, params...))
+}
+
+// ApiSuccessT is the success counterpart of ApiErrorT.
+func ApiSuccessT(c *gin.Context, key string, data any, params ...map[string]any) {
+	message := NewMessage(key, params...)
+	body := gin.H{
+		"success": true,
+		"message": localizedMessageText(c, message),
+		"data":    data,
+	}
+	maps.Copy(body, message.Fields())
+	c.JSON(http.StatusOK, body)
 }
 
 func ApiErrorMsg(c *gin.Context, msg string) {
-	c.JSON(http.StatusOK, gin.H{
-		"success": false,
-		"message": msg,
-	})
+	ApiError(c, errors.New(msg))
 }
 
 func ApiSuccess(c *gin.Context, data any) {
@@ -234,10 +304,7 @@ func ApiSuccess(c *gin.Context, data any) {
 // key is the i18n message key, args is optional template data
 func ApiErrorI18n(c *gin.Context, key string, args ...map[string]any) {
 	msg := TranslateMessage(c, key, args...)
-	c.JSON(http.StatusOK, gin.H{
-		"success": false,
-		"message": msg,
-	})
+	ApiErrorMsg(c, msg)
 }
 
 // ApiSuccessI18n returns a translated success message based on the user's language preference
@@ -269,10 +336,6 @@ func ParseMultipartFormReusable(c *gin.Context) (*multipart.Form, error) {
 	if err != nil {
 		return nil, err
 	}
-	requestBody, err := storage.Bytes()
-	if err != nil {
-		return nil, err
-	}
 
 	// Use the original Content-Type saved on first call to avoid boundary
 	// mismatch when callers overwrite c.Request.Header after multipart rebuild.
@@ -288,7 +351,15 @@ func ParseMultipartFormReusable(c *gin.Context) (*multipart.Form, error) {
 		return nil, err
 	}
 
-	reader := multipart.NewReader(bytes.NewReader(requestBody), boundary)
+	// Stream the parts from a reader of its own: a disk-cached upload is not
+	// read back into memory, and files above the memory limit spill to temp
+	// files as multipart.ReadForm does.
+	body, err := storage.NewReader()
+	if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	reader := multipart.NewReader(body, boundary)
 	form, err := reader.ReadForm(multipartMemoryLimit())
 	if err != nil {
 		return nil, err
@@ -296,6 +367,7 @@ func ParseMultipartFormReusable(c *gin.Context) (*multipart.Form, error) {
 
 	// Reset request body
 	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
+		_ = form.RemoveAll()
 		return nil, seekErr
 	}
 	c.Request.Body = io.NopCloser(storage)
@@ -316,55 +388,60 @@ func processFormMap(formMap map[string]any, v any) error {
 	return nil
 }
 
+// FormModelField is the only form field that names the model. eflow: form
+// fields are decoded through encoding/json, which would also read "Model" or
+// "MODEL" into a model field; OpenAI and PostForm.Get (image edits) read the
+// exact lower-case name only, so other spellings are dropped before decoding
+// and every form reader agrees on the model.
+const FormModelField = "model"
+
+func formFieldIgnored(key string) bool {
+	return key != FormModelField && strings.EqualFold(key, FormModelField)
+}
+
+func formValuesToMap(values map[string][]string) map[string]any {
+	formMap := make(map[string]any, len(values))
+	for key, vals := range values {
+		if formFieldIgnored(key) {
+			continue
+		}
+		if len(vals) == 1 {
+			formMap[key] = vals[0]
+		} else {
+			formMap[key] = vals
+		}
+	}
+	return formMap
+}
+
 func parseFormData(data []byte, v any) error {
 	values, err := url.ParseQuery(string(data))
 	if err != nil {
 		return err
 	}
-	formMap := make(map[string]any)
-	for key, vals := range values {
-		if len(vals) == 1 {
-			formMap[key] = vals[0]
-		} else {
-			formMap[key] = vals
-		}
-	}
-
-	return processFormMap(formMap, v)
+	return processFormMap(formValuesToMap(values), v)
 }
 
-func parseMultipartFormData(c *gin.Context, data []byte, v any) error {
-	var contentType string
-	if saved, ok := c.Get("_original_multipart_ct"); ok {
-		contentType = saved.(string)
-	} else {
-		contentType = c.Request.Header.Get("Content-Type")
-		c.Set("_original_multipart_ct", contentType)
-	}
-	boundary, err := parseBoundary(contentType)
+func parseMultipartFormData(c *gin.Context, v any) error {
+	form, err := ParseMultipartFormReusable(c)
 	if err != nil {
 		if errors.Is(err, errBoundaryNotFound) {
-			return Unmarshal(data, v) // Fallback to JSON
+			// Fallback to JSON
+			storage, err := GetBodyStorage(c)
+			if err != nil {
+				return err
+			}
+			reader, err := storage.NewReader()
+			if err != nil {
+				return err
+			}
+			defer reader.Close()
+			return DecodeJsonBody(reader, v)
 		}
-		return err
-	}
-
-	reader := multipart.NewReader(bytes.NewReader(data), boundary)
-	form, err := reader.ReadForm(multipartMemoryLimit())
-	if err != nil {
 		return err
 	}
 	defer form.RemoveAll()
-	formMap := make(map[string]any)
-	for key, vals := range form.Value {
-		if len(vals) == 1 {
-			formMap[key] = vals[0]
-		} else {
-			formMap[key] = vals
-		}
-	}
-
-	return processFormMap(formMap, v)
+	return processFormMap(formValuesToMap(form.Value), v)
 }
 
 var errBoundaryNotFound = errors.New("multipart boundary not found")

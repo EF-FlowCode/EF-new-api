@@ -42,7 +42,7 @@ docker run -d --name "$prefix-mysql" --network "$network" --network-alias mysql 
 names+=("$prefix-redis")
 docker run -d --name "$prefix-redis" --network "$network" --network-alias redis redis:7-alpine > /dev/null
 names+=("$prefix-upstream")
-docker run -d --name "$prefix-upstream" --network "$network" --network-alias upstream -v "$src_vol:/src:ro" new-api-release-ui:pw1.58.2 node /src/scripts/checks/fixtures/task-http-upstream.cjs > /dev/null
+docker run -d --name "$prefix-upstream" --network "$network" --network-alias upstream -v "$src_vol:/src:ro" new-api-release-ui:pw1.66.0 node /src/scripts/checks/fixtures/task-http-upstream.cjs > /dev/null
 ready=false
 for _ in $(seq 1 90); do
   if docker exec -e MYSQL_PWD=TaskHttpSyntheticOnly "$prefix-mysql" mysql -uroot -h127.0.0.1 -e 'SELECT 1' > /dev/null 2>&1; then ready=true; break; fi
@@ -57,7 +57,7 @@ for role in web worker; do
   docker run -d --name "$prefix-$role" --network "$network" --network-alias "$role" "${envs[@]}" -e DEPLOYMENT_ROLE="$role" -e NODE_NAME="$prefix-$role" -v "$prefix-$role-data:/data" "$image" > /dev/null
 done
 check() {
-  docker run --rm --network "$network" -v "$src_vol:/src:ro" -v "$volume:/evidence" -e TASK_HTTP_IMAGE="$image" -e TASK_HTTP_SCRIPT_SHA="$script_sha" new-api-release-ui:pw1.58.2 node /src/scripts/checks/ui/task-http-acceptance.cjs "$1"
+  docker run --rm --network "$network" -v "$src_vol:/src:ro" -v "$volume:/evidence" -e TASK_HTTP_IMAGE="$image" -e TASK_HTTP_SCRIPT_SHA="$script_sha" new-api-release-ui:pw1.66.0 node /src/scripts/checks/ui/task-http-acceptance.cjs "$1"
 }
 check before-restart
 docker stop -t 15 "$prefix-web" "$prefix-worker" > /dev/null

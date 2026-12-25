@@ -117,7 +117,7 @@ func GetAllChannels(c *gin.Context) {
 	addressIDs, err := model.ChannelIDsByAddress(addressFilter)
 	if err != nil {
 		common.SysError("failed to filter channels by address: " + err.Error())
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取渠道列表失败，请稍后重试"})
+		common.ApiErrorT(c, "Failed to get the channel list, please try again later")
 		return
 	}
 
@@ -126,14 +126,14 @@ func GetAllChannels(c *gin.Context) {
 	if enableTagMode {
 		tags, err := model.GetPaginatedChannelTags(buildChannelListQuery(groupFilter, statusFilter, typeFilter, addressIDs), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 		if err != nil {
-			common.SysError("failed to get paginated tags: " + err.Error())
-			c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取标签失败，请稍后重试"})
+			common.SysError(common.LogText("failed to get paginated tags: %s", err.Error()))
+			common.ApiErrorT(c, "Failed to fetch tags. Please try again later")
 			return
 		}
 		total, err = model.CountChannelTags(buildChannelListQuery(groupFilter, statusFilter, typeFilter, addressIDs))
 		if err != nil {
-			common.SysError("failed to count tags: " + err.Error())
-			c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取标签数量失败，请稍后重试"})
+			common.SysError(common.LogText("failed to count tags: %s", err.Error()))
+			common.ApiErrorT(c, "Failed to count tags. Please try again later")
 			return
 		}
 		for _, tag := range tags {
@@ -145,8 +145,8 @@ func GetAllChannels(c *gin.Context) {
 				Omit("key").
 				Find(&tagChannels).Error
 			if err != nil {
-				common.SysError("failed to get channels by tag: " + err.Error())
-				c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取标签渠道失败，请稍后重试"})
+				common.SysError(common.LogText("failed to get channels by tag: %s", err.Error()))
+				common.ApiErrorT(c, "Failed to fetch channels with this tag. Please try again later")
 				return
 			}
 			channelData = append(channelData, tagChannels...)
@@ -154,7 +154,7 @@ func GetAllChannels(c *gin.Context) {
 	} else {
 		if err := buildChannelListQuery(groupFilter, statusFilter, typeFilter, addressIDs).Count(&total).Error; err != nil {
 			common.SysError("failed to count channels: " + err.Error())
-			c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取渠道数量失败，请稍后重试"})
+			common.ApiErrorT(c, "Failed to get the channel count, please try again later")
 			return
 		}
 
@@ -164,8 +164,8 @@ func GetAllChannels(c *gin.Context) {
 			Omit("key").
 			Find(&channelData).Error
 		if err != nil {
-			common.SysError("failed to get channels: " + err.Error())
-			c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取渠道列表失败，请稍后重试"})
+			common.SysError(common.LogText("failed to get channels: %s", err.Error()))
+			common.ApiErrorT(c, "Failed to fetch channels. Please try again later")
 			return
 		}
 	}
@@ -180,8 +180,8 @@ func GetAllChannels(c *gin.Context) {
 		Count int64
 	}
 	if err := countQuery.Select("type, count(*) as count").Group("type").Find(&results).Error; err != nil {
-		common.SysError("failed to count channel types: " + err.Error())
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取渠道类型统计失败，请稍后重试"})
+		common.SysError(common.LogText("failed to count channel types: %s", err.Error()))
+		common.ApiErrorT(c, "Failed to count channel types. Please try again later")
 		return
 	}
 	typeCounts := make(map[int64]int64)
@@ -191,7 +191,7 @@ func GetAllChannels(c *gin.Context) {
 	var addressChannels []*model.Channel
 	if err := buildChannelListQuery(groupFilter, statusFilter, typeFilter, nil).Select("id", "type", "base_url").Find(&addressChannels).Error; err != nil {
 		common.SysError("failed to count channel addresses: " + err.Error())
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取渠道地址统计失败，请稍后重试"})
+		common.ApiErrorT(c, "Failed to get the channel address statistics, please try again later")
 		return
 	}
 	common.ApiSuccess(c, gin.H{
@@ -247,10 +247,7 @@ func FetchUpstreamModels(c *gin.Context) {
 
 	ids, err := fetchChannelUpstreamModelIDs(channel)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": fmt.Sprintf("获取模型列表失败: %s", err.Error()),
-		})
+		common.ApiErrorT(c, "Failed to fetch models: {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
 
@@ -290,10 +287,7 @@ func SearchChannels(c *gin.Context) {
 	if enableTagMode {
 		tags, err := model.SearchTags(keyword, group, modelKeyword, idSort)
 		if err != nil {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": err.Error(),
-			})
+			common.ApiError(c, err)
 			return
 		}
 		for _, tag := range tags {
@@ -303,10 +297,7 @@ func SearchChannels(c *gin.Context) {
 					Omit("key").
 					Find(&tagChannels).Error
 				if err != nil {
-					c.JSON(http.StatusOK, gin.H{
-						"success": false,
-						"message": err.Error(),
-					})
+					common.ApiError(c, err)
 					return
 				}
 				channelData = append(channelData, tagChannels...)
@@ -315,10 +306,7 @@ func SearchChannels(c *gin.Context) {
 	} else {
 		channels, err := model.SearchChannels(keyword, group, modelKeyword, idSort, sortOptions)
 		if err != nil {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": err.Error(),
-			})
+			common.ApiError(c, err)
 			return
 		}
 		channelData = channels
@@ -434,33 +422,30 @@ func GetChannelKey(c *gin.Context) {
 	userId := c.GetInt("id")
 	channelId, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
-		common.ApiError(c, fmt.Errorf("渠道ID格式错误: %v", err))
+		common.ApiErrorT(c, "Invalid channel ID format: {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
 
 	// 获取渠道信息（包含密钥）
 	channel, err := model.GetChannelById(channelId, true)
 	if err != nil {
-		common.ApiError(c, fmt.Errorf("获取渠道信息失败: %v", err))
+		common.ApiErrorT(c, "Failed to get the channel information: {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
 
 	if channel == nil {
-		common.ApiError(c, fmt.Errorf("渠道不存在"))
+		common.ApiErrorT(c, "Channel does not exist")
 		return
 	}
 
 	// 记录操作日志
-	model.RecordLog(userId, model.LogTypeSystem, fmt.Sprintf("查看渠道密钥信息 (渠道ID: %d)", channelId))
+	model.RecordLog(userId, model.LogTypeSystem, fmt.Sprintf("查看渠道密钥信息 (渠道ID: %d)", channelId),
+		common.NewMessage("Viewed channel key (channel ID: {{id}})", map[string]any{"id": channelId}))
 	recordManageAudit(c, "channel.key_view", map[string]any{"id": channel.Id, "name": channel.Name})
 
 	// 返回渠道密钥
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "获取成功",
-		"data": map[string]any{
-			"key": channel.Key,
-		},
+	common.ApiSuccessT(c, "Fetched successfully", map[string]any{
+		"key": channel.Key,
 	})
 }
 
@@ -480,25 +465,37 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 
 	// 校验 channel settings
 	if err := channel.ValidateSettings(); err != nil {
-		return fmt.Errorf("渠道额外设置[channel setting] 格式错误：%s", err.Error())
+		return common.NewMessage("Invalid channel settings format: {{error}}", map[string]any{"error": err.Error()})
 	}
 	// vLLM / SGLang are self-hosted and have no built-in address. An update
 	// that omits base_url keeps the stored value, so only an explicit empty
 	// value is rejected there.
-	if channel.Type == constant.ChannelTypeVLLM || channel.Type == constant.ChannelTypeSGLang {
+	if channel.Type == constant.ChannelTypeSub2API || channel.Type == constant.ChannelTypeVLLM || channel.Type == constant.ChannelTypeSGLang {
 		if (isAdd || channel.BaseURL != nil) && strings.TrimSpace(channel.GetBaseURL()) == "" {
-			return fmt.Errorf("%s 渠道必须填写 API 地址", constant.GetChannelTypeName(channel.Type))
+			return common.NewMessage("{{type}} channels require an API address", map[string]any{"type": constant.GetChannelTypeName(channel.Type)})
+		}
+	}
+	// eflow: a stored channel_routing table governs routing ahead of the
+	// legacy fields, so it must be valid for the channel type.
+	if channel.OtherSettings != "" {
+		var stored struct {
+			ChannelRouting *dto.ChannelRouting `json:"channel_routing"`
+		}
+		if err := common.UnmarshalJsonStr(channel.OtherSettings, &stored); err == nil && stored.ChannelRouting != nil {
+			if err := stored.ChannelRouting.Validate(channel.Type); err != nil {
+				return common.NewMessage("Invalid channel settings format: {{error}}", map[string]any{"error": err.Error()})
+			}
 		}
 	}
 	if channel != nil && constant.SupportsAdvancedCustomRoutes(channel.Type) {
 		otherSettings := channel.GetOtherSettings()
-		if advancedCustom := otherSettings.AdvancedCustom; advancedCustom != nil {
+		if advancedCustom := model.ChannelProxyConfig(channel); advancedCustom != nil {
 			if err := advancedCustom.Validate(); err != nil {
-				return fmt.Errorf("Advanced Custom 路由配置错误：%s", err.Error())
+				return common.NewMessage("Advanced Custom route configuration error: {{error}}", map[string]any{"error": err.Error()})
 			}
 			if otherSettings.UpstreamModelUpdateCheckEnabled {
 				if _, ok := advancedCustom.ModelListRoute(); !ok {
-					return fmt.Errorf("Advanced Custom 开启上游模型同步时必须配置 %s 路由", dto.AdvancedCustomModelListPath)
+					return common.NewMessage("Advanced Custom needs a {{path}} route when upstream model sync is on", map[string]any{"path": dto.AdvancedCustomModelListPath})
 				}
 			}
 		}
@@ -507,28 +504,28 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	// 渠道限流配置校验
 	if rl := channel.GetSetting().RateLimit; rl != nil {
 		if rl.RPM < 0 {
-			return fmt.Errorf("渠道限流 RPM 不能为负数")
+			return common.NewMessage("Channel rate limit RPM cannot be negative")
 		}
 		if rl.Concurrency < 0 {
-			return fmt.Errorf("渠道限流并发数不能为负数")
+			return common.NewMessage("Channel rate limit concurrency cannot be negative")
 		}
 		if rl.RPM > 1000000 {
-			return fmt.Errorf("渠道限流 RPM 不能超过 1000000")
+			return common.NewMessage("Channel rate limit RPM cannot exceed 1000000")
 		}
 		if rl.Concurrency > 100000 {
-			return fmt.Errorf("渠道限流并发数不能超过 100000")
+			return common.NewMessage("Channel rate limit concurrency cannot exceed 100000")
 		}
 		switch rl.OnLimit {
 		case "", "skip", "queue", "reject":
 		default:
-			return fmt.Errorf("渠道限流满载策略仅支持 skip / queue / reject")
+			return common.NewMessage("The channel rate limit full-load policy only supports skip / queue / reject")
 		}
 		if rl.OnLimit == "queue" {
 			if rl.QueueMaxWaitMs < 0 || rl.QueueMaxWaitMs > 60000 {
-				return fmt.Errorf("渠道限流排队等待时长须在 0~60000 毫秒之间")
+				return common.NewMessage("The channel rate limit queue wait must be between 0 and 60000 ms")
 			}
 			if rl.QueueDepth < 0 || rl.QueueDepth > 10000 {
-				return fmt.Errorf("渠道限流队列深度须在 0~10000 之间")
+				return common.NewMessage("The channel rate limit queue depth must be between 0 and 10000")
 			}
 		}
 	}
@@ -542,7 +539,7 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		// 检查模型名称长度是否超过 255
 		for _, m := range channel.GetModels() {
 			if len(m) > 255 {
-				return fmt.Errorf("模型名称过长: %s", m)
+				return common.NewMessage("Model name is too long: {{model}}", map[string]any{"model": m})
 			}
 		}
 	}
@@ -550,22 +547,22 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	// VertexAI 特殊校验
 	if channel.Type == constant.ChannelTypeVertexAi {
 		if channel.Other == "" {
-			return fmt.Errorf("部署地区不能为空")
+			return common.NewMessage("Deployment region cannot be empty")
 		}
 
 		regionMap, err := common.StrToMap(channel.Other)
 		if err != nil {
-			return fmt.Errorf("部署地区必须是标准的Json格式，例如{\"default\": \"us-central1\", \"region2\": \"us-east1\"}")
+			return common.NewMessage("Deployment region must be valid JSON, for example {{example}}", map[string]any{"example": `{"default": "us-central1", "region2": "us-east1"}`})
 		}
 
 		if regionMap["default"] == nil {
-			return fmt.Errorf("部署地区必须包含default字段")
+			return common.NewMessage("Deployment region must include a default field")
 		}
 
 		switch channel.GetOtherSettings().VertexAPIVersion {
 		case "", "v1", "v1beta1":
 		default:
-			return fmt.Errorf("Vertex AI API 版本只能是 v1 或 v1beta1")
+			return common.NewMessage("The Vertex AI API version can only be v1 or v1beta1")
 		}
 	}
 
@@ -594,15 +591,15 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 
 func validateChannelGroups(groups string) error {
 	if strings.TrimSpace(groups) == "" {
-		return fmt.Errorf("分组不能为空")
+		return common.NewMessage("Groups cannot be empty")
 	}
 	for rawGroup := range strings.SplitSeq(groups, ",") {
 		group := strings.TrimSpace(rawGroup)
 		if group == "" {
-			return fmt.Errorf("分组名称不能为空")
+			return common.NewMessage("Group name cannot be empty")
 		}
 		if utf8.RuneCountInString(group) > 64 {
-			return fmt.Errorf("分组名称不能超过 64 个字符: %s", group)
+			return common.NewMessage("Group name cannot exceed 64 characters: {{group}}", map[string]any{"group": group})
 		}
 	}
 	return nil
@@ -620,8 +617,8 @@ func RefreshCodexChannelCredential(c *gin.Context) {
 
 	oauthKey, ch, err := service.RefreshCodexChannelCredential(ctx, channelId, service.CodexCredentialRefreshOptions{ResetCaches: true})
 	if err != nil {
-		common.SysError("failed to refresh codex channel credential: " + err.Error())
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "刷新凭证失败，请稍后重试"})
+		common.SysError(common.LogText("failed to refresh codex channel credential: %s", err.Error()))
+		common.ApiErrorT(c, "Failed to refresh credentials. Please try again later")
 		return
 	}
 
@@ -656,7 +653,7 @@ func getVertexArrayKeys(keys string) ([]string, []int, error) {
 	var keyArray []any
 	err := common.Unmarshal([]byte(keys), &keyArray)
 	if err != nil {
-		return nil, nil, fmt.Errorf("批量添加 Vertex AI 必须使用标准的JsonArray格式，例如[{key1}, {key2}...]，请检查输入: %w", err)
+		return nil, nil, common.NewMessage("Batch-adding Vertex AI keys requires a JSON array, for example {{example}}. Check the input: {{error}}", map[string]any{"example": "[{key1}, {key2}...]", "error": err.Error()})
 	}
 	cleanKeys := make([]string, 0, len(keyArray))
 	inputIndices := make([]int, 0, len(keyArray))
@@ -666,9 +663,9 @@ func getVertexArrayKeys(keys string) ([]string, []int, error) {
 		case string:
 			keyStr = strings.TrimSpace(v)
 		default:
-			bytes, err := json.Marshal(v)
+			bytes, err := common.Marshal(v)
 			if err != nil {
-				return nil, nil, fmt.Errorf("Vertex AI key JSON 编码失败: %w", err)
+				return nil, nil, common.NewMessage("Failed to encode Vertex AI key JSON: {{error}}", map[string]any{"error": err.Error()})
 			}
 			keyStr = string(bytes)
 		}
@@ -678,7 +675,7 @@ func getVertexArrayKeys(keys string) ([]string, []int, error) {
 		}
 	}
 	if len(cleanKeys) == 0 {
-		return nil, nil, fmt.Errorf("批量添加 Vertex AI 的 keys 不能为空")
+		return nil, nil, common.NewMessage("Vertex AI keys for batch adding cannot be empty")
 	}
 	return cleanKeys, inputIndices, nil
 }
@@ -692,11 +689,19 @@ func AddChannel(c *gin.Context) {
 	}
 
 	// 使用统一的校验函数
+	if addChannelRequest.Channel != nil {
+		if err := validateSub2Save(addChannelRequest.Channel, nil); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	}
 	if err := validateChannel(addChannelRequest.Channel, true); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		common.ApiError(c, err)
+		return
+	}
+	// eflow: a routing table sent by the editor is stamped and dual-written.
+	if err := applyChannelRoutingSave(addChannelRequest.Channel, nil, c.GetInt("id")); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 
@@ -712,10 +717,7 @@ func AddChannel(c *gin.Context) {
 		if addChannelRequest.Channel.Type == constant.ChannelTypeVertexAi && addChannelRequest.Channel.GetOtherSettings().VertexKeyType != dto.VertexKeyTypeAPIKey {
 			array, indices, err := getVertexArrayKeys(addChannelRequest.Channel.Key)
 			if err != nil {
-				c.JSON(http.StatusOK, gin.H{
-					"success": false,
-					"message": err.Error(),
-				})
+				common.ApiError(c, err)
 				return
 			}
 			addChannelRequest.Channel.ChannelInfo.MultiKeySize = len(array)
@@ -740,10 +742,7 @@ func AddChannel(c *gin.Context) {
 			// multi json
 			keys, inputIndices, err = getVertexArrayKeys(addChannelRequest.Channel.Key)
 			if err != nil {
-				c.JSON(http.StatusOK, gin.H{
-					"success": false,
-					"message": err.Error(),
-				})
+				common.ApiError(c, err)
 				return
 			}
 		} else {
@@ -756,10 +755,7 @@ func AddChannel(c *gin.Context) {
 		keys = []string{addChannelRequest.Channel.Key}
 		inputIndices = []int{0}
 	default:
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "不支持的添加模式",
-		})
+		common.ApiErrorT(c, "Unsupported add mode")
 		return
 	}
 
@@ -769,16 +765,17 @@ func AddChannel(c *gin.Context) {
 		if key == "" {
 			continue
 		}
-		localChannel := addChannelRequest.Channel
+		localChannel := *addChannelRequest.Channel
 		localChannel.Key = key
 		if addChannelRequest.BatchAddSetKeyPrefix2Name && len(keys) > 1 {
-			keyPrefix := localChannel.Key
-			if len(localChannel.Key) > 8 {
-				keyPrefix = localChannel.Key[:8]
+			// eflow: 短密钥用序号代替，不把整个密钥写进渠道名
+			keyPrefix := channelKeyPrefix(key, 8)
+			if keyPrefix == "" {
+				keyPrefix = fmt.Sprintf("#%d", i+1)
 			}
 			localChannel.Name = fmt.Sprintf("%s %s", localChannel.Name, keyPrefix)
 		}
-		channels = append(channels, *localChannel)
+		channels = append(channels, localChannel)
 		if addChannelRequest.Mode == "multi_to_single" {
 			channelInputIndices = append(channelInputIndices, inputIndices)
 		} else {
@@ -874,10 +871,7 @@ func DisableTagChannels(c *gin.Context) {
 	channelTag := ChannelTag{}
 	err := c.ShouldBindJSON(&channelTag)
 	if err != nil || channelTag.Tag == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "参数错误",
-		})
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	err = model.DisableChannelByTag(channelTag.Tag)
@@ -897,10 +891,7 @@ func EnableTagChannels(c *gin.Context) {
 	channelTag := ChannelTag{}
 	err := c.ShouldBindJSON(&channelTag)
 	if err != nil || channelTag.Tag == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "参数错误",
-		})
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	err = model.EnableChannelByTag(channelTag.Tag)
@@ -920,17 +911,11 @@ func EditTagChannels(c *gin.Context) {
 	channelTag := ChannelTag{}
 	err := c.ShouldBindJSON(&channelTag)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "参数错误",
-		})
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if channelTag.Tag == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "tag不能为空",
-		})
+		common.ApiErrorT(c, "Tag cannot be empty")
 		return
 	}
 	if channelTag.Groups != nil && strings.TrimSpace(*channelTag.Groups) != "" {
@@ -945,10 +930,7 @@ func EditTagChannels(c *gin.Context) {
 	if channelTag.ParamOverride != nil {
 		trimmed := strings.TrimSpace(*channelTag.ParamOverride)
 		if trimmed != "" && !json.Valid([]byte(trimmed)) {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "参数覆盖必须是合法的 JSON 格式",
-			})
+			common.ApiErrorT(c, "Parameter override must be valid JSON format")
 			return
 		}
 		channelTag.ParamOverride = common.GetPointer[string](trimmed)
@@ -956,20 +938,14 @@ func EditTagChannels(c *gin.Context) {
 	if channelTag.HeaderOverride != nil {
 		trimmed := strings.TrimSpace(*channelTag.HeaderOverride)
 		if trimmed != "" && !json.Valid([]byte(trimmed)) {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "请求头覆盖必须是合法的 JSON 格式",
-			})
+			common.ApiErrorT(c, "Header override must be valid JSON format")
 			return
 		}
 		channelTag.HeaderOverride = common.GetPointer[string](trimmed)
 	}
 	baseURL, err := normalizeTagBaseURL(channelTag.BaseURL)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		common.ApiError(c, err)
 		return
 	}
 	// eflow: 按标签改地址或请求头覆盖与单渠道更新一样属于敏感写入：带范围的访问令牌
@@ -1007,10 +983,7 @@ func DeleteChannelBatch(c *gin.Context) {
 	channelBatch := ChannelBatch{}
 	err := c.ShouldBindJSON(&channelBatch)
 	if err != nil || len(channelBatch.Ids) == 0 {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "参数错误",
-		})
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	err = model.BatchDeleteChannels(channelBatch.Ids)
@@ -1056,19 +1029,23 @@ func UpdateChannel(c *gin.Context) {
 
 	// 使用统一的校验函数
 	if err := validateChannel(&channel.Channel, false); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		common.ApiError(c, err)
 		return
 	}
 	// Preserve existing ChannelInfo to ensure multi-key channels keep correct state even if the client does not send ChannelInfo in the request.
 	originChannel, err := model.GetChannelById(channel.Id, true)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		common.ApiError(c, err)
+		return
+	}
+	// eflow: a routing table sent by the editor is stamped when it changed and
+	// the legacy routing fields are dual-written.
+	if err := validateSub2Save(&channel.Channel, originChannel); err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := applyChannelRoutingSave(&channel.Channel, originChannel, c.GetInt("id")); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 	originProxy := originChannel.GetSetting().Proxy
@@ -1145,10 +1122,7 @@ func UpdateChannel(c *gin.Context) {
 					if strings.HasPrefix(strings.TrimSpace(channel.Key), "[") {
 						array, _, err := getVertexArrayKeys(channel.Key)
 						if err != nil {
-							c.JSON(http.StatusOK, gin.H{
-								"success": false,
-								"message": "追加密钥解析失败: " + err.Error(),
-							})
+							common.ApiErrorT(c, "Failed to parse appended keys: {{error}}", map[string]any{"error": err.Error()})
 							return
 						}
 						newKeys = array
@@ -1227,7 +1201,7 @@ func FetchModels(c *gin.Context) {
 
 	var channel *model.Channel
 	var err error
-	if req.ChannelID > 0 || (req.Type == constant.ChannelTypeCustom && req.AdvancedCustom != nil) {
+	if req.ChannelID > 0 || (req.Type == constant.ChannelTypeCustom && req.ChannelRouting != nil) {
 		channel, err = buildAdvancedCustomModelPreviewChannel(req)
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
@@ -1250,7 +1224,7 @@ func FetchModels(c *gin.Context) {
 	}
 	models, err := fetchChannelUpstreamModelIDs(channel)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": fmt.Sprintf("获取模型列表失败: %s", err.Error())})
+		common.ApiErrorT(c, "Failed to fetch models: {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -1260,15 +1234,16 @@ func FetchModels(c *gin.Context) {
 	})
 }
 
-// fetchModelsRequest is also used by the Advanced Custom editor when it
-// previews a model-list route before saving the channel. Pointer fields keep
-// omitted values distinguishable from explicitly empty overrides.
+// fetchModelsRequest is also used by the routing editor of Custom channels
+// when it previews a model-list route before saving the channel
+// (channel_routing is the edited table as JSON). Pointer fields keep omitted
+// values distinguishable from explicitly empty overrides.
 type fetchModelsRequest struct {
 	BaseURL        *string `json:"base_url"`
 	Type           int     `json:"type"`
 	Key            string  `json:"key"`
 	ChannelID      int     `json:"channel_id"`
-	AdvancedCustom *string `json:"advanced_custom"`
+	ChannelRouting *string `json:"channel_routing"`
 	HeaderOverride *string `json:"header_override"`
 	Proxy          *string `json:"proxy"`
 }
@@ -1286,7 +1261,7 @@ func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Chan
 		channel = saved
 	} else {
 		if req.Type != constant.ChannelTypeCustom {
-			return nil, fmt.Errorf("channel type must be Custom for advanced_custom preview")
+			return nil, fmt.Errorf("channel type must be Custom for a routing preview")
 		}
 		baseURL := ""
 		if req.BaseURL != nil {
@@ -1311,24 +1286,26 @@ func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Chan
 		channel.Key = strings.Split(key, "\n")[0]
 	}
 
-	settings := channel.GetOtherSettings()
-	if req.AdvancedCustom != nil {
-		rawConfig := strings.TrimSpace(*req.AdvancedCustom)
-		if rawConfig == "" {
-			return nil, fmt.Errorf("advanced_custom is required")
+	if req.ChannelRouting != nil {
+		rawRouting := strings.TrimSpace(*req.ChannelRouting)
+		if rawRouting == "" {
+			return nil, fmt.Errorf("channel_routing is required")
 		}
-		var config dto.AdvancedCustomConfig
-		if err := common.UnmarshalJsonStr(rawConfig, &config); err != nil {
-			return nil, fmt.Errorf("advanced_custom 格式错误: %w", err)
+		routing := &dto.ChannelRouting{}
+		if err := common.UnmarshalJsonStr(rawRouting, routing); err != nil {
+			return nil, common.NewMessage("Invalid channel settings format: {{error}}", map[string]any{"error": err.Error()})
 		}
-		if err := config.Validate(); err != nil {
-			return nil, fmt.Errorf("Advanced Custom 路由配置错误: %w", err)
+		if err := routing.Validate(channel.Type); err != nil {
+			return nil, common.NewMessage("Invalid channel settings format: {{error}}", map[string]any{"error": err.Error()})
 		}
-		settings.AdvancedCustom = &config
+		next, err := dto.SetChannelRoutingJSON(channel.OtherSettings, routing)
+		if err != nil {
+			return nil, common.NewMessage("Invalid channel settings format: {{error}}", map[string]any{"error": err.Error()})
+		}
+		channel.OtherSettings = next
 	} else if req.ChannelID <= 0 {
-		return nil, fmt.Errorf("advanced_custom is required")
+		return nil, fmt.Errorf("channel_routing is required")
 	}
-	channel.SetOtherSettings(settings)
 
 	if req.HeaderOverride != nil {
 		rawHeaderOverride := strings.TrimSpace(*req.HeaderOverride)
@@ -1349,7 +1326,7 @@ func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Chan
 	// persisted previews and unsaved editor previews aligned for Advanced
 	// Custom route, transport, and management-sync constraints.
 	if err := validateChannel(channel, false); err != nil {
-		return nil, fmt.Errorf("渠道设置错误: %w", err)
+		return nil, common.NewMessage("Channel settings error: {{error}}", map[string]any{"error": err.Error()})
 	}
 	return channel, nil
 }
@@ -1358,10 +1335,7 @@ func BatchSetChannelTag(c *gin.Context) {
 	channelBatch := ChannelBatch{}
 	err := c.ShouldBindJSON(&channelBatch)
 	if err != nil || len(channelBatch.Ids) == 0 {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "参数错误",
-		})
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	err = model.BatchSetChannelTag(channelBatch.Ids, channelBatch.Tag)
@@ -1381,10 +1355,7 @@ func BatchSetChannelTag(c *gin.Context) {
 func GetTagModels(c *gin.Context) {
 	tag := c.Query("tag")
 	if tag == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": "tag不能为空",
-		})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Tag cannot be empty"))
 		return
 	}
 
@@ -1423,7 +1394,7 @@ func GetTagModels(c *gin.Context) {
 // POST /api/channel/copy/:id
 // Optional query params:
 //
-//	suffix         - string appended to the original name (default "_复制")
+//	suffix         - string appended to the original name (default "_copy")
 //	reset_balance  - bool, when true will reset balance & used_quota to 0 (default true)
 func CopyChannel(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
@@ -1432,7 +1403,7 @@ func CopyChannel(c *gin.Context) {
 		return
 	}
 
-	suffix := c.DefaultQuery("suffix", "_复制")
+	suffix := c.DefaultQuery("suffix", "_copy")
 	resetBalance := true
 	if rbStr := c.DefaultQuery("reset_balance", "true"); rbStr != "" {
 		if v, err := strconv.ParseBool(rbStr); err == nil {
@@ -1443,8 +1414,8 @@ func CopyChannel(c *gin.Context) {
 	// fetch original channel with key
 	origin, err := model.GetChannelById(id, true)
 	if err != nil {
-		common.SysError("failed to get channel by id: " + err.Error())
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取渠道信息失败，请稍后重试"})
+		common.SysError(common.LogText("failed to get channel by id: %s", err.Error()))
+		common.ApiErrorT(c, "Failed to fetch channel. Please try again later")
 		return
 	}
 
@@ -1462,8 +1433,8 @@ func CopyChannel(c *gin.Context) {
 
 	// insert
 	if err := clone.Insert(); err != nil {
-		common.SysError("failed to clone channel: " + err.Error())
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "复制渠道失败，请稍后重试"})
+		common.SysError(common.LogText("failed to clone channel: %s", err.Error()))
+		common.ApiErrorT(c, "Failed to copy channel. Please try again later")
 		return
 	}
 	model.InitChannelCache()
@@ -1499,7 +1470,16 @@ type KeyStatus struct {
 	Status       int    `json:"status"` // 1: enabled, 2: disabled
 	DisabledTime int64  `json:"disabled_time,omitempty"`
 	Reason       string `json:"reason,omitempty"`
-	KeyPreview   string `json:"key_preview"` // first 10 chars of key for identification
+	KeyPreview   string `json:"key_preview"` // first 10 chars of a long key, **** for a short one
+}
+
+// channelKeyPrefix returns the first n bytes of key for identification, or ""
+// when that would reveal more than half of it.
+func channelKeyPrefix(key string, n int) string {
+	if len(key) < 2*n || !utf8.ValidString(key[:n]) {
+		return ""
+	}
+	return key[:n]
 }
 
 // ManageMultiKeys handles multi-key management operations
@@ -1540,18 +1520,12 @@ func ManageMultiKeys(c *gin.Context) {
 
 	channel, err := model.GetChannelById(request.ChannelId, true)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "渠道不存在",
-		})
+		common.ApiErrorT(c, "Channel does not exist")
 		return
 	}
 
 	if !channel.ChannelInfo.IsMultiKey {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "该渠道不是多密钥模式",
-		})
+		common.ApiErrorT(c, "This channel is not in multi-key mode")
 		return
 	}
 
@@ -1604,10 +1578,9 @@ func ManageMultiKeys(c *gin.Context) {
 				}
 			}
 
-			// Create key preview (first 10 chars)
-			keyPreview := key
-			if len(key) > 10 {
-				keyPreview = key[:10] + "..."
+			keyPreview := "****"
+			if prefix := channelKeyPrefix(key, 10); prefix != "" {
+				keyPreview = prefix + "..."
 			}
 
 			allKeyStatusList = append(allKeyStatusList, KeyStatus{
@@ -1669,19 +1642,13 @@ func ManageMultiKeys(c *gin.Context) {
 
 	case "disable_key":
 		if request.KeyIndex == nil {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "未指定要禁用的密钥索引",
-			})
+			common.ApiErrorT(c, "No key index specified to disable")
 			return
 		}
 
 		keyIndex := *request.KeyIndex
 		if keyIndex < 0 || keyIndex >= channel.ChannelInfo.MultiKeySize {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "密钥索引超出范围",
-			})
+			common.ApiErrorT(c, "Key index out of range")
 			return
 		}
 
@@ -1704,27 +1671,18 @@ func ManageMultiKeys(c *gin.Context) {
 		}
 
 		model.InitChannelCache()
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": "密钥已禁用",
-		})
+		common.ApiSuccessT(c, "Key disabled", nil)
 		return
 
 	case "enable_key":
 		if request.KeyIndex == nil {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "未指定要启用的密钥索引",
-			})
+			common.ApiErrorT(c, "No key index specified to enable")
 			return
 		}
 
 		keyIndex := *request.KeyIndex
 		if keyIndex < 0 || keyIndex >= channel.ChannelInfo.MultiKeySize {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "密钥索引超出范围",
-			})
+			common.ApiErrorT(c, "Key index out of range")
 			return
 		}
 
@@ -1747,10 +1705,7 @@ func ManageMultiKeys(c *gin.Context) {
 		}
 
 		model.InitChannelCache()
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": "密钥已启用",
-		})
+		common.ApiSuccessT(c, "Key enabled", nil)
 		return
 
 	case "enable_all_keys":
@@ -1778,10 +1733,7 @@ func ManageMultiKeys(c *gin.Context) {
 		}
 
 		model.InitChannelCache()
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": fmt.Sprintf("已启用 %d 个密钥", enabledCount),
-		})
+		common.ApiSuccessT(c, "Enabled {{count}} keys", nil, map[string]any{"count": enabledCount})
 		return
 
 	case "disable_all_keys":
@@ -1811,10 +1763,7 @@ func ManageMultiKeys(c *gin.Context) {
 		}
 
 		if disabledCount == 0 {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "没有可禁用的密钥",
-			})
+			common.ApiErrorT(c, "No keys to disable")
 			return
 		}
 
@@ -1835,27 +1784,18 @@ func ManageMultiKeys(c *gin.Context) {
 		}
 
 		model.InitChannelCache()
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": fmt.Sprintf("已禁用 %d 个密钥", disabledCount),
-		})
+		common.ApiSuccessT(c, "Disabled {{count}} keys", nil, map[string]any{"count": disabledCount})
 		return
 
 	case "delete_key":
 		if request.KeyIndex == nil {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "未指定要删除的密钥索引",
-			})
+			common.ApiErrorT(c, "No key index specified to delete")
 			return
 		}
 
 		keyIndex := *request.KeyIndex
 		if keyIndex < 0 || keyIndex >= channel.ChannelInfo.MultiKeySize {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "密钥索引超出范围",
-			})
+			common.ApiErrorT(c, "Key index out of range")
 			return
 		}
 
@@ -1894,10 +1834,7 @@ func ManageMultiKeys(c *gin.Context) {
 		}
 
 		if len(remainingKeys) == 0 {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "不能删除最后一个密钥",
-			})
+			common.ApiErrorT(c, "Cannot delete the last key")
 			return
 		}
 
@@ -1915,10 +1852,7 @@ func ManageMultiKeys(c *gin.Context) {
 		}
 
 		model.InitChannelCache()
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": "密钥已删除",
-		})
+		common.ApiSuccessT(c, "Key deleted", nil)
 		return
 
 	case "delete_disabled_keys":
@@ -1962,10 +1896,7 @@ func ManageMultiKeys(c *gin.Context) {
 		}
 
 		if deletedCount == 0 {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "没有需要删除的自动禁用密钥",
-			})
+			common.ApiErrorT(c, "No auto-disabled keys to delete")
 			return
 		}
 
@@ -1983,18 +1914,11 @@ func ManageMultiKeys(c *gin.Context) {
 		}
 
 		model.InitChannelCache()
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"message": fmt.Sprintf("已删除 %d 个自动禁用的密钥", deletedCount),
-			"data":    deletedCount,
-		})
+		common.ApiSuccessT(c, "Deleted {{count}} auto-disabled keys", deletedCount, map[string]any{"count": deletedCount})
 		return
 
 	default:
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "不支持的操作",
-		})
+		common.ApiErrorT(c, "Unsupported operation")
 		return
 	}
 }
@@ -2243,10 +2167,7 @@ func OllamaVersion(c *gin.Context) {
 	key := strings.Split(channel.Key, "\n")[0]
 	version, err := ollama.FetchOllamaVersion(baseURL, key)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": fmt.Sprintf("获取Ollama版本失败: %s", err.Error()),
-		})
+		common.ApiErrorT(c, "Failed to fetch Ollama version: {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
 

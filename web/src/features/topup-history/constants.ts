@@ -19,7 +19,7 @@ const TOPUP_STATUS_BADGE: Record<string, { label: string; className: string }> =
         'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400',
     },
     pending: {
-      label: 'Pending',
+      label: 'Awaiting payment',
       className:
         'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400',
     },
@@ -44,15 +44,30 @@ export function getTopupStatusBadge(status: string): {
   )
 }
 
-const PAYMENT_METHOD_LABELS: Record<string, string> = {
-  stripe: 'Stripe',
-  creem: 'Creem',
-  waffo: 'Waffo',
-  alipay: 'Alipay',
-  wxpay: 'WeChat Pay',
-}
-
-export function getPaymentMethodLabel(method: string | undefined): string {
-  if (!method) return '—'
-  return PAYMENT_METHOD_LABELS[method] ?? method
+/** 品牌名不翻译；未知方式原样显示 */
+export function getPaymentMethodLabel(
+  method: string | undefined,
+  t: (key: string) => string
+): string {
+  switch (method) {
+    case undefined:
+    case '':
+      return '—'
+    case 'alipay':
+      return t('Alipay')
+    case 'wxpay':
+      return t('WeChat Pay')
+    case 'balance':
+      return t('Balance')
+    case 'stripe':
+      return 'Stripe'
+    case 'creem':
+      return 'Creem'
+    case 'waffo':
+      return 'Waffo'
+    case 'waffo_pancake':
+      return 'Waffo Pancake'
+    default:
+      return method
+  }
 }

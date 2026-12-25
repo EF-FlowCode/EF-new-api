@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"eflow.local/new-api/common"
-	"eflow.local/new-api/i18n"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/service/attachment"
 	"eflow.local/new-api/setting"
@@ -56,7 +55,7 @@ func UploadTicketAttachment(c *gin.Context) {
 	}
 	userId := c.GetInt("id")
 	if userId <= 0 {
-		common.ApiErrorI18n(c, i18n.MsgForbidden)
+		common.ApiErrorT(c, "Forbidden")
 		return
 	}
 
@@ -109,44 +108,11 @@ func UploadTicketAttachment(c *gin.Context) {
 		return
 	}
 
-	// storedName = uuid + "." + ext；所有客户端输入都不进入路径。
-	storedName := uuid.NewString()
-	if result.Ext != "" {
-		storedName += "." + result.Ext
-	}
-	// 本地存储按年月分目录，减少单目录文件数。云存储同样适用（无额外费用且方便审计）。
-	now := time.Now().UTC()
-	key := path.Join(fmt.Sprintf("%04d", now.Year()), fmt.Sprintf("%02d", now.Month()), storedName)
-
-	// 边写盘边算 sha256，存 DB 便于去重与校验。
-	hasher := sha256.New()
-	teeReader := io.TeeReader(combined, hasher)
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
-	defer cancel()
-	if err := storage.Put(ctx, key, teeReader, fileHeader.Size, result.DetectedMime); err != nil {
+	record, err := storeTicketAttachment(c.Request.Context(), storage, result, combined, fileHeader.Size, userId)
+	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-
-	record := &model.TicketAttachment{
-		TicketId:    0,
-		MessageId:   0,
-		UserId:      userId,
-		FileName:    result.SafeName,
-		StoredName:  storedName,
-		MimeType:    result.DetectedMime,
-		Size:        fileHeader.Size,
-		StorageType: storage.Kind(),
-		StorageKey:  key,
-		Sha256:      hex.EncodeToString(hasher.Sum(nil)),
-	}
-	if err := model.CreateTicketAttachment(record); err != nil {
-		// 失败时尽量回滚文件，避免遗留孤儿。
-		_ = storage.Delete(context.Background(), key)
-		common.ApiError(c, err)
-		return
-	}
-
 	common.ApiSuccess(c, uploadAttachmentResponse{
 		Id:          record.Id,
 		FileName:    record.FileName,
@@ -159,6 +125,45 @@ func UploadTicketAttachment(c *gin.Context) {
 	})
 }
 
+func storeTicketAttachment(parent context.Context, storage attachment.Storage, result *attachment.CheckResult, combined io.Reader, size int64, userId int) (*model.TicketAttachment, error) {
+	// storedName = uuid + "." + ext；所有客户端输入都不进入路径。
+	storedName := uuid.NewString()
+	if result.Ext != "" {
+		storedName += "." + result.Ext
+	}
+	// 本地存储按年月分目录，减少单目录文件数。云存储同样适用（无额外费用且方便审计）。
+	now := time.Now().UTC()
+	key := path.Join(fmt.Sprintf("%04d", now.Year()), fmt.Sprintf("%02d", now.Month()), storedName)
+
+	// 边写盘边算 sha256，存 DB 便于去重与校验。
+	hasher := sha256.New()
+	teeReader := io.TeeReader(combined, hasher)
+	ctx, cancel := context.WithTimeout(parent, 5*time.Minute)
+	defer cancel()
+	if err := storage.Put(ctx, key, teeReader, size, result.DetectedMime); err != nil {
+		return nil, err
+	}
+
+	record := &model.TicketAttachment{
+		TicketId:    0,
+		MessageId:   0,
+		UserId:      userId,
+		FileName:    result.SafeName,
+		StoredName:  storedName,
+		MimeType:    result.DetectedMime,
+		Size:        size,
+		StorageType: storage.Kind(),
+		StorageKey:  key,
+		Sha256:      hex.EncodeToString(hasher.Sum(nil)),
+	}
+	if err := model.CreateTicketAttachment(record); err != nil {
+		// 失败时尽量回滚文件，避免遗留孤儿。
+		_ = storage.Delete(context.Background(), key)
+		return nil, err
+	}
+	return record, nil
+}
+
 // DeleteTicketAttachment 撤回尚未绑定到消息的附件（仅上传者本人）。
 // 已绑定的附件不允许删除，避免破坏工单消息完整性。
 func DeleteTicketAttachment(c *gin.Context) {
@@ -166,7 +171,7 @@ func DeleteTicketAttachment(c *gin.Context) {
 	userId := c.GetInt("id")
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil || id <= 0 {
-		common.ApiErrorI18n(c, i18n.MsgInvalidId)
+		common.ApiErrorT(c, "Invalid ID")
 		return
 	}
 	record, err := model.GetTicketAttachmentById(id)
@@ -179,7 +184,7 @@ func DeleteTicketAttachment(c *gin.Context) {
 		return
 	}
 	if record.UserId != userId {
-		common.ApiErrorI18n(c, i18n.MsgForbidden)
+		common.ApiErrorT(c, "Forbidden")
 		return
 	}
 	if record.MessageId != 0 {
@@ -215,7 +220,7 @@ func DownloadTicketAttachment(c *gin.Context) {
 	attachmentSettings := setting.GetTicketAttachmentSettings()
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil || id <= 0 {
-		common.ApiErrorI18n(c, i18n.MsgInvalidId)
+		common.ApiErrorT(c, "Invalid ID")
 		return
 	}
 	record, err := model.GetTicketAttachmentById(id)
@@ -229,7 +234,7 @@ func DownloadTicketAttachment(c *gin.Context) {
 	}
 
 	if !canAccessAttachment(c, record) {
-		common.ApiErrorI18n(c, i18n.MsgForbidden)
+		common.ApiErrorT(c, "Forbidden")
 		return
 	}
 

@@ -16,7 +16,6 @@ import {
   Trash2,
   RefreshCw,
   Loader2,
-  Route,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
@@ -43,10 +42,10 @@ import {
   handleToggleChannelStatus,
   isChannelEnabled,
   isMultiKeyChannel,
-  supportsProtocolRouting,
 } from '../lib'
 import type { Channel } from '../types'
 import { useChannels } from './channels-provider'
+import { Sub2Dialog } from './sub2-dialog'
 
 interface DataTableRowActionsProps {
   row: Row<Channel>
@@ -57,6 +56,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const channel = row.original
   const { setOpen, setCurrentRow, upstream } = useChannels()
   const queryClient = useQueryClient()
+  const [sub2, setSub2] = useState(false)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const [isTesting, setIsTesting] = useState(false)
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
@@ -187,6 +187,12 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             {t('Configuration')}
           </DropdownMenuLabel>
 
+          {[1, 8, 14, 59].includes(channel.type) && (
+            <DropdownMenuItem onSelect={() => setSub2(true)}>
+              Sub2API ·{' '}
+              {channel.type === 59 ? t('Configuration') : t('Preview')}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onClick={handleEdit}>
             {t('Edit')}
             <DropdownMenuShortcut>
@@ -214,20 +220,6 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
               <TestTube size={16} />
             </DropdownMenuShortcut>
           </DropdownMenuItem>
-
-          {supportsProtocolRouting(channel.type) && (
-            <DropdownMenuItem
-              onClick={() => {
-                setCurrentRow(channel)
-                setOpen('channel-protocols')
-              }}
-            >
-              {t('Upstream Protocols')}
-              <DropdownMenuShortcut>
-                <Route size={16} />
-              </DropdownMenuShortcut>
-            </DropdownMenuItem>
-          )}
 
           {/* Query Balance */}
           <DropdownMenuItem onClick={handleQueryBalance}>
@@ -294,6 +286,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         </DropdownMenuContent>
       </DropdownMenu>
 
+      {sub2 && <Sub2Dialog channel={channel} close={() => setSub2(false)} />}
       <ConfirmDialog
         open={deleteConfirmOpen}
         onOpenChange={setDeleteConfirmOpen}

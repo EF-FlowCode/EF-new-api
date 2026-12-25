@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
 import { isMaintenanceError, setMaintenance } from '@/lib/maintenance'
 import { securityProofHeaders } from './secure-verification'
+import { getServerMessage } from './server-error-message'
 
 declare module 'axios' {
   // Keep custom request controls available on every Axios method signature.
@@ -62,6 +63,27 @@ export function getRequestErrorMessage(
 type ApiErrorInterceptorOptions = {
   notifyError?: (message: string) => unknown
   resetAuth?: () => void
+}
+
+/**
+ * eflow: the backend sends web console messages as English source text in
+ * `message_key` plus `message_params`, with `message` rendered for other API
+ * callers. Replace `message` (and the `data` text of payment errors) with the
+ * translation in the interface language so every caller that reads them shows
+ * the console language.
+ */
+export function localizeServerMessage(data: unknown): void {
+  if (!data || typeof data !== 'object') return
+  const body = data as Record<string, unknown>
+  if (typeof body.message_key !== 'string' || !body.message_key) return
+  const text = getServerMessage(body)
+  if (!text) return
+  // Payment endpoints answer {"message": "error", "data": text}.
+  if (body.message === 'error' && typeof body.data === 'string') {
+    body.data = text
+    return
+  }
+  body.message = text
 }
 
 // ============================================================================
@@ -123,6 +145,9 @@ export function installApiErrorInterceptor(
 
   return client.interceptors.response.use(
     (response) => {
+      // eflow: 控制台消息带 message_key 时，message 换成界面语言的译文，
+      // 各处直接读 message 的提示也跟随界面语言。
+      localizeServerMessage(response?.data)
       const skipBusiness = (
         response.config as InternalAxiosRequestConfig & ApiRequestConfig
       ).skipBusinessError
@@ -140,6 +165,7 @@ export function installApiErrorInterceptor(
       return response
     },
     (error) => {
+      localizeServerMessage(error?.response?.data)
       if (isMaintenanceError(error)) {
         setMaintenance(true)
         return Promise.reject(error)

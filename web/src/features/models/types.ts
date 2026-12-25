@@ -144,17 +144,15 @@ export interface GetVendorResponse {
  * Sync diff data
  */
 export interface SyncDiffData {
-  missing?: Array<{
-    model_name: string
-    vendor?: string
-    [key: string]: unknown
-  }>
+  missing?: string[]
+  preview_hash?: string
   conflicts?: Array<{
     model_name: string
     local?: Partial<Model>
     upstream?: Partial<Model>
     fields?: Array<{
       field: string
+      fill?: boolean
       local?: unknown
       upstream?: unknown
     }>
@@ -171,6 +169,7 @@ export interface SyncOverwritePayload {
  * Sync upstream response
  */
 export interface SyncUpstreamResponse {
+  reason?: string
   success: boolean
   message?: string
   data?: {
@@ -197,6 +196,22 @@ export interface MissingModelsResponse {
   success: boolean
   message?: string
   data?: string[]
+}
+
+/** 模型广场排序预览里的一行：全站绝对用量，接口只对 Root 开放。 */
+export type ModelSquareUsage = {
+  model_name: string
+  icon?: string
+  vendor_name?: string
+  vendor_icon?: string
+  requests: number
+  tokens: number
+}
+
+export interface ModelSquareUsageResponse {
+  success: boolean
+  message?: string
+  data?: ModelSquareUsage[]
 }
 
 /**

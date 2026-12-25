@@ -53,11 +53,13 @@ function isWorthKeeping(message: Message, version: MessageVersion): boolean {
 
 /**
  * Start a new answer on an assistant message, keeping earlier answers as
- * versions the user can switch back to.
+ * versions the user can switch back to. `parentId` is the user message
+ * version the new answer replies to.
  */
 export function appendRegeneratedVersion(
   message: Message,
-  startedAt: number = Date.now()
+  startedAt: number = Date.now(),
+  parentId?: string
 ): Message {
   const activeIndex = getActiveVersionIndex(message)
   const active = message.versions[activeIndex]
@@ -70,7 +72,7 @@ export function appendRegeneratedVersion(
     active && isWorthKeeping(message, active)
       ? archived
       : archived.filter((_, index) => index !== activeIndex)
-  const versions = [...kept, createMessageVersion('')]
+  const versions = [...kept, createMessageVersion('', parentId)]
 
   return {
     ...withoutAnswerState(message),
@@ -113,4 +115,47 @@ export function switchMessageVersion(message: Message, index: number): Message {
 
 export function canSwitchVersions(message: Message): boolean {
   return message.from === MESSAGE_ROLES.ASSISTANT && message.versions.length > 1
+}
+
+/**
+ * Make `versionId` the shown version of a user message (no-op when it is
+ * already shown or unknown). User versions carry no answer state.
+ */
+export function showUserVersion(message: Message, versionId: string): Message {
+  const index = message.versions.findIndex(
+    (version) => version.id === versionId
+  )
+  if (index === -1 || index === getActiveVersionIndex(message)) return message
+  return { ...message, activeVersion: index }
+}
+
+/**
+ * Drop user message versions that are neither shown nor answered by any
+ * version of `answer` (for example the question of a failed answer that
+ * was replaced). Versions are never dropped while some answer version has no
+ * parent link, because that answer could belong to any of them.
+ */
+export function pruneUnansweredUserVersions(
+  user: Message,
+  answer: Message | undefined
+): Message {
+  if (user.versions.length <= 1) return user
+  const answerVersions = answer?.versions ?? []
+  if (answerVersions.some((version) => version.parentId === undefined)) {
+    return user
+  }
+  const answered = new Set(answerVersions.map((version) => version.parentId))
+  const activeId = user.versions[getActiveVersionIndex(user)]?.id
+  const versions = user.versions.filter(
+    (version) => version.id === activeId || answered.has(version.id)
+  )
+  if (versions.length === user.versions.length) return user
+  return {
+    ...user,
+    versions,
+    activeVersion: Math.max(
+      0,
+      versions.findIndex((version) => version.id === activeId)
+    ),
+  }
 }

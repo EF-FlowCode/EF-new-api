@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"fmt"
 	"net/http"
 
 	"eflow.local/new-api/common"
@@ -18,7 +17,7 @@ func PanicRecover() gin.HandlerFunc {
 // client. Once a response has started (for example an SSE stream) nothing can be
 // appended safely, so the request is only logged and aborted.
 func recoverFromPanic(c *gin.Context, err any) {
-	common.SysLog(fmt.Sprintf("panic detected: %v", err))
+	common.SysLog(common.LogText("panic detected: %v", err))
 	if c.Writer.Written() {
 		c.Abort()
 		return

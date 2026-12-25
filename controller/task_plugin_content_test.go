@@ -1,13 +1,16 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"sync"
 	"testing"
+	"time"
 
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/internal/testconfig"
@@ -36,7 +39,7 @@ func TestPluginVertexStoredContentMySQL(t *testing.T) {
 	require.NoError(t, db.Create(&model.Channel{Id: 41, Type: 41}).Error)
 	require.NoError(t, db.Create(&model.TaskPluginControl{Id: 1, Revision: 1, Enabled: true, FactoryEnabled: true, DisabledFactory: "[]"}).Error)
 	management.Default = management.NewManager(model.SQLTaskPluginStore{DB: func() *gorm.DB { return db }}, map[string]string{"vertex-ai": source})
-	require.NoError(t, management.Default.BindProduction(t.Context(), 41, management.ProductionBindingRequest{Key: "vertex-ai", Version: h.Identity().Version, Factory: true, Enabled: true}))
+	require.NoError(t, management.Default.BindProduction(t.Context(), 41, management.ProductionBindingRequest{Key: "vertex-ai", Version: h.Identity().Version, Enabled: true}))
 	task, err := management.Default.CreatePluginTask(t.Context(), model.Task{TaskID: "public-video", ChannelId: 41, UserId: 7, Platform: "41", Status: model.TaskStatusSuccess, Properties: model.Properties{OriginModelName: h.Meta().Models[0], UpstreamModelName: h.Meta().Models[0]}, PrivateData: model.TaskPrivateData{UpstreamTaskID: base64.RawURLEncoding.EncodeToString([]byte("projects/p/locations/l/publishers/google/models/m/operations/id"))}, Data: []byte(`{"response":{"videos":[{"bytesBase64Encoded":"dmlkZW8=","mimeType":"video/mp4"}]}}`)}, management.TaskVersion{Key: "vertex-ai", Version: h.Identity().Version, Factory: true})
 	require.NoError(t, err)
 	request := func(user int) *httptest.ResponseRecorder {
@@ -71,6 +74,7 @@ func TestPluginHailuoContentFollowsRetrieveLinkMySQL(t *testing.T) {
 	model.DB = db
 	common.MemoryCacheEnabled = false
 	t.Cleanup(func() { model.DB, management.Default, common.MemoryCacheEnabled = oldDB, oldManager, oldCache })
+	t.Cleanup(service.ConfigureTaskContentCacheForTest("", 0)) // 本测试只覆盖直连代下
 	var mu sync.Mutex
 	var ossRequests []string
 	var upstream *httptest.Server
@@ -107,7 +111,7 @@ func TestPluginHailuoContentFollowsRetrieveLinkMySQL(t *testing.T) {
 	require.NoError(t, db.Create(&model.Channel{Id: 35, Type: 35, BaseURL: &baseURL}).Error)
 	require.NoError(t, db.Create(&model.TaskPluginControl{Id: 1, Revision: 1, Enabled: true, FactoryEnabled: true, DisabledFactory: "[]"}).Error)
 	management.Default = management.NewManager(model.SQLTaskPluginStore{DB: func() *gorm.DB { return db }}, map[string]string{"hailuo": source})
-	require.NoError(t, management.Default.BindProduction(t.Context(), 35, management.ProductionBindingRequest{Key: "hailuo", Version: h.Identity().Version, Factory: true, Enabled: true}))
+	require.NoError(t, management.Default.BindProduction(t.Context(), 35, management.ProductionBindingRequest{Key: "hailuo", Version: h.Identity().Version, Enabled: true}))
 	for taskID, fileID := range map[string]string{"hailuo-video": "file-1", "hailuo-login-fail": "login-fail"} {
 		_, err = management.Default.CreatePluginTask(t.Context(), model.Task{TaskID: taskID, ChannelId: 35, UserId: 7, Platform: "35", Status: model.TaskStatusSuccess, Properties: model.Properties{OriginModelName: "MiniMax-Hailuo-02", UpstreamModelName: "MiniMax-Hailuo-02"}, PrivateData: model.TaskPrivateData{UpstreamTaskID: "provider-" + fileID, Key: "provider-key"}, Data: []byte(`{"status":"Success","file_id":"` + fileID + `"}`)}, management.TaskVersion{Key: "hailuo", Version: h.Identity().Version, Factory: true})
 		require.NoError(t, err)
@@ -143,4 +147,91 @@ func TestPluginHailuoContentFollowsRetrieveLinkMySQL(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Equal(t, []string{"GET authorization=", "GET authorization="}, ossRequests)
+}
+
+// eflow: a slow provider that keeps sending must not be cut off by a fixed
+// total deadline (seedance at ~90 KB/s was truncated at 60s, losing the MP4
+// moov box); a provider that stalls must surface as a failed transfer, never
+// as a short body that ends cleanly.
+func TestPluginContentIdleTimeoutMySQL(t *testing.T) {
+	db := testdb.OpenMySQL8(t, &model.Task{}, &model.Channel{}, &model.TaskPlugin{}, &model.TaskPluginControl{}, &model.TaskPluginShadowBinding{}, &model.TaskPluginProductionBinding{}, &model.TaskPluginSourceSnapshot{}, &model.TaskPluginTaskReference{})
+	oldDB, oldManager, oldCache := model.DB, management.Default, common.MemoryCacheEnabled
+	oldIdle, oldTotal := taskPluginContentIdleTimeout, taskPluginContentTotalTimeout
+	model.DB = db
+	common.MemoryCacheEnabled = false
+	taskPluginContentIdleTimeout, taskPluginContentTotalTimeout = 150*time.Millisecond, 10*time.Second
+	t.Cleanup(service.ConfigureTaskContentCacheForTest("", 0)) // 本测试只覆盖直连代下
+	t.Cleanup(func() {
+		model.DB, management.Default, common.MemoryCacheEnabled = oldDB, oldManager, oldCache
+		taskPluginContentIdleTimeout, taskPluginContentTotalTimeout = oldIdle, oldTotal
+	})
+	const chunk, chunks = 1000, 6
+	var upstream *httptest.Server
+	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/files/retrieve":
+			_, _ = w.Write([]byte(`{"file":{"download_url":"` + upstream.URL + `/oss/` + r.URL.Query().Get("file_id") + `.mp4"},"base_resp":{"status_code":0}}`))
+		case "/oss/steady.mp4", "/oss/stall.mp4":
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("Content-Length", fmt.Sprint(chunk*chunks))
+			for i := 0; i < chunks; i++ {
+				if r.URL.Path == "/oss/stall.mp4" && i == 2 {
+					time.Sleep(600 * time.Millisecond) // longer than the idle timeout
+				} else if i > 0 {
+					time.Sleep(60 * time.Millisecond) // total 300ms+ > idle, but never idle
+				}
+				if _, err := w.Write(bytes.Repeat([]byte{byte('a' + i)}, chunk)); err != nil {
+					return
+				}
+				w.(http.Flusher).Flush()
+			}
+		default:
+			t.Errorf("unexpected upstream request %s", r.URL.Path)
+		}
+	}))
+	defer upstream.Close()
+	u, err := url.Parse(upstream.URL)
+	require.NoError(t, err)
+	testconfig.Set(t, "fetch_setting", map[string]string{"enable_ssrf_protection": "true", "allow_private_ip": "true", "ip_filter_mode": "true", "ip_list": `["127.0.0.1/32"]`, "allowed_ports": fmt.Sprintf(`[%q]`, u.Port())})
+	service.InitHttpClient()
+
+	source, err := plugins.Source("hailuo")
+	require.NoError(t, err)
+	h, err := host.Compile(source)
+	require.NoError(t, err)
+	baseURL := upstream.URL
+	require.NoError(t, db.Create(&model.Channel{Id: 35, Type: 35, BaseURL: &baseURL}).Error)
+	require.NoError(t, db.Create(&model.TaskPluginControl{Id: 1, Revision: 1, Enabled: true, FactoryEnabled: true, DisabledFactory: "[]"}).Error)
+	management.Default = management.NewManager(model.SQLTaskPluginStore{DB: func() *gorm.DB { return db }}, map[string]string{"hailuo": source})
+	require.NoError(t, management.Default.BindProduction(t.Context(), 35, management.ProductionBindingRequest{Key: "hailuo", Version: h.Identity().Version, Enabled: true}))
+	for _, fileID := range []string{"steady", "stall"} {
+		_, err = management.Default.CreatePluginTask(t.Context(), model.Task{TaskID: "hailuo-" + fileID, ChannelId: 35, UserId: 7, Platform: "35", Status: model.TaskStatusSuccess, Properties: model.Properties{OriginModelName: "MiniMax-Hailuo-02", UpstreamModelName: "MiniMax-Hailuo-02"}, PrivateData: model.TaskPrivateData{UpstreamTaskID: "provider-" + fileID, Key: "provider-key"}, Data: []byte(`{"status":"Success","file_id":"` + fileID + `"}`)}, management.TaskVersion{Key: "hailuo", Version: h.Identity().Version, Factory: true})
+		require.NoError(t, err)
+	}
+
+	// A real server, so the abort path can hijack and close the connection.
+	engine := gin.New()
+	engine.GET("/v1/videos/:task_id/content", func(c *gin.Context) {
+		c.Set("id", 7)
+		VideoProxy(c)
+	})
+	site := httptest.NewServer(engine)
+	defer site.Close()
+
+	resp, err := http.Get(site.URL + "/v1/videos/hailuo-steady/content")
+	require.NoError(t, err)
+	body, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, fmt.Sprint(chunk*chunks), resp.Header.Get("Content-Length"))
+	assert.Len(t, body, chunk*chunks)
+
+	resp, err = http.Get(site.URL + "/v1/videos/hailuo-stall/content")
+	require.NoError(t, err)
+	body, err = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Error(t, err, "a stalled provider must not end as a clean short body")
+	assert.Less(t, len(body), chunk*chunks)
 }

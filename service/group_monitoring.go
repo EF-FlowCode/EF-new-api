@@ -33,8 +33,8 @@ var (
 )
 
 func StartGroupMonitoringAggregation() {
-	common.GroupMonitoringHook = func(group string, channelId int, isSuccess bool, promptTokens, cacheTokens, useTimeMs, frtMs int, modelName string, statusCode int, content string) {
-		RecordMonitoringMetric(group, channelId, isSuccess, promptTokens, cacheTokens, useTimeMs, frtMs, modelName, statusCode, content)
+	common.GroupMonitoringHook = func(group string, channelId int, isSuccess bool, promptTokens, cacheTokens, useTimeMs, frtMs int, modelName string, statusCode int, content string, interruptedAfterOutput bool) {
+		recordMonitoringMetric(group, channelId, isSuccess, promptTokens, cacheTokens, useTimeMs, frtMs, modelName, statusCode, content, interruptedAfterOutput)
 	}
 	refreshMonitoredGroupsCache()
 	if !common.IsMasterNode {
@@ -142,6 +142,9 @@ type bucketData struct {
 	RespCount    int64 // 响应时间样本数（全部请求）
 	FRTSumMs     int64
 	FRTCount     int64
+	// InterruptedAfterOutput（eflow）：成功里「已送达后中断、按已交付部分结算」的流条数，
+	// 只计数，不影响可用率。
+	InterruptedAfterOutput int64
 }
 
 type channelKey struct {
@@ -325,6 +328,7 @@ func runRedisAggregation(cfg operation_setting.GroupMonitoringSetting) {
 				agg.RespCount += bd.RespCount
 				agg.FRTSumMs += bd.FRTSumMs
 				agg.FRTCount += bd.FRTCount
+				agg.InterruptedAfterOutput += bd.InterruptedAfterOutput
 			}
 
 			if bucketTs >= cacheStart {
@@ -372,6 +376,7 @@ func runRedisAggregation(cfg operation_setting.GroupMonitoringSetting) {
 		respCount      int64
 		totalFRTMs     int64
 		totalFRTCount  int64
+		interrupted    int64
 		onlineChannels int
 		totalChannels  int
 		lastTestModel  string
@@ -394,8 +399,9 @@ func runRedisAggregation(cfg operation_setting.GroupMonitoringSetting) {
 
 	for ck, avail := range channelAvailData {
 		stat := &model.ChannelMonitoringStat{
-			GroupName: ck.Group,
-			ChannelId: ck.ChannelId,
+			GroupName:              ck.Group,
+			ChannelId:              ck.ChannelId,
+			InterruptedAfterOutput: avail.InterruptedAfterOutput,
 		}
 
 		// eflow: 可用率 = Redis 成功 / (Redis 成功 + logs 过滤后错误)。被排除的错误不进分母。
@@ -441,6 +447,7 @@ func runRedisAggregation(cfg operation_setting.GroupMonitoringSetting) {
 		ga.respCount += avail.RespCount
 		ga.totalFRTMs += avail.FRTSumMs
 		ga.totalFRTCount += avail.FRTCount
+		ga.interrupted += avail.InterruptedAfterOutput
 		ga.totalChannels++
 		if stat.IsOnline {
 			ga.onlineChannels++
@@ -456,10 +463,11 @@ func runRedisAggregation(cfg operation_setting.GroupMonitoringSetting) {
 		}
 
 		stat := &model.GroupMonitoringStat{
-			GroupName:      groupName,
-			OnlineChannels: ga.onlineChannels,
-			TotalChannels:  ga.totalChannels,
-			GroupRatio:     groupRatios[groupName],
+			GroupName:              groupName,
+			OnlineChannels:         ga.onlineChannels,
+			TotalChannels:          ga.totalChannels,
+			GroupRatio:             groupRatios[groupName],
+			InterruptedAfterOutput: ga.interrupted,
 		}
 
 		if ga.totalRequests > 0 {
@@ -676,6 +684,9 @@ func parseBucketValues(vals map[string]string) bucketData {
 	}
 	if v, ok := vals["fc"]; ok {
 		bd.FRTCount, _ = strconv.ParseInt(v, 10, 64)
+	}
+	if v, ok := vals["ia"]; ok {
+		bd.InterruptedAfterOutput, _ = strconv.ParseInt(v, 10, 64)
 	}
 	return bd
 }

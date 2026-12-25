@@ -78,6 +78,18 @@ func convertChatResponseFormatToResponsesText(reqFormat *dto.ResponseFormat) jso
 	return textRaw
 }
 
+func decodeCustomCall(raw json.RawMessage) (dto.CustomToolCallResponse, error) {
+	var call dto.CustomToolCallResponse
+	if err := kitutil.Unmarshal(raw, &call); err != nil {
+		return call, fmt.Errorf("invalid custom tool call: %w", err)
+	}
+	call.Name = strings.TrimSpace(call.Name)
+	if call.Name == "" {
+		return call, errors.New("custom tool call is missing name")
+	}
+	return call, nil
+}
+
 func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*dto.OpenAIResponsesRequest, error) {
 	if req == nil {
 		return nil, errors.New("request is nil")
@@ -91,6 +103,7 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 
 	var instructionsParts []string
 	inputItems := make([]map[string]any, 0, len(req.Messages))
+	customCallIDs := make(map[string]bool)
 
 	for _, msg := range req.Messages {
 		role := strings.TrimSpace(msg.Role)
@@ -122,8 +135,12 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 				continue
 			}
 
+			outputType := "function_call_output"
+			if customCallIDs[callID] {
+				outputType = "custom_tool_call_output"
+			}
 			inputItems = append(inputItems, map[string]any{
-				"type":    "function_call_output",
+				"type":    outputType,
 				"call_id": callID,
 				"output":  output,
 			})
@@ -157,135 +174,96 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 			continue
 		}
 
-		item := map[string]any{
-			"role": role,
-		}
-
-		if msg.Content == nil {
+		item := map[string]any{"role": role}
+		switch {
+		case msg.Content == nil:
 			item["content"] = ""
-			inputItems = append(inputItems, item)
-
-			if role == "assistant" {
-				for _, tc := range msg.ParseToolCalls() {
-					if strings.TrimSpace(tc.ID) == "" {
-						continue
-					}
-					if tc.Type != "" && tc.Type != "function" {
-						continue
-					}
-					name := strings.TrimSpace(tc.Function.Name)
-					if name == "" {
-						continue
-					}
-					inputItems = append(inputItems, map[string]any{
-						"type":      "function_call",
-						"call_id":   tc.ID,
-						"name":      name,
-						"arguments": tc.Function.Arguments,
-					})
-				}
-			}
-			continue
-		}
-
-		if msg.IsStringContent() {
+		case msg.IsStringContent():
 			item["content"] = msg.StringContent()
-			inputItems = append(inputItems, item)
-
-			if role == "assistant" {
-				for _, tc := range msg.ParseToolCalls() {
-					if strings.TrimSpace(tc.ID) == "" {
-						continue
+		default:
+			parts := msg.ParseContent()
+			contentParts := make([]map[string]any, 0, len(parts))
+			for _, part := range parts {
+				switch part.Type {
+				case dto.ContentTypeText:
+					textType := "input_text"
+					if role == "assistant" {
+						textType = "output_text"
 					}
-					if tc.Type != "" && tc.Type != "function" {
-						continue
+					contentParts = append(contentParts, map[string]any{
+						"type": textType,
+						"text": part.Text,
+					})
+				case dto.ContentTypeImageURL:
+					var sourceDetail string
+					if img := part.GetImageMedia(); img != nil {
+						sourceDetail = img.Detail
 					}
-					name := strings.TrimSpace(tc.Function.Name)
-					if name == "" {
-						continue
+					// Message parsing fills a missing detail with "high", so "high"
+					// cannot be told apart from no hint. Keep the Responses default
+					// for it rather than force high-resolution billing on every image.
+					if strings.EqualFold(strings.TrimSpace(sourceDetail), "high") {
+						sourceDetail = ""
 					}
-					inputItems = append(inputItems, map[string]any{
-						"type":      "function_call",
-						"call_id":   tc.ID,
-						"name":      name,
-						"arguments": tc.Function.Arguments,
+					contentParts = append(contentParts, map[string]any{
+						"type":      "input_image",
+						"image_url": normalizeChatImageURLToString(part.ImageUrl),
+						"detail":    relaymedia.ResponsesImageDetail(sourceDetail),
+					})
+				case dto.ContentTypeInputAudio:
+					contentParts = append(contentParts, map[string]any{
+						"type":        "input_audio",
+						"input_audio": part.InputAudio,
+					})
+				case dto.ContentTypeFile:
+					// Responses takes the file fields on the input_file part itself.
+					inputFile := map[string]any{"type": "input_file"}
+					if file := part.GetFile(); file != nil {
+						if file.FileName != "" {
+							inputFile["filename"] = file.FileName
+						}
+						if file.FileData != "" {
+							inputFile["file_data"] = file.FileData
+						}
+						if file.FileId != "" {
+							inputFile["file_id"] = file.FileId
+						}
+					}
+					contentParts = append(contentParts, inputFile)
+				case dto.ContentTypeVideoUrl:
+					contentParts = append(contentParts, map[string]any{
+						"type":      "input_video",
+						"video_url": part.VideoUrl,
+					})
+				default:
+					contentParts = append(contentParts, map[string]any{
+						"type": part.Type,
 					})
 				}
 			}
+			item["content"] = contentParts
+		}
+		inputItems = append(inputItems, item)
+		if role != "assistant" {
 			continue
 		}
-
-		parts := msg.ParseContent()
-		contentParts := make([]map[string]any, 0, len(parts))
-		for _, part := range parts {
-			switch part.Type {
-			case dto.ContentTypeText:
-				textType := "input_text"
-				if role == "assistant" {
-					textType = "output_text"
-				}
-				contentParts = append(contentParts, map[string]any{
-					"type": textType,
-					"text": part.Text,
-				})
-			case dto.ContentTypeImageURL:
-				var sourceDetail string
-				if img := part.GetImageMedia(); img != nil {
-					sourceDetail = img.Detail
-				}
-				// Message parsing fills a missing detail with "high", so "high"
-				// cannot be told apart from no hint. Keep the Responses default
-				// for it rather than force high-resolution billing on every image.
-				if strings.EqualFold(strings.TrimSpace(sourceDetail), "high") {
-					sourceDetail = ""
-				}
-				contentParts = append(contentParts, map[string]any{
-					"type":      "input_image",
-					"image_url": normalizeChatImageURLToString(part.ImageUrl),
-					"detail":    relaymedia.ResponsesImageDetail(sourceDetail),
-				})
-			case dto.ContentTypeInputAudio:
-				contentParts = append(contentParts, map[string]any{
-					"type":        "input_audio",
-					"input_audio": part.InputAudio,
-				})
-			case dto.ContentTypeFile:
-				contentParts = append(contentParts, map[string]any{
-					"type": "input_file",
-					"file": part.File,
-				})
-			case dto.ContentTypeVideoUrl:
-				contentParts = append(contentParts, map[string]any{
-					"type":      "input_video",
-					"video_url": part.VideoUrl,
-				})
-			default:
-				contentParts = append(contentParts, map[string]any{
-					"type": part.Type,
-				})
+		for _, tc := range msg.ParseToolCalls() {
+			callID := strings.TrimSpace(tc.ID)
+			if callID == "" {
+				continue
 			}
-		}
-		item["content"] = contentParts
-		inputItems = append(inputItems, item)
-
-		if role == "assistant" {
-			for _, tc := range msg.ParseToolCalls() {
-				if strings.TrimSpace(tc.ID) == "" {
-					continue
+			switch tc.Type {
+			case "", "function":
+				if name := strings.TrimSpace(tc.Function.Name); name != "" {
+					inputItems = append(inputItems, map[string]any{"type": "function_call", "call_id": callID, "name": name, "arguments": tc.Function.Arguments})
 				}
-				if tc.Type != "" && tc.Type != "function" {
-					continue
+			case dto.CustomType:
+				custom, err := decodeCustomCall(tc.Custom)
+				if err != nil {
+					return nil, err
 				}
-				name := strings.TrimSpace(tc.Function.Name)
-				if name == "" {
-					continue
-				}
-				inputItems = append(inputItems, map[string]any{
-					"type":      "function_call",
-					"call_id":   tc.ID,
-					"name":      name,
-					"arguments": tc.Function.Arguments,
-				})
+				customCallIDs[callID] = true
+				inputItems = append(inputItems, map[string]any{"type": "custom_tool_call", "call_id": callID, "name": custom.Name, "input": custom.Input})
 			}
 		}
 	}
@@ -306,6 +284,22 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 		tools := make([]map[string]any, 0, len(req.Tools))
 		for _, tool := range req.Tools {
 			switch tool.Type {
+			case dto.CustomType:
+				var custom map[string]json.RawMessage
+				if err := kitutil.Unmarshal(tool.Custom, &custom); err != nil {
+					return nil, fmt.Errorf("invalid custom tool: %w", err)
+				}
+				var name string
+				if kitutil.Unmarshal(custom["name"], &name) != nil || strings.TrimSpace(name) == "" {
+					return nil, errors.New("custom tool is missing name")
+				}
+				m := map[string]any{"type": dto.CustomType}
+				for key, value := range custom {
+					if key != "type" {
+						m[key] = value
+					}
+				}
+				tools = append(tools, m)
 			case "function":
 				tools = append(tools, map[string]any{
 					"type":        "function",
@@ -340,18 +334,18 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 			}
 			if m == nil {
 				toolChoiceRaw, _ = kitutil.Marshal(v)
-			} else if t, _ := m["type"].(string); t == "function" {
+			} else if t, _ := m["type"].(string); t == "function" || t == dto.CustomType {
 				// Chat: {"type":"function","function":{"name":"..."}}
 				// Responses: {"type":"function","name":"..."}
 				if name, ok := m["name"].(string); ok && name != "" {
 					toolChoiceRaw, _ = kitutil.Marshal(map[string]any{
-						"type": "function",
+						"type": t,
 						"name": name,
 					})
-				} else if fn, ok := m["function"].(map[string]any); ok {
+				} else if fn, ok := m[t].(map[string]any); ok {
 					if name, ok := fn["name"].(string); ok && name != "" {
 						toolChoiceRaw, _ = kitutil.Marshal(map[string]any{
-							"type": "function",
+							"type": t,
 							"name": name,
 						})
 					} else {
@@ -433,7 +427,8 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 	}
 
 	if req.ReasoningConversion != nil {
-		intent, err := reasoning.FromOpenAIChat(req)
+		// No Meta reaches this pivot step; conflicts resolved here are not recorded.
+		intent, _, err := reasoning.FromOpenAIChat(req)
 		if err != nil {
 			return nil, reasoning.AsClientError(err)
 		}

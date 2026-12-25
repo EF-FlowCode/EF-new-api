@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { switchLanguage } from '@/i18n/lazy-locale'
 import i18next from 'i18next'
-import { Languages, Loader2 } from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
@@ -12,10 +12,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { TitledCard } from '@/components/ui/titled-card'
 import { updateUserLanguage } from '../api'
 import { parseUserSettings } from '../lib'
 import type { UserProfile } from '../types'
+import { SettingsSection } from './settings-section'
 
 const LANGUAGE_OPTIONS = [
   { value: 'zh', label: '简体中文' },
@@ -36,19 +36,19 @@ function normalizeLanguage(value?: string | null): string {
 }
 
 type LanguagePreferencesCardProps = {
-  profile: UserProfile | null
-  onProfileUpdate: () => void
+  profile: UserProfile
+  /** 只更新本地资料里的语言，不重新读取，避免冲掉同页未保存的改动 */
+  onSaved: (language: string) => void
 }
 
 export function LanguagePreferencesCard(props: LanguagePreferencesCardProps) {
   const { t, i18n } = useTranslation()
-  const { auth } = useAuthStore()
   const [saving, setSaving] = useState(false)
 
   const savedLanguage = useMemo(() => {
-    const settings = parseUserSettings(props.profile?.setting)
+    const settings = parseUserSettings(props.profile.setting)
     return normalizeLanguage(settings.language || i18n.language)
-  }, [props.profile?.setting, i18n.language])
+  }, [props.profile.setting, i18n.language])
 
   const [currentLanguage, setCurrentLanguage] = useState(savedLanguage)
 
@@ -80,13 +80,14 @@ export function LanguagePreferencesCard(props: LanguagePreferencesCardProps) {
         throw new Error(response.message || t('Failed to update settings'))
       }
 
-      if (auth.user) {
+      const { user, setUser } = useAuthStore.getState().auth
+      if (user) {
         const existingSetting =
-          typeof auth.user.setting === 'string'
-            ? parseUserSettings(auth.user.setting)
-            : (auth.user.setting ?? {})
-        auth.setUser({
-          ...auth.user,
+          typeof user.setting === 'string'
+            ? parseUserSettings(user.setting)
+            : (user.setting ?? {})
+        setUser({
+          ...user,
           setting: JSON.stringify({
             ...existingSetting,
             language: nextLanguage,
@@ -94,54 +95,48 @@ export function LanguagePreferencesCard(props: LanguagePreferencesCardProps) {
         })
       }
 
-      props.onProfileUpdate()
-      toast.success(t('Language preference saved'))
+      props.onSaved(nextLanguage)
+      toast.success(i18next.t('Language preference saved'))
     } catch (_error) {
       setCurrentLanguage(previousLanguage)
       await i18n.changeLanguage(previousLanguage)
-      toast.error(t('Failed to update settings'))
+      toast.error(i18next.t('Failed to update settings'))
     } finally {
       setSaving(false)
     }
   }
 
   return (
-    <TitledCard
-      title={t('Language Preferences')}
-      description={t('Set the language used across the interface')}
-      icon={<Languages className='h-4 w-4' />}
+    <SettingsSection
+      title={t('Interface Language')}
+      description={t(
+        'Takes effect immediately, syncs across your devices, and also applies to API error messages.'
+      )}
     >
-      <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4'>
-        <div className='space-y-1'>
-          <div className='text-sm font-medium'>{t('Interface Language')}</div>
-          <p className='text-muted-foreground line-clamp-2 text-xs sm:text-sm'>
-            {t(
-              'Language preferences sync across your signed-in devices and affect API error messages.'
-            )}
-          </p>
-        </div>
-        <div className='flex items-center gap-2 sm:min-w-48'>
-          <Select
-            value={currentLanguage}
-            onValueChange={handleLanguageChange}
-            disabled={saving}
+      <div className='flex items-center gap-2'>
+        <Select
+          value={currentLanguage}
+          onValueChange={handleLanguageChange}
+          disabled={saving}
+        >
+          <SelectTrigger
+            className='w-full sm:w-56'
+            aria-label={t('Interface Language')}
           >
-            <SelectTrigger className='w-full sm:w-48'>
-              <SelectValue placeholder={t('Select language')} />
-            </SelectTrigger>
-            <SelectContent>
-              {LANGUAGE_OPTIONS.map((language) => (
-                <SelectItem key={language.value} value={language.value}>
-                  {language.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {saving && (
-            <Loader2 className='text-muted-foreground size-4 animate-spin' />
-          )}
-        </div>
+            <SelectValue placeholder={t('Select language')} />
+          </SelectTrigger>
+          <SelectContent>
+            {LANGUAGE_OPTIONS.map((language) => (
+              <SelectItem key={language.value} value={language.value}>
+                {language.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {saving && (
+          <Loader2 className='text-muted-foreground size-4 animate-spin' />
+        )}
       </div>
-    </TitledCard>
+    </SettingsSection>
   )
 }

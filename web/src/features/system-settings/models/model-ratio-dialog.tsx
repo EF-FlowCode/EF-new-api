@@ -251,7 +251,10 @@ export function ModelRatioDialog({
             ))}
           </RadioGroup>
           {state.mode === 'per-token' ? (
-            <FlatTokenPriceFields value={state.prices} onChange={setPrices} />
+            <FlatTokenPriceFields
+              value={state.prices}
+              onChange={setPrices}
+            />
           ) : state.mode === 'tiered_expr' ? (
             <TieredPricingEditor
               billingUsage={billingUsageByModel?.[state.name]}

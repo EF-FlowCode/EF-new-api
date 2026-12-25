@@ -12,6 +12,7 @@ export const apiKeySchema = z.object({
   remain_quota: z.number(),
   used_quota: z.number(),
   unlimited_quota: z.boolean(),
+  allow_user_quota_query: z.boolean().optional(),
   expired_time: z.number(), // -1 for never expires
   created_time: z.number(),
   accessed_time: z.number(),
@@ -44,6 +45,8 @@ export interface ApiResponse<T = unknown> {
 export interface GetApiKeysParams {
   p?: number
   size?: number
+  // 实际状态 1–4，由后端筛选（model.TokenStatusFilter）
+  status?: string
   // 后端 model.NewTokenSortOptions 白名单：id / name / remain_quota / created_time
   sort_by?: string
   sort_order?: 'asc' | 'desc'
@@ -65,6 +68,7 @@ export interface SearchApiKeysParams {
   token?: string
   p?: number
   size?: number
+  status?: string
   sort_by?: string
   sort_order?: 'asc' | 'desc'
 }
@@ -74,6 +78,7 @@ export interface ApiKeyFormData {
   remain_quota: number
   expired_time: number
   unlimited_quota: boolean
+  allow_user_quota_query?: boolean
   model_limits_enabled: boolean
   model_limits: string
   allow_ips: string

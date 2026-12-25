@@ -11,6 +11,9 @@ import (
 type GeminiRender struct {
 	Config          *dto.GeminiThinkingConfig
 	EffectiveEffort Effort
+	// Adjustments lists the intent conflicts resolved while rendering
+	// (see AdjustmentExplicitFieldsConflict).
+	Adjustments []string
 }
 
 type geminiThinkingKind int
@@ -54,52 +57,80 @@ func geminiCapabilitiesFor(model string) geminiCapabilities {
 		return geminiCapabilities{kind: geminiThinkingBudget, supportsDisable: true, minBudget: 512, maxBudget: 24576}
 	case strings.HasPrefix(model, "gemini-2.5-"):
 		return geminiCapabilities{kind: geminiThinkingBudget, supportsDisable: true, maxBudget: 24576}
-	case strings.HasPrefix(model, "gemini-3"), strings.HasPrefix(model, "gemini-4-argon"):
+	case strings.HasPrefix(model, "gemini-3"), strings.HasPrefix(model, "gemini-4-"), strings.HasPrefix(model, "gemini-helium"):
 		return geminiCapabilities{kind: geminiThinkingLevel}
 	default:
 		return geminiCapabilities{}
 	}
 }
 
+// RenderGemini maps a portable intent onto the target model's thinkingConfig.
+// The capability table only maps and clamps (upstream 8a11b4305): budgets
+// become levels on Gemini 3/4, efforts become budgets on Gemini 2.5,
+// out-of-range values are clamped, models that cannot disable thinking get
+// their lowest setting, and models without configurable thinking lose the
+// strength. Errors are reserved for unknown effort values and numeric overflow.
+// eflow has no conversion-diagnostics collector, so the capability coercions
+// are silent; intent conflicts resolved by normalizeIntent are returned in
+// Adjustments.
 func RenderGemini(model string, intent Intent, maxOutputTokens *uint, adapterBudgetPercentage float64) (GeminiRender, error) {
-	intent, err := normalizeIntent(intent)
+	intent, adjustments, err := normalizeIntent(intent)
 	if err != nil {
 		return GeminiRender{}, err
 	}
+	render, err := renderGemini(model, intent, maxOutputTokens, adapterBudgetPercentage)
+	if err != nil {
+		return GeminiRender{}, err
+	}
+	render.Adjustments = adjustments
+	return render, nil
+}
+
+func renderGemini(model string, intent Intent, maxOutputTokens *uint, adapterBudgetPercentage float64) (GeminiRender, error) {
 	if intent.IsEmpty() {
 		return GeminiRender{}, nil
 	}
 
 	capabilities := geminiCapabilitiesFor(model)
 	if capabilities.kind == geminiThinkingNotConfigurable {
-		if !intent.HasStrength() && capabilities.supportsIncludeThoughts {
-			return GeminiRender{Config: &dto.GeminiThinkingConfig{IncludeThoughts: intent.IncludeThoughts}, EffectiveEffort: EffortHigh}, nil
+		render := GeminiRender{}
+		if capabilities.supportsIncludeThoughts {
+			render.EffectiveEffort = EffortHigh
+			if intent.IncludeThoughts != nil {
+				render.Config = &dto.GeminiThinkingConfig{IncludeThoughts: intent.IncludeThoughts}
+			}
 		}
-		return GeminiRender{}, fmt.Errorf("model %q does not support configurable thinking", model)
+		return render, nil
 	}
 	if capabilities.kind == geminiThinkingUnknown {
-		if intent.HasStrength() {
-			return GeminiRender{}, fmt.Errorf("model %q does not have a known Gemini thinking configuration", model)
+		// Without a capability entry there is no way to know whether the model
+		// takes a budget or a level, so no strength is synthesized. Provider-
+		// native controls the client sent stay untouched by the caller.
+		render := GeminiRender{}
+		if intent.IncludeThoughts != nil {
+			render.Config = &dto.GeminiThinkingConfig{IncludeThoughts: intent.IncludeThoughts}
 		}
-		return GeminiRender{Config: &dto.GeminiThinkingConfig{IncludeThoughts: intent.IncludeThoughts}}, nil
+		return render, nil
 	}
 
 	config := &dto.GeminiThinkingConfig{IncludeThoughts: intent.IncludeThoughts}
 	if capabilities.kind == geminiThinkingBudget {
 		if intent.Mode == ModeDisabled || intent.Effort == EffortNone {
-			if !capabilities.supportsDisable {
-				return GeminiRender{}, fmt.Errorf("%w for model %q", ErrThinkingNotDisabled, model)
-			}
 			budget := 0
+			effort := EffortNone
+			if !capabilities.supportsDisable {
+				budget = capabilities.minBudget
+				effort = EffortFromBudget(budget)
+			}
 			config.ThinkingBudget = &budget
-			return GeminiRender{Config: config, EffectiveEffort: EffortNone}, nil
+			return GeminiRender{Config: config, EffectiveEffort: effort}, nil
 		}
 
 		budget := 0
 		hasBudget := false
 		if intent.BudgetTokens != nil {
 			budget = *intent.BudgetTokens
-			if intent.BudgetSource != SourceNative && budget != -1 {
+			if budget != -1 {
 				budget = clampGeminiBudget(budget, capabilities)
 			}
 			hasBudget = true
@@ -121,9 +152,6 @@ func RenderGemini(model string, intent Intent, maxOutputTokens *uint, adapterBud
 			hasBudget = true
 		}
 		if hasBudget {
-			if err := validateGeminiBudget(model, budget, capabilities); err != nil {
-				return GeminiRender{}, err
-			}
 			config.ThinkingBudget = &budget
 		}
 		effort := intent.Effort
@@ -136,7 +164,13 @@ func RenderGemini(model string, intent Intent, maxOutputTokens *uint, adapterBud
 	}
 
 	if intent.Mode == ModeDisabled || intent.Effort == EffortNone {
-		return GeminiRender{}, fmt.Errorf("%w for model %q", ErrThinkingNotDisabled, model)
+		// Level models cannot disable thinking; use the lowest level instead.
+		level, err := geminiLevelForEffort(model, EffortMinimal)
+		if err != nil {
+			return GeminiRender{}, err
+		}
+		config.ThinkingLevel = level
+		return GeminiRender{Config: config, EffectiveEffort: Effort(level)}, nil
 	}
 	effort := intent.Effort
 	if effort == "" && intent.BudgetTokens != nil {
@@ -180,49 +214,102 @@ func geminiDefaultEffort(model string) Effort {
 	}
 }
 
-func ValidateGeminiThinkingConfig(model string, config *dto.GeminiThinkingConfig) (Effort, error) {
-	if config == nil {
+// NormalizeGeminiThinkingConfig rewrites a provider-native thinkingConfig in
+// place into the dialect the target model accepts (upstream 8a11b4305):
+// budgets become levels on Gemini 3/4, levels become budgets on Gemini 2.5,
+// out-of-range budgets are clamped, unsupported levels move to the nearest
+// supported one, and models without configurable thinking lose the config
+// entirely. Models missing from the capability table keep their config
+// verbatim. The returned effort is the accounting label for whatever is now in
+// the config.
+//
+// The only errors are an unknown thinkingLevel and a config that sets both
+// thinkingBudget and thinkingLevel on a model whose dialect is unknown; when the
+// dialect is known the field the model does not use is dropped.
+func NormalizeGeminiThinkingConfig(model string, generation *dto.GeminiChatGenerationConfig) (Effort, error) {
+	if generation == nil || generation.ThinkingConfig == nil {
 		return "", nil
 	}
-	intent, err := FromGemini(&dto.GeminiChatRequest{GenerationConfig: dto.GeminiChatGenerationConfig{ThinkingConfig: config}})
+	config := generation.ThinkingConfig
+	capabilities := geminiCapabilitiesFor(model)
+	if config.ThinkingBudget != nil && config.ThinkingLevel != "" {
+		switch capabilities.kind {
+		case geminiThinkingBudget:
+			config.ThinkingLevel = ""
+		case geminiThinkingLevel:
+			config.ThinkingBudget = nil
+		}
+	}
+	if capabilities.kind == geminiThinkingNotConfigurable {
+		if !capabilities.supportsIncludeThoughts || config.IncludeThoughts == nil {
+			generation.ThinkingConfig = nil
+			return "", nil
+		}
+		config.ThinkingBudget = nil
+		config.ThinkingLevel = ""
+		return EffortHigh, nil
+	}
+
+	// normalizeIntent maps budgets below -1 to the dynamic budget for the
+	// intent; the config itself is only rewritten for models with a known
+	// dialect.
+	intent, _, err := FromGemini(&dto.GeminiChatRequest{GenerationConfig: *generation})
 	if err != nil {
 		return "", err
-	}
-	capabilities := geminiCapabilitiesFor(model)
-	if capabilities.kind == geminiThinkingNotConfigurable {
-		if !intent.HasStrength() && capabilities.supportsIncludeThoughts {
-			return EffortHigh, nil
-		}
-		return "", fmt.Errorf("model %q does not support configurable thinking", model)
 	}
 	if capabilities.kind == geminiThinkingUnknown {
 		return EffectiveEffort(intent), nil
 	}
+
 	if capabilities.kind == geminiThinkingBudget {
 		if config.ThinkingLevel != "" {
-			return "", fmt.Errorf("Gemini 2.5 model %q requires thinkingBudget, not thinkingLevel", model)
+			budget := gemini25BudgetForEffort(intent.Effort, capabilities.maxBudget)
+			config.ThinkingLevel = ""
+			config.ThinkingBudget = &budget
 		}
-		if config.ThinkingBudget != nil {
-			if err := validateGeminiBudget(model, *config.ThinkingBudget, capabilities); err != nil {
-				return "", err
-			}
+		if config.ThinkingBudget == nil {
+			return EffectiveEffort(intent), nil
 		}
-		return EffectiveEffort(intent), nil
+		budget := *config.ThinkingBudget
+		switch {
+		case budget < -1:
+			budget = -1
+		case budget == 0 && !capabilities.supportsDisable:
+			budget = capabilities.minBudget
+		case budget != 0 && budget != -1:
+			budget = clampGeminiBudget(budget, capabilities)
+		}
+		config.ThinkingBudget = &budget
+		return EffortFromBudget(budget), nil
 	}
+
 	if config.ThinkingBudget != nil {
-		return "", fmt.Errorf("Gemini 3 model %q requires thinkingLevel, not thinkingBudget", model)
-	}
-	if config.ThinkingLevel != "" {
-		level, err := geminiLevelForEffort(model, intent.Effort)
+		budget := *config.ThinkingBudget
+		config.ThinkingBudget = nil
+		effort := EffortMinimal
+		if budget != 0 {
+			effort = EffortFromBudget(budget)
+		}
+		level, err := geminiLevelForEffort(model, effort)
 		if err != nil {
 			return "", err
 		}
-		if level != string(intent.Effort) {
-			return "", fmt.Errorf("thinkingLevel %q is not supported by model %q", config.ThinkingLevel, model)
-		}
+		config.ThinkingLevel = level
 		return Effort(level), nil
 	}
-	return "", nil
+	if config.ThinkingLevel == "" {
+		return "", nil
+	}
+	effort := intent.Effort
+	if effort == EffortNone {
+		effort = EffortMinimal
+	}
+	level, err := geminiLevelForEffort(model, effort)
+	if err != nil {
+		return "", err
+	}
+	config.ThinkingLevel = level
+	return Effort(level), nil
 }
 
 // ResolveGeminiDefault materializes documented family defaults when a
@@ -339,8 +426,21 @@ func geminiLevelForEffort(model string, effort Effort) (string, error) {
 			return string(EffortLow), nil
 		}
 		return string(EffortHigh), nil
-	case strings.HasPrefix(model, "gemini-3.1-pro"), model == "gemini-pro-latest",
-		strings.HasPrefix(model, "gemini-4-argon"):
+	case strings.HasPrefix(model, "gemini-4-"):
+		switch effort {
+		case EffortMinimal:
+			return string(EffortLow), nil
+		case EffortXHigh, EffortMax:
+			if strings.HasPrefix(model, "gemini-4-neon") || strings.HasPrefix(model, "gemini-4-hydrogen") {
+				return string(EffortXHigh), nil
+			}
+			return string(EffortHigh), nil
+		}
+	case strings.HasPrefix(model, "gemini-helium"):
+		if effort == EffortXHigh || effort == EffortMax {
+			return string(EffortXHigh), nil
+		}
+	case strings.HasPrefix(model, "gemini-3.1-pro"), model == "gemini-pro-latest":
 		if effort == EffortMinimal {
 			return string(EffortLow), nil
 		}
@@ -355,22 +455,6 @@ func geminiLevelForEffort(model string, effort Effort) (string, error) {
 	default:
 		return "", fmt.Errorf("%w %q for model %q", ErrUnsupportedEffort, effort, model)
 	}
-}
-
-func validateGeminiBudget(model string, budget int, capabilities geminiCapabilities) error {
-	if budget == -1 {
-		return nil
-	}
-	if budget == 0 {
-		if capabilities.supportsDisable {
-			return nil
-		}
-		return fmt.Errorf("%w for model %q", ErrThinkingNotDisabled, model)
-	}
-	if budget < capabilities.minBudget || budget > capabilities.maxBudget {
-		return fmt.Errorf("thinking budget %d is outside the supported range [%d,%d] for model %q", budget, capabilities.minBudget, capabilities.maxBudget, model)
-	}
-	return nil
 }
 
 func clampGeminiBudget(budget int, capabilities geminiCapabilities) int {

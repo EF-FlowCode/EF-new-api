@@ -43,6 +43,17 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
   const [previewVersion, setPreviewVersion] = useState(0)
   const [detectAllLoading, setDetectAllLoading] = useState(false)
   const [applyAllLoading, setApplyAllLoading] = useState(false)
+  const [batchPreview, setBatchPreview] = useState<{
+    preview_hash: string
+    changes: Array<{
+      id: number
+      name: string
+      group: string
+      add: string[] | null
+      remove: string[] | null
+      blocked: string[] | null
+    }>
+  } | null>(null)
 
   const applyRef = useRef(false)
   const previewRequestRef = useRef(0)
@@ -121,6 +132,7 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
           '/api/channel/upstream_updates/apply',
           {
             id: channel.id,
+            confirmed: true,
             add_models: normSelectedAdd,
             ignore_models: [],
             remove_models: normSelectedRemove,
@@ -129,7 +141,14 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
         )
         const { success, message, data } = res.data || {}
         if (!success || !data) {
-          const errorMessage = message || t('Operation failed')
+          const errorMessage =
+            res.data?.reason === 'missing_configuration'
+              ? t(
+                  'Configure pricing and channel groups before enabling these models.'
+                ) +
+                ' ' +
+                (res.data?.models || []).join(', ')
+              : message || t('Operation failed')
           setApplyError(errorMessage)
           toast.error(errorMessage)
           return
@@ -166,41 +185,58 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
     ]
   )
 
-  const applyAllUpdates = useCallback(async () => {
-    if (applyAllRef.current) return
-    applyAllRef.current = true
-    setApplyAllLoading(true)
-    try {
-      const res = await api.post(
-        '/api/channel/upstream_updates/apply_all',
-        {},
-        UPSTREAM_UPDATE_REQUEST_CONFIG
-      )
-      const { success, message, data } = res.data || {}
-      if (!success) {
-        toast.error(message || t('Batch processing failed'))
-        return
-      }
-
-      toast.success(
-        t(
-          'Batch upstream model updates applied: {{channels}} channels, {{added}} added, {{removed}} removed, {{fails}} failed',
-          {
-            channels: data?.processed_channels || 0,
-            added: data?.added_models || 0,
-            removed: data?.removed_models || 0,
-            fails: (data?.failed_channel_ids || []).length,
-          }
+  const applyAllUpdates = useCallback(
+    async (confirm = false) => {
+      if (confirm && !batchPreview?.preview_hash) return
+      if (applyAllRef.current) return
+      applyAllRef.current = true
+      setApplyAllLoading(true)
+      try {
+        const res = await api.post(
+          '/api/channel/upstream_updates/apply_all',
+          confirm
+            ? { confirmed: true, preview_hash: batchPreview?.preview_hash }
+            : {},
+          UPSTREAM_UPDATE_REQUEST_CONFIG
         )
-      )
-      await refresh()
-    } catch (e: unknown) {
-      toast.error(getRequestErrorMessage(e, t('Batch processing failed')))
-    } finally {
-      applyAllRef.current = false
-      setApplyAllLoading(false)
-    }
-  }, [refresh, t])
+        const { success, message, data } = res.data || {}
+        if (!success) {
+          setBatchPreview(null)
+          toast.error(
+            res.data?.reason === 'stale_preview'
+              ? t('The preview has changed. Refresh and review it again.')
+              : message || t('Batch processing failed')
+          )
+          return
+        }
+        if (!confirm) {
+          if (!data?.changes?.length) toast.info(t('No changes'))
+          else setBatchPreview(data)
+          return
+        }
+        setBatchPreview(null)
+
+        toast.success(
+          t(
+            'Batch upstream model updates applied: {{channels}} channels, {{added}} added, {{removed}} removed, {{fails}} failed',
+            {
+              channels: data?.processed_channels || 0,
+              added: data?.added_models || 0,
+              removed: data?.removed_models || 0,
+              fails: (data?.failed_channel_ids || []).length,
+            }
+          )
+        )
+        await refresh()
+      } catch (e: unknown) {
+        toast.error(getRequestErrorMessage(e, t('Batch processing failed')))
+      } finally {
+        applyAllRef.current = false
+        setApplyAllLoading(false)
+      }
+    },
+    [refresh, t, batchPreview]
+  )
 
   // Detects upstream changes and shows them as a preview; channel models only
   // change after the user confirms the selected changes.
@@ -295,6 +331,8 @@ export function useChannelUpstreamUpdates(refresh: () => Promise<void>) {
     previewVersion,
     detectAllLoading,
     applyAllLoading,
+    batchPreview,
+    setBatchPreview,
     openModal,
     closeModal,
     applyUpdates,

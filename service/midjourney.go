@@ -15,6 +15,7 @@ import (
 	"eflow.local/new-api/dto"
 	"eflow.local/new-api/logger"
 	"eflow.local/new-api/model"
+	"eflow.local/new-api/pkg/billingbreakdown"
 	relayconstant "eflow.local/new-api/relay/constant"
 	"eflow.local/new-api/setting"
 
@@ -65,6 +66,8 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 		Other: map[string]any{
 			"task_id": task.MjId,
 			"reason":  reason,
+			// eflow: 计费明细：退回金额就是本条记录的额度。
+			billingbreakdown.OtherKey: billingbreakdown.NewRefund(quota, common.GetQuotaPerUnit()),
 		},
 	})
 

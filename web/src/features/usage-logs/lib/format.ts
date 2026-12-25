@@ -6,8 +6,13 @@ import {
   type ParsedTier,
 } from '@/features/pricing/lib/billing-expr'
 import { getTimePricingSummary } from '@/features/pricing/lib/time-pricing'
+import {
+  getCachePriceLabels,
+  getCachePricingMode,
+  getTierCachePricingMode,
+} from './legacy-cache-pricing'
 import type { UsageLog } from '../data/schema'
-import type { LogOtherData } from '../types'
+import type { BillingBreakdown, LogOtherData } from '../types'
 
 export { normalizeTierLabel }
 
@@ -86,6 +91,22 @@ export function parseLogOther(other: string): LogOtherData | null {
     console.error('Failed to parse log other field:', error)
     return null
   }
+}
+
+/**
+ * Render a log's `other.content_parts` (English source keys plus params, see
+ * upstream #7712) in the viewer's language. Returns null for rows written
+ * before structured content, so callers fall back to the stored `content`.
+ */
+export function renderLogContent(
+  other: LogOtherData | null | undefined,
+  t: (key: string, opts?: Record<string, unknown>) => string
+): string | null {
+  const parts = other?.content_parts
+  if (!Array.isArray(parts) || parts.length === 0) return null
+  if (parts.some((part) => !part || typeof part.key !== 'string' || !part.key))
+    return null
+  return parts.map((part) => t(part.key, part.params)).join(', ')
 }
 
 /**
@@ -640,14 +661,21 @@ export function buildBillingFormula(
     pricesByVar
   )
 
-  const labelByVar: Record<string, string> = {}
-  for (const v of BILLING_PRICING_VARS) {
-    labelByVar[v.key] = v.shortLabel
+  // Keep historical formulas identical to the backend's legacy export.
+  let cacheMode = isExpressionBilling
+    ? getTierCachePricingMode(getTieredBillingSummary(other)?.tiers ?? [], log.model_name)
+    : getCachePricingMode(Object.keys(pricesByVar), log.model_name)
+  if (
+    cacheMode === 'gpt' &&
+    !pricesByVar.cc12h &&
+    (other.cache_creation_tokens_12h || 0) > 0
+  ) {
+    cacheMode = 'custom'
   }
 
   const terms: BillingFormulaTerm[] = []
   // Iterate in BILLING_PRICING_VARS order so display order is stable
-  // (input, output, cache read, cache write 5m, cache write 1h, …).
+  // (input, output, cache read, standard cache write, cache write 1h, …).
   for (const v of BILLING_PRICING_VARS) {
     const key = v.key
     const tokens = tokensByVar[key] ?? 0
@@ -655,7 +683,7 @@ export function buildBillingFormula(
     if (tokens <= 0 || price <= 0) continue
     terms.push({
       varName: key,
-      varLabel: labelByVar[key] ?? key,
+      varLabel: getCachePriceLabels(v, cacheMode).shortLabel,
       tokens,
       pricePerMillionUSD: price,
       productUSD: (tokens * price) / 1_000_000,
@@ -686,28 +714,6 @@ export function buildBillingFormula(
   }
   const totalUSD = subtotalUSD * (timeMultiplier ?? 1) * (groupRatio ?? 1)
 
-  // Cache hit rate: cr / (p + cr + cc), excludes cc1h per user spec.
-  // Keep the historical cache-hit denominator independent of which rows are
-  // separately priced in the displayed formula.
-  const crTokens = other.cache_tokens || 0
-  const ccTokens = getCacheCreation5mTokens(other)
-  const cc1hTokens = other.cache_creation_tokens_1h || 0
-  const audioInputTokens = other.audio_input || 0
-  const pTokens =
-    other.claude === true
-      ? log.prompt_tokens
-      : Math.max(
-          0,
-          log.prompt_tokens -
-            crTokens -
-            ccTokens -
-            cc1hTokens -
-            audioInputTokens
-        )
-  const cacheDenom = pTokens + crTokens + ccTokens
-  const cacheHitRate =
-    cacheDenom > 0 && crTokens > 0 ? crTokens / cacheDenom : null
-
   return {
     terms,
     tokenNormalizations,
@@ -716,6 +722,147 @@ export function buildBillingFormula(
     groupRatio,
     groupRatioIsUserExclusive: isUserExclusive,
     totalUSD,
-    cacheHitRate,
+    cacheHitRate: computeCacheHitRate(log, other),
+  }
+}
+
+/**
+ * Cache hit rate: cr / (p + cr + cc), excludes cc1h per user spec.
+ * Only depends on the token counts in the log, so it is independent of which
+ * rows are separately priced and of whether the billing process was recorded
+ * at settlement or rebuilt.
+ */
+export function computeCacheHitRate(
+  log: UsageLog,
+  other: LogOtherData
+): number | null {
+  const crTokens = other.cache_tokens || 0
+  const ccTokens = getCacheCreation5mTokens(other)
+  const cc1hTokens = other.cache_creation_tokens_1h || 0
+  const audioInputTokens = other.audio_input || 0
+  const promptTokens = log.prompt_tokens || 0
+  const pTokens =
+    other.claude === true
+      ? promptTokens
+      : Math.max(
+          0,
+          promptTokens - crTokens - ccTokens - cc1hTokens - audioInputTokens
+        )
+  const cacheDenom = pTokens + crTokens + ccTokens
+  return cacheDenom > 0 && crTokens > 0 ? crTokens / cacheDenom : null
+}
+
+// Only normalize labels for display, never rewrite recorded billing items.
+export function billingItemLabel(label: string): string {
+  switch (label) {
+    case 'Cache Write (30m)':
+    case 'Cache Write (5m)':
+      return 'Cache Write (5m/30m)'
+    case 'Cache Write (Claude 1h)':
+      return 'Cache Write (1h)'
+    case 'Cache Write (GPT 12h)':
+      return 'Cache Write (12h)'
+    default:
+      return label
+  }
+}
+
+/**
+ * eflow: 结算时写入的计费明细。新日志的「计费过程」优先读它（数据直接来自后端计费代码），
+ * 没有或版本不认识时返回 null，回退到上面 buildBillingFormula 的事后重建。
+ */
+export function getBillingBreakdown(
+  other: LogOtherData | null | undefined
+): BillingBreakdown | null {
+  const breakdown = other?.billing_breakdown
+  if (!breakdown || breakdown.v !== 1 || !Array.isArray(breakdown.items)) {
+    return null
+  }
+  return breakdown
+}
+
+/** 计费明细里各单位的单价分母文本，例如 `/M`、`/1K`。 */
+export function getBreakdownPerLabel(per: number): string {
+  if (per === 1_000_000) return '/M'
+  if (per === 1000) return '/1K'
+  return ''
+}
+
+/**
+ * eflow: 把旧日志事后重建的 BillingFormula 转成与结算明细相同的结构，
+ * 新旧日志的「计费过程」用同一个组件展示。
+ */
+export function formulaToBreakdown(formula: BillingFormula): BillingBreakdown {
+  return {
+    v: 1,
+    mode: 'reconstructed',
+    normalizations: formula.tokenNormalizations.map((n) => ({
+      varName: n.varName,
+      rawTokens: n.rawTokens,
+      deductions: n.deductions.map((d) => ({
+        varName: d.varName,
+        tokens: d.tokens,
+      })),
+      normalizedTokens: n.normalizedTokens,
+    })),
+    items: formula.terms.map((term) => ({
+      key: term.varName,
+      label: term.varLabel,
+      qty: term.tokens,
+      unit: 'tokens',
+      price: term.pricePerMillionUSD,
+      per: 1_000_000,
+      amount: term.productUSD,
+    })),
+    subtotal: formula.subtotalUSD,
+    multipliers:
+      formula.timeMultiplier !== null
+        ? [
+            {
+              key: 'time',
+              label: 'Time-based pricing',
+              value: formula.timeMultiplier,
+            },
+          ]
+        : [],
+    group_ratio: formula.groupRatio ?? 1,
+    user_group_ratio: formula.groupRatioIsUserExclusive,
+    total: formula.totalUSD,
+    quota_per_unit: 0,
+    quota: 0,
+  }
+}
+
+export interface BillingProcess {
+  breakdown: BillingBreakdown
+  /** recorded：结算时写入；reconstructed：旧日志按当时记录的字段重建。 */
+  source: 'recorded' | 'reconstructed'
+  cacheHitRate: number | null
+}
+
+/**
+ * eflow: 日志的计费过程。优先读结算时写入的 billing_breakdown；旧日志没有时
+ * 用 buildBillingFormula 按日志里当时存下的倍率、价格与 token 数重建（不读当前价格）。
+ * 与后端导出（pkg/billingbreakdown）用同一份夹具 billing-formula-cases.json 校验。
+ */
+export function resolveBillingProcess(
+  log: UsageLog,
+  other: LogOtherData | null
+): BillingProcess | null {
+  const recorded = getBillingBreakdown(other)
+  if (recorded && other) {
+    return {
+      breakdown: recorded,
+      source: 'recorded',
+      cacheHitRate: computeCacheHitRate(log, other),
+    }
+  }
+  if (!other) return null
+  const formula = buildBillingFormula(log, other)
+  if (!formula) return null
+  return {
+    breakdown: formulaToBreakdown(formula),
+    source: 'reconstructed',
+    cacheHitRate: formula.cacheHitRate,
   }
 }

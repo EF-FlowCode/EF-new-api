@@ -34,6 +34,56 @@ const extras = {
 }
 
 describe('amount expressions', () => {
+  test('Shanghai weekday pricing doubles only inside the two daily windows', () => {
+    const expression = `v2:(
+      weekday("Asia/Shanghai") >= 1 &&
+      weekday("Asia/Shanghai") <= 5 &&
+      (
+        (hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12) ||
+        (hour("Asia/Shanghai") >= 14 && hour("Asia/Shanghai") < 18)
+      )
+      ? tier("base", (p * 1 + c * 4 + cr * 0.02) * 2)
+      : tier("base", p * 1 + c * 4 + cr * 0.02)
+    ) / 1000000`
+    for (const [localTime, multiplier] of [
+      ['2026-12-14T08:59', 1],
+      ['2026-12-14T09:00', 2],
+      ['2026-12-14T11:59', 2],
+      ['2026-12-14T12:00', 1],
+      ['2026-12-18T13:59', 1],
+      ['2026-12-18T14:00', 2],
+      ['2026-12-18T17:59', 2],
+      ['2026-12-18T18:00', 1],
+      ['2026-12-19T10:00', 1],
+      ['2026-12-20T15:00', 1],
+    ] as const) {
+      const result = evalExprLocally(
+        expression,
+        1000,
+        100,
+        { ...extras, cacheReadTokens: 500 },
+        new Date(`${localTime}:00+08:00`)
+      )
+      assert.equal(result.error, null, result.error ?? localTime)
+      assert.equal(result.matchedTier, 'base', localTime)
+      assert.equal(result.cost, (1410 * multiplier) / 1_000_000, localTime)
+    }
+  })
+
+  test('time functions use the requested zone and fall back to UTC', () => {
+    const result = evalExprLocally(
+      `v2:month(" Asia/Shanghai ") == 2 && day("Asia/Shanghai") == 1 &&
+        weekday("Asia/Shanghai") == 0 && hour("Asia/Shanghai") == 0 &&
+        minute("Asia/Shanghai") == 37 && weekday("UTC") == 6 &&
+        day("") == 31 && hour("Invalid/Zone") == 16 ? 1 : 0`,
+      0,
+      0,
+      extras,
+      new Date('2026-01-31T16:37:00Z')
+    )
+    assert.deepEqual(result, { cost: 1, matchedTier: '', error: null })
+  })
+
   test('fixed prices retain their per-million display and charge actual amounts', () => {
     const expression = buildFlatTokenPriceExpr({
       ...EMPTY_FLAT_TOKEN_PRICES,
@@ -164,5 +214,21 @@ describe('amount expressions', () => {
     const config = tryParseVisualConfig(expression)
     assert.equal(config?.tiers[0]?.cache_create_12h_unit_cost, 25)
     assert.equal(generateExprFromVisualConfig(config), expression)
+  })
+
+  test('editing the shared write price preserves both longer durations', () => {
+    const config = tryParseVisualConfig(
+      toAmountExpression(
+        'tier("base", p * 1 + c * 2 + cr * 0.1 + cc * 3 + cc1h * 4 + cc12h * 5)'
+      )
+    )
+    assert.ok(config)
+    config.tiers[0].cache_create_unit_cost = 3.5
+    const saved = generateExprFromVisualConfig(config)
+    const tier = tryParseVisualConfig(saved)?.tiers[0]
+    assert.equal(tier?.cache_read_unit_cost, 0.1)
+    assert.equal(tier?.cache_create_unit_cost, 3.5)
+    assert.equal(tier?.cache_create_1h_unit_cost, 4)
+    assert.equal(tier?.cache_create_12h_unit_cost, 5)
   })
 })

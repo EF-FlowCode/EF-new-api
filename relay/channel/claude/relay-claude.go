@@ -2,6 +2,7 @@ package claude
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -31,6 +32,35 @@ func maybeMarkClaudeRefusal(c *gin.Context, stopReason string) {
 	}
 }
 
+// MarkClaudeRefusal records a refusal stop reason the way the Claude handlers
+// do, for bridges that render Claude responses in another protocol.
+func MarkClaudeRefusal(c *gin.Context, stopReason string) {
+	maybeMarkClaudeRefusal(c, stopReason)
+}
+
+// ApplyClaudeResponseUsage copies a non-stream Claude response's usage into
+// usage with Anthropic semantics (input tokens exclude cache reads and writes).
+func ApplyClaudeResponseUsage(usage *dto.Usage, claudeUsage *dto.ClaudeUsage) {
+	if usage == nil || claudeUsage == nil {
+		return
+	}
+	usage.PromptTokens = claudeUsage.InputTokens
+	usage.CompletionTokens = claudeUsage.OutputTokens
+	usage.TotalTokens = claudeUsage.InputTokens + claudeUsage.OutputTokens
+	usage.UsageSemantic = "anthropic"
+	usage.PromptTokensDetails.CachedTokens = claudeUsage.CacheReadInputTokens
+	usage.PromptTokensDetails.CachedCreationTokens = claudeUsage.CacheCreationInputTokens
+	usage.ClaudeCacheCreation5mTokens = claudeUsage.GetCacheCreation5mTokens()
+	usage.ClaudeCacheCreation1hTokens = claudeUsage.GetCacheCreation1hTokens()
+	usage.CompletionTokenDetails.ReasoningTokens = claudeUsage.GetThinkingTokens()
+}
+
+// OpenAIStyleUsageFromClaudeUsage returns usage whose input tokens include
+// cache reads and writes, as OpenAI-protocol clients expect.
+func OpenAIStyleUsageFromClaudeUsage(usage *dto.Usage) dto.Usage {
+	return buildOpenAIStyleUsageFromClaudeUsage(usage)
+}
+
 type ClaudeResponseInfo struct {
 	ResponseId   string
 	Created      int64
@@ -41,6 +71,7 @@ type ClaudeResponseInfo struct {
 	// GotUpstreamEvent 表示上游已交付至少一个有效事件（message_start / content_block_* / message_delta）；
 	// 为 false 时说明上游一个 token 都没给，不应再用本地估算补 usage。
 	GotUpstreamEvent bool
+	terminal         *relaycommon.StreamTerminal
 }
 
 func cacheCreationTokensForOpenAIUsage(usage *dto.Usage) int {
@@ -185,6 +216,7 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 			claudeInfo.Usage.ClaudeCacheCreation5mTokens = claudeResponse.Message.Usage.GetCacheCreation5mTokens()
 			claudeInfo.Usage.ClaudeCacheCreation1hTokens = claudeResponse.Message.Usage.GetCacheCreation1hTokens()
 			claudeInfo.Usage.CompletionTokens = claudeResponse.Message.Usage.OutputTokens
+			claudeInfo.Usage.CompletionTokenDetails.ReasoningTokens = claudeResponse.Message.Usage.GetThinkingTokens()
 		}
 	} else if claudeResponse.Type == "content_block_delta" {
 		if claudeResponse.Delta != nil {
@@ -193,6 +225,9 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 			}
 			if claudeResponse.Delta.Thinking != nil {
 				claudeInfo.ResponseText.WriteString(*claudeResponse.Delta.Thinking)
+			}
+			if claudeResponse.Delta.PartialJson != nil {
+				claudeInfo.ResponseText.WriteString(*claudeResponse.Delta.PartialJson)
 			}
 		}
 	} else if claudeResponse.Type == "message_delta" {
@@ -219,6 +254,14 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 			if claudeResponse.Usage.OutputTokens > 0 {
 				claudeInfo.Usage.CompletionTokens = claudeResponse.Usage.OutputTokens
 			}
+			// message_delta usage is cumulative: a reported breakdown (even 0)
+			// replaces the earlier count; an absent one keeps it.
+			if claudeResponse.Usage.OutputTokensDetails != nil {
+				claudeInfo.Usage.CompletionTokenDetails.ReasoningTokens = min(
+					max(claudeResponse.Usage.OutputTokensDetails.ThinkingTokens, 0),
+					max(claudeInfo.Usage.CompletionTokens, 0),
+				)
+			}
 			claudeInfo.Usage.TotalTokens = claudeInfo.Usage.PromptTokens + claudeInfo.Usage.CompletionTokens
 		}
 
@@ -244,6 +287,9 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		common.SysLog("error unmarshalling stream response: " + err.Error())
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
+	if claudeInfo.terminal != nil {
+		observeClaudeEvent(claudeInfo.terminal, &claudeResponse, data)
+	}
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
@@ -263,7 +309,9 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		c.Set("claude_web_search_requests", claudeResponse.Usage.ServerToolUse.WebSearchRequests)
 	}
 	if info.RelayFormat == types.RelayFormatClaude {
-		FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo)
+		if claudeResponse.Type != "content_block_delta" {
+			FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo)
+		}
 
 		if claudeResponse.Type == "message_start" {
 			// message_start, 获取usage
@@ -277,13 +325,18 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 				data = patchClaudeMessageDeltaUsageData(data, buildMessageDeltaPatchUsage(&claudeResponse, claudeInfo))
 			}
 		}
-		helper.ClaudeChunkData(c, claudeResponse, data)
+		if err := helper.ClaudeChunkData(c, claudeResponse, data); err != nil {
+			return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+		}
+		if claudeResponse.Type == "content_block_delta" && !relaycommon.UsageGraceActive(c) {
+			FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo)
+		}
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
 		responses, convErr := service.ConvertRelayStreamChunk[relaydto.ClaudeResponse, dto.ChatCompletionsStreamResponse](c, info, responseStream, &claudeResponse)
 		if convErr != nil {
 			return types.NewError(convErr, types.ErrorCodeBadResponseBody)
 		}
-		if !FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo) {
+		if claudeResponse.Type != "content_block_delta" && !FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo) {
 			return nil
 		}
 		for _, response := range responses {
@@ -291,8 +344,11 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			response.Created = claudeInfo.Created
 			response.Model = claudeInfo.Model
 			if err = helper.ObjectData(c, response); err != nil {
-				logger.LogError(c, "send_stream_response_failed: "+err.Error())
+				return types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 			}
+		}
+		if claudeResponse.Type == "content_block_delta" && len(responses) > 0 && !relaycommon.UsageGraceActive(c) {
+			FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo)
 		}
 	}
 	return nil
@@ -309,6 +365,52 @@ func claudeStreamUsageMissing(claudeInfo *ClaudeResponseInfo) (missingInput, mis
 }
 
 func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
+	completeClaudeStreamUsage(c, info, claudeInfo)
+
+	if info.RelayFormat == types.RelayFormatClaude {
+		//
+	} else if info.RelayFormat == types.RelayFormatOpenAI {
+		if info.ShouldIncludeUsage {
+			openAIUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
+			response := helper.GenerateFinalUsageResponse(claudeInfo.ResponseId, claudeInfo.Created, info.UpstreamModelName, openAIUsage)
+			err := helper.ObjectData(c, response)
+			if err != nil {
+				common.SysLog("send final response failed: " + err.Error())
+			}
+		}
+		helper.Done(c)
+	}
+}
+
+// SettleStreamErrorAfterOutput handles an error that stops a Claude stream
+// (an upstream error event, an unparsable or unconvertible event). Before any
+// content reached the client the error goes back to the relay, which retries
+// or reports it and refunds, as before. Once content was delivered the stream
+// cannot be replaced: the client gets the error event on this stream and the
+// delivered part is settled — upstream usage when reported, otherwise
+// estimated from the delivered content — instead of refunding everything,
+// the same as other streams interrupted after output (service/stream_abort.go).
+// eflow 按站长决定移植上游 080997bf2 的计费部分；重试部分 eflow 已等价。
+func SettleStreamErrorAfterOutput(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, outputDelivered bool, streamErr *types.NewAPIError) (*dto.Usage, *types.NewAPIError) {
+	if streamErr == nil {
+		return claudeInfo.Usage, nil
+	}
+	if delivered, tracked := info.StreamStatus.Delivery(); tracked {
+		outputDelivered = delivered
+	}
+	if !outputDelivered || !info.ClientReceivedOutput(c) {
+		return nil, streamErr
+	}
+	logger.LogWarn(c, "claude stream failed after output, settling delivered part: "+common.LocalLogPreview(streamErr.Error()))
+	streamErr.SetMessage(common.MessageWithRequestId(streamErr.Error(), c.GetString(common.RequestIdKey)))
+	helper.StreamErrorData(c, info.RelayFormat, streamErr)
+	completeClaudeStreamUsage(c, info, claudeInfo)
+	return claudeInfo.Usage, nil
+}
+
+// completeClaudeStreamUsage fills the usage a stream left unreported from the
+// streamed content, keeping the billing anomaly marks.
+func completeClaudeStreamUsage(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
 	if !claudeInfo.GotUpstreamEvent {
 		// 上游没交付任何事件（首字前客户端断开 / 上游无响应）：不按本地估算收费，
 		// 返回零 usage，由结算层按 0 结算并退回预扣。本地估算对含 base64 的
@@ -336,20 +438,6 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 	if claudeInfo.Usage != nil {
 		claudeInfo.Usage.UsageSemantic = "anthropic"
 	}
-
-	if info.RelayFormat == types.RelayFormatClaude {
-		//
-	} else if info.RelayFormat == types.RelayFormatOpenAI {
-		if info.ShouldIncludeUsage {
-			openAIUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage)
-			response := helper.GenerateFinalUsageResponse(claudeInfo.ResponseId, claudeInfo.Created, info.UpstreamModelName, openAIUsage)
-			err := helper.ObjectData(c, response)
-			if err != nil {
-				common.SysLog("send final response failed: " + err.Error())
-			}
-		}
-		helper.Done(c)
-	}
 }
 
 func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*dto.Usage, *types.NewAPIError) {
@@ -359,6 +447,9 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		Model:        info.UpstreamModelName,
 		ResponseText: strings.Builder{},
 		Usage:        &dto.Usage{},
+	}
+	if info.RelayFormat == types.RelayFormatClaude || (info.ChannelMeta != nil && info.ChannelSetting.StrictStreamTerminal) {
+		claudeInfo.terminal = &relaycommon.StreamTerminal{}
 	}
 	var responseStream *service.RelayResponseStream
 	if info.RelayFormat == types.RelayFormatOpenAI {
@@ -373,14 +464,32 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		}
 	}
 	var err *types.NewAPIError
+	outputDelivered := false
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		err = HandleStreamResponseData(c, info, claudeInfo, responseStream, data)
 		if err != nil {
 			sr.Stop(err)
+			return
 		}
-	})
+		if !outputDelivered && HasClaudeStreamOutput(data) {
+			outputDelivered = true
+		}
+	}, helper.WithFirstResponsePredicate(HasClaudeStreamOutput))
+	if claudeInfo.terminal != nil {
+		info.StreamStatus.RequireTerminal(*claudeInfo.terminal)
+	}
+	if err == nil && info.ChannelMeta != nil && info.ChannelSetting.StrictStreamTerminal && info.StreamStatus.MissingTerminal() {
+		err = types.NewErrorWithStatusCode(fmt.Errorf("Claude stream ended without message_stop"), types.ErrorCodeBadResponse, http.StatusBadGateway)
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonHandlerStop, err)
+		info.StreamStatus.RecordError(err.Error())
+	}
 	if err != nil {
-		return nil, err
+		return SettleStreamErrorAfterOutput(c, info, claudeInfo, outputDelivered, err)
+	}
+	// 连接已断，勿由转换器补写正常结束帧。调用方负责返回可重试错误或发送流式错误。
+	if info.StreamStatus.IsServerSideError() {
+		completeClaudeStreamUsage(c, info, claudeInfo)
+		return claudeInfo.Usage, nil
 	}
 	if responseStream != nil {
 		finalResponses, streamErr := service.FinalizeRelayResponseStream[dto.ChatCompletionsStreamResponse](c, info, responseStream)
@@ -416,14 +525,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		claudeInfo.Usage = &dto.Usage{}
 	}
 	if claudeResponse.Usage != nil {
-		claudeInfo.Usage.PromptTokens = claudeResponse.Usage.InputTokens
-		claudeInfo.Usage.CompletionTokens = claudeResponse.Usage.OutputTokens
-		claudeInfo.Usage.TotalTokens = claudeResponse.Usage.InputTokens + claudeResponse.Usage.OutputTokens
-		claudeInfo.Usage.UsageSemantic = "anthropic"
-		claudeInfo.Usage.PromptTokensDetails.CachedTokens = claudeResponse.Usage.CacheReadInputTokens
-		claudeInfo.Usage.PromptTokensDetails.CachedCreationTokens = claudeResponse.Usage.CacheCreationInputTokens
-		claudeInfo.Usage.ClaudeCacheCreation5mTokens = claudeResponse.Usage.GetCacheCreation5mTokens()
-		claudeInfo.Usage.ClaudeCacheCreation1hTokens = claudeResponse.Usage.GetCacheCreation1hTokens()
+		ApplyClaudeResponseUsage(claudeInfo.Usage, claudeResponse.Usage)
 	}
 	var responseData []byte
 	switch info.RelayFormat {

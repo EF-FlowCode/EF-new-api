@@ -25,6 +25,7 @@ import { Route as errors403RouteImport } from './routes/(errors)/403'
 import { Route as errors404RouteImport } from './routes/(errors)/404'
 import { Route as errors500RouteImport } from './routes/(errors)/500'
 import { Route as errors503RouteImport } from './routes/(errors)/503'
+import { Route as AuthenticatedAdminRouteRouteImport } from './routes/_authenticated/admin/route'
 import { Route as AuthenticatedChat2linkRouteImport } from './routes/_authenticated/chat2link'
 import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_authenticated/system-settings/route'
 import { Route as ConsoleLogRouteImport } from './routes/console/log'
@@ -40,6 +41,7 @@ import { Route as AuthenticatedChatChatIdRouteImport } from './routes/_authentic
 import { Route as AuthenticatedDashboardIndexRouteImport } from './routes/_authenticated/dashboard/index'
 import { Route as AuthenticatedDashboardSectionRouteImport } from './routes/_authenticated/dashboard/$section'
 import { Route as AuthenticatedErrorsErrorRouteImport } from './routes/_authenticated/errors/$error'
+import { Route as AuthenticatedExportDownloadIdRouteImport } from './routes/_authenticated/export-download/$id'
 import { Route as AuthenticatedGroupMonitoringIndexRouteImport } from './routes/_authenticated/group-monitoring/index'
 import { Route as AuthenticatedInvitationCodesIndexRouteImport } from './routes/_authenticated/invitation-codes/index'
 import { Route as AuthenticatedKeysIndexRouteImport } from './routes/_authenticated/keys/index'
@@ -61,6 +63,8 @@ import { Route as AuthenticatedUsageLogsSectionRouteImport } from './routes/_aut
 import { Route as AuthenticatedUsageRefundsIndexRouteImport } from './routes/_authenticated/usage-refunds/index'
 import { Route as AuthenticatedUsersIndexRouteImport } from './routes/_authenticated/users/index'
 import { Route as AuthenticatedWalletIndexRouteImport } from './routes/_authenticated/wallet/index'
+import { Route as AuthenticatedAdminObjectIndexRouteImport } from './routes/_authenticated/admin/$object/index'
+import { Route as AuthenticatedAdminObjectTabRouteImport } from './routes/_authenticated/admin/$object/$tab'
 import { Route as AuthenticatedPricingModelIdIndexRouteImport } from './routes/_authenticated/pricing/$modelId/index'
 import { Route as AuthenticatedSystemSettingsAuthIndexRouteImport } from './routes/_authenticated/system-settings/auth/index'
 import { Route as AuthenticatedSystemSettingsAuthSectionRouteImport } from './routes/_authenticated/system-settings/auth/$section'
@@ -155,6 +159,11 @@ const errors503Route = errors503RouteImport.update({
   path: '/503',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthenticatedAdminRouteRoute = AuthenticatedAdminRouteRouteImport.update({
+  id: '/admin',
+  path: '/admin',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedChat2linkRoute = AuthenticatedChat2linkRouteImport.update({
   id: '/chat2link',
   path: '/chat2link',
@@ -236,6 +245,12 @@ const AuthenticatedErrorsErrorRoute =
   AuthenticatedErrorsErrorRouteImport.update({
     id: '/errors/$error',
     path: '/errors/$error',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedExportDownloadIdRoute =
+  AuthenticatedExportDownloadIdRouteImport.update({
+    id: '/export-download/$id',
+    path: '/export-download/$id',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedGroupMonitoringIndexRoute =
@@ -361,6 +376,18 @@ const AuthenticatedWalletIndexRoute =
     path: '/wallet/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedAdminObjectIndexRoute =
+  AuthenticatedAdminObjectIndexRouteImport.update({
+    id: '/$object/',
+    path: '/$object/',
+    getParentRoute: () => AuthenticatedAdminRouteRoute,
+  } as any)
+const AuthenticatedAdminObjectTabRoute =
+  AuthenticatedAdminObjectTabRouteImport.update({
+    id: '/$object/$tab',
+    path: '/$object/$tab',
+    getParentRoute: () => AuthenticatedAdminRouteRoute,
+  } as any)
 const AuthenticatedPricingModelIdIndexRoute =
   AuthenticatedPricingModelIdIndexRouteImport.update({
     id: '/pricing/$modelId/',
@@ -456,6 +483,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
   '/user-agreement': typeof UserAgreementRoute
+  '/admin': typeof AuthenticatedAdminRouteRouteWithChildren
   '/system-settings': typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   '/forgot-password': typeof authForgotPasswordRoute
   '/oauth': typeof authOauthRoute
@@ -478,6 +506,7 @@ export interface FileRoutesByFullPath {
   '/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
+  '/export-download/$id': typeof AuthenticatedExportDownloadIdRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/tickets/$id': typeof AuthenticatedTicketsIdRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
@@ -503,6 +532,7 @@ export interface FileRoutesByFullPath {
   '/usage-refunds/': typeof AuthenticatedUsageRefundsIndexRoute
   '/users/': typeof AuthenticatedUsersIndexRoute
   '/wallet/': typeof AuthenticatedWalletIndexRoute
+  '/admin/$object/$tab': typeof AuthenticatedAdminObjectTabRoute
   '/system-settings/auth/$section': typeof AuthenticatedSystemSettingsAuthSectionRoute
   '/system-settings/content/$section': typeof AuthenticatedSystemSettingsContentSectionRoute
   '/system-settings/general/$section': typeof AuthenticatedSystemSettingsGeneralSectionRoute
@@ -510,6 +540,7 @@ export interface FileRoutesByFullPath {
   '/system-settings/maintenance/$section': typeof AuthenticatedSystemSettingsMaintenanceSectionRoute
   '/system-settings/models/$section': typeof AuthenticatedSystemSettingsModelsSectionRoute
   '/system-settings/request-limits/$section': typeof AuthenticatedSystemSettingsRequestLimitsSectionRoute
+  '/admin/$object/': typeof AuthenticatedAdminObjectIndexRoute
   '/pricing/$modelId/': typeof AuthenticatedPricingModelIdIndexRoute
   '/system-settings/auth/': typeof AuthenticatedSystemSettingsAuthIndexRoute
   '/system-settings/content/': typeof AuthenticatedSystemSettingsContentIndexRoute
@@ -523,6 +554,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
   '/user-agreement': typeof UserAgreementRoute
+  '/admin': typeof AuthenticatedAdminRouteRouteWithChildren
   '/forgot-password': typeof authForgotPasswordRoute
   '/oauth': typeof authOauthRoute
   '/otp': typeof authOtpRoute
@@ -544,6 +576,7 @@ export interface FileRoutesByTo {
   '/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
+  '/export-download/$id': typeof AuthenticatedExportDownloadIdRoute
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/tickets/$id': typeof AuthenticatedTicketsIdRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
@@ -569,6 +602,7 @@ export interface FileRoutesByTo {
   '/usage-refunds': typeof AuthenticatedUsageRefundsIndexRoute
   '/users': typeof AuthenticatedUsersIndexRoute
   '/wallet': typeof AuthenticatedWalletIndexRoute
+  '/admin/$object/$tab': typeof AuthenticatedAdminObjectTabRoute
   '/system-settings/auth/$section': typeof AuthenticatedSystemSettingsAuthSectionRoute
   '/system-settings/content/$section': typeof AuthenticatedSystemSettingsContentSectionRoute
   '/system-settings/general/$section': typeof AuthenticatedSystemSettingsGeneralSectionRoute
@@ -576,6 +610,7 @@ export interface FileRoutesByTo {
   '/system-settings/maintenance/$section': typeof AuthenticatedSystemSettingsMaintenanceSectionRoute
   '/system-settings/models/$section': typeof AuthenticatedSystemSettingsModelsSectionRoute
   '/system-settings/request-limits/$section': typeof AuthenticatedSystemSettingsRequestLimitsSectionRoute
+  '/admin/$object': typeof AuthenticatedAdminObjectIndexRoute
   '/pricing/$modelId': typeof AuthenticatedPricingModelIdIndexRoute
   '/system-settings/auth': typeof AuthenticatedSystemSettingsAuthIndexRoute
   '/system-settings/content': typeof AuthenticatedSystemSettingsContentIndexRoute
@@ -592,6 +627,7 @@ export interface FileRoutesById {
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
   '/privacy-policy': typeof PrivacyPolicyRoute
   '/user-agreement': typeof UserAgreementRoute
+  '/_authenticated/admin': typeof AuthenticatedAdminRouteRouteWithChildren
   '/_authenticated/system-settings': typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   '/(auth)/forgot-password': typeof authForgotPasswordRoute
   '/(auth)/oauth': typeof authOauthRoute
@@ -614,6 +650,7 @@ export interface FileRoutesById {
   '/_authenticated/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/_authenticated/dashboard/$section': typeof AuthenticatedDashboardSectionRoute
   '/_authenticated/errors/$error': typeof AuthenticatedErrorsErrorRoute
+  '/_authenticated/export-download/$id': typeof AuthenticatedExportDownloadIdRoute
   '/_authenticated/models/$section': typeof AuthenticatedModelsSectionRoute
   '/_authenticated/tickets/$id': typeof AuthenticatedTicketsIdRoute
   '/_authenticated/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
@@ -639,6 +676,7 @@ export interface FileRoutesById {
   '/_authenticated/usage-refunds/': typeof AuthenticatedUsageRefundsIndexRoute
   '/_authenticated/users/': typeof AuthenticatedUsersIndexRoute
   '/_authenticated/wallet/': typeof AuthenticatedWalletIndexRoute
+  '/_authenticated/admin/$object/$tab': typeof AuthenticatedAdminObjectTabRoute
   '/_authenticated/system-settings/auth/$section': typeof AuthenticatedSystemSettingsAuthSectionRoute
   '/_authenticated/system-settings/content/$section': typeof AuthenticatedSystemSettingsContentSectionRoute
   '/_authenticated/system-settings/general/$section': typeof AuthenticatedSystemSettingsGeneralSectionRoute
@@ -646,6 +684,7 @@ export interface FileRoutesById {
   '/_authenticated/system-settings/maintenance/$section': typeof AuthenticatedSystemSettingsMaintenanceSectionRoute
   '/_authenticated/system-settings/models/$section': typeof AuthenticatedSystemSettingsModelsSectionRoute
   '/_authenticated/system-settings/request-limits/$section': typeof AuthenticatedSystemSettingsRequestLimitsSectionRoute
+  '/_authenticated/admin/$object/': typeof AuthenticatedAdminObjectIndexRoute
   '/_authenticated/pricing/$modelId/': typeof AuthenticatedPricingModelIdIndexRoute
   '/_authenticated/system-settings/auth/': typeof AuthenticatedSystemSettingsAuthIndexRoute
   '/_authenticated/system-settings/content/': typeof AuthenticatedSystemSettingsContentIndexRoute
@@ -661,6 +700,7 @@ export interface FileRouteTypes {
     | '/'
     | '/privacy-policy'
     | '/user-agreement'
+    | '/admin'
     | '/system-settings'
     | '/forgot-password'
     | '/oauth'
@@ -683,6 +723,7 @@ export interface FileRouteTypes {
     | '/chat/$chatId'
     | '/dashboard/$section'
     | '/errors/$error'
+    | '/export-download/$id'
     | '/models/$section'
     | '/tickets/$id'
     | '/usage-logs/$section'
@@ -708,6 +749,7 @@ export interface FileRouteTypes {
     | '/usage-refunds/'
     | '/users/'
     | '/wallet/'
+    | '/admin/$object/$tab'
     | '/system-settings/auth/$section'
     | '/system-settings/content/$section'
     | '/system-settings/general/$section'
@@ -715,6 +757,7 @@ export interface FileRouteTypes {
     | '/system-settings/maintenance/$section'
     | '/system-settings/models/$section'
     | '/system-settings/request-limits/$section'
+    | '/admin/$object/'
     | '/pricing/$modelId/'
     | '/system-settings/auth/'
     | '/system-settings/content/'
@@ -728,6 +771,7 @@ export interface FileRouteTypes {
     | '/'
     | '/privacy-policy'
     | '/user-agreement'
+    | '/admin'
     | '/forgot-password'
     | '/oauth'
     | '/otp'
@@ -749,6 +793,7 @@ export interface FileRouteTypes {
     | '/chat/$chatId'
     | '/dashboard/$section'
     | '/errors/$error'
+    | '/export-download/$id'
     | '/models/$section'
     | '/tickets/$id'
     | '/usage-logs/$section'
@@ -774,6 +819,7 @@ export interface FileRouteTypes {
     | '/usage-refunds'
     | '/users'
     | '/wallet'
+    | '/admin/$object/$tab'
     | '/system-settings/auth/$section'
     | '/system-settings/content/$section'
     | '/system-settings/general/$section'
@@ -781,6 +827,7 @@ export interface FileRouteTypes {
     | '/system-settings/maintenance/$section'
     | '/system-settings/models/$section'
     | '/system-settings/request-limits/$section'
+    | '/admin/$object'
     | '/pricing/$modelId'
     | '/system-settings/auth'
     | '/system-settings/content'
@@ -796,6 +843,7 @@ export interface FileRouteTypes {
     | '/_authenticated'
     | '/privacy-policy'
     | '/user-agreement'
+    | '/_authenticated/admin'
     | '/_authenticated/system-settings'
     | '/(auth)/forgot-password'
     | '/(auth)/oauth'
@@ -818,6 +866,7 @@ export interface FileRouteTypes {
     | '/_authenticated/chat/$chatId'
     | '/_authenticated/dashboard/$section'
     | '/_authenticated/errors/$error'
+    | '/_authenticated/export-download/$id'
     | '/_authenticated/models/$section'
     | '/_authenticated/tickets/$id'
     | '/_authenticated/usage-logs/$section'
@@ -843,6 +892,7 @@ export interface FileRouteTypes {
     | '/_authenticated/usage-refunds/'
     | '/_authenticated/users/'
     | '/_authenticated/wallet/'
+    | '/_authenticated/admin/$object/$tab'
     | '/_authenticated/system-settings/auth/$section'
     | '/_authenticated/system-settings/content/$section'
     | '/_authenticated/system-settings/general/$section'
@@ -850,6 +900,7 @@ export interface FileRouteTypes {
     | '/_authenticated/system-settings/maintenance/$section'
     | '/_authenticated/system-settings/models/$section'
     | '/_authenticated/system-settings/request-limits/$section'
+    | '/_authenticated/admin/$object/'
     | '/_authenticated/pricing/$modelId/'
     | '/_authenticated/system-settings/auth/'
     | '/_authenticated/system-settings/content/'
@@ -991,6 +1042,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof errors503RouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/_authenticated/admin': {
+      id: '/_authenticated/admin'
+      path: '/admin'
+      fullPath: '/admin'
+      preLoaderRoute: typeof AuthenticatedAdminRouteRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/chat2link': {
       id: '/_authenticated/chat2link'
       path: '/chat2link'
@@ -1094,6 +1152,13 @@ declare module '@tanstack/react-router' {
       path: '/errors/$error'
       fullPath: '/errors/$error'
       preLoaderRoute: typeof AuthenticatedErrorsErrorRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/export-download/$id': {
+      id: '/_authenticated/export-download/$id'
+      path: '/export-download/$id'
+      fullPath: '/export-download/$id'
+      preLoaderRoute: typeof AuthenticatedExportDownloadIdRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/group-monitoring/': {
@@ -1243,6 +1308,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedWalletIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/admin/$object/': {
+      id: '/_authenticated/admin/$object/'
+      path: '/$object'
+      fullPath: '/admin/$object/'
+      preLoaderRoute: typeof AuthenticatedAdminObjectIndexRouteImport
+      parentRoute: typeof AuthenticatedAdminRouteRoute
+    }
+    '/_authenticated/admin/$object/$tab': {
+      id: '/_authenticated/admin/$object/$tab'
+      path: '/$object/$tab'
+      fullPath: '/admin/$object/$tab'
+      preLoaderRoute: typeof AuthenticatedAdminObjectTabRouteImport
+      parentRoute: typeof AuthenticatedAdminRouteRoute
+    }
     '/_authenticated/pricing/$modelId/': {
       id: '/_authenticated/pricing/$modelId/'
       path: '/pricing/$modelId'
@@ -1375,6 +1454,22 @@ const authRouteRouteWithChildren = authRouteRoute._addFileChildren(
   authRouteRouteChildren,
 )
 
+interface AuthenticatedAdminRouteRouteChildren {
+  AuthenticatedAdminObjectTabRoute: typeof AuthenticatedAdminObjectTabRoute
+  AuthenticatedAdminObjectIndexRoute: typeof AuthenticatedAdminObjectIndexRoute
+}
+
+const AuthenticatedAdminRouteRouteChildren: AuthenticatedAdminRouteRouteChildren =
+  {
+    AuthenticatedAdminObjectTabRoute: AuthenticatedAdminObjectTabRoute,
+    AuthenticatedAdminObjectIndexRoute: AuthenticatedAdminObjectIndexRoute,
+  }
+
+const AuthenticatedAdminRouteRouteWithChildren =
+  AuthenticatedAdminRouteRoute._addFileChildren(
+    AuthenticatedAdminRouteRouteChildren,
+  )
+
 interface AuthenticatedSystemSettingsRouteRouteChildren {
   AuthenticatedSystemSettingsIndexRoute: typeof AuthenticatedSystemSettingsIndexRoute
   AuthenticatedSystemSettingsAuthSectionRoute: typeof AuthenticatedSystemSettingsAuthSectionRoute
@@ -1433,12 +1528,14 @@ const AuthenticatedSystemSettingsRouteRouteWithChildren =
   )
 
 interface AuthenticatedRouteRouteChildren {
+  AuthenticatedAdminRouteRoute: typeof AuthenticatedAdminRouteRouteWithChildren
   AuthenticatedSystemSettingsRouteRoute: typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   AuthenticatedChat2linkRoute: typeof AuthenticatedChat2linkRoute
   AuthenticatedAdminTicketsIdRoute: typeof AuthenticatedAdminTicketsIdRoute
   AuthenticatedChatChatIdRoute: typeof AuthenticatedChatChatIdRoute
   AuthenticatedDashboardSectionRoute: typeof AuthenticatedDashboardSectionRoute
   AuthenticatedErrorsErrorRoute: typeof AuthenticatedErrorsErrorRoute
+  AuthenticatedExportDownloadIdRoute: typeof AuthenticatedExportDownloadIdRoute
   AuthenticatedModelsSectionRoute: typeof AuthenticatedModelsSectionRoute
   AuthenticatedTicketsIdRoute: typeof AuthenticatedTicketsIdRoute
   AuthenticatedUsageLogsSectionRoute: typeof AuthenticatedUsageLogsSectionRoute
@@ -1467,6 +1564,7 @@ interface AuthenticatedRouteRouteChildren {
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
+  AuthenticatedAdminRouteRoute: AuthenticatedAdminRouteRouteWithChildren,
   AuthenticatedSystemSettingsRouteRoute:
     AuthenticatedSystemSettingsRouteRouteWithChildren,
   AuthenticatedChat2linkRoute: AuthenticatedChat2linkRoute,
@@ -1474,6 +1572,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedChatChatIdRoute: AuthenticatedChatChatIdRoute,
   AuthenticatedDashboardSectionRoute: AuthenticatedDashboardSectionRoute,
   AuthenticatedErrorsErrorRoute: AuthenticatedErrorsErrorRoute,
+  AuthenticatedExportDownloadIdRoute: AuthenticatedExportDownloadIdRoute,
   AuthenticatedModelsSectionRoute: AuthenticatedModelsSectionRoute,
   AuthenticatedTicketsIdRoute: AuthenticatedTicketsIdRoute,
   AuthenticatedUsageLogsSectionRoute: AuthenticatedUsageLogsSectionRoute,

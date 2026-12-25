@@ -20,6 +20,10 @@ type memoryStore struct {
 	state                  model.TaskPluginSnapshot
 	readError, commitError error
 	nextID                 int64
+	// sources is the content-addressed source table (eflow). It has its own
+	// lock: like the SQL store, it is read outside the control transaction.
+	sourcesMu sync.Mutex
+	sources   map[string]model.TaskPluginSourceSnapshot
 }
 
 func (s *memoryStore) Read(context.Context) (model.TaskPluginSnapshot, error) {
@@ -43,9 +47,56 @@ func (s *memoryStore) Update(_ context.Context, change func(*model.TaskPluginSna
 			candidate.Plugins[i].Id = s.nextID
 		}
 	}
+	if err := s.storeSources(candidate.NewSources); err != nil {
+		return model.TaskPluginSnapshot{}, err
+	}
+	candidate.NewSources = nil
 	candidate.Revision++
 	s.state = candidate.Clone()
 	return candidate, nil
+}
+
+func (s *memoryStore) storeSources(rows []model.TaskPluginSourceSnapshot) error {
+	s.sourcesMu.Lock()
+	defer s.sourcesMu.Unlock()
+	if s.sources == nil {
+		s.sources = map[string]model.TaskPluginSourceSnapshot{}
+	}
+	for _, row := range rows {
+		if !row.Valid() {
+			return model.ErrTaskPluginIdentity
+		}
+		if old, ok := s.sources[row.SourceHash]; ok && old != row {
+			return model.ErrTaskPluginIdentity
+		}
+		s.sources[row.SourceHash] = row
+	}
+	return nil
+}
+
+func (s *memoryStore) ReadTaskPluginSources(_ context.Context, hashes []string) (map[string]model.TaskPluginSourceSnapshot, error) {
+	s.sourcesMu.Lock()
+	defer s.sourcesMu.Unlock()
+	if s.readError != nil {
+		return nil, s.readError
+	}
+	out := map[string]model.TaskPluginSourceSnapshot{}
+	for _, hash := range hashes {
+		if row, ok := s.sources[hash]; ok {
+			out[hash] = row
+		}
+	}
+	return out, nil
+}
+
+func (s *memoryStore) SeedTaskPluginSources(_ context.Context, rows []model.TaskPluginSourceSnapshot) (int, error) {
+	s.sourcesMu.Lock()
+	before := len(s.sources)
+	s.sourcesMu.Unlock()
+	err := s.storeSources(rows)
+	s.sourcesMu.Lock()
+	defer s.sourcesMu.Unlock()
+	return len(s.sources) - before, err
 }
 
 func testSource(key, version string, channel int) string {

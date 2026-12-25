@@ -48,10 +48,11 @@ func OpenAIResponsesRequestToGeminiChat(c context.Context, req *dto.OpenAIRespon
 	if err := applyResponsesTextToGemini(req.Text, geminiRequest, opts.Gemini.SupportsJSONSchemaModel(upstreamModelName)); err != nil {
 		return nil, err
 	}
-	intent, err := reasoning.FromOpenAIResponses(req)
+	intent, adjustments, err := reasoning.FromOpenAIResponses(req)
 	if err != nil {
 		return nil, reasoning.AsClientError(err)
 	}
+	convmeta.AddReasoningAdjustments(info, adjustments...)
 	pivot := dto.GeneralOpenAIRequest{Model: req.Model, MaxCompletionTokens: req.MaxOutputTokens}
 	if err := reasoning.ApplyToOpenAIChat(&pivot, intent); err != nil {
 		return nil, reasoning.AsClientError(err)

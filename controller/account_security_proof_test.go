@@ -54,6 +54,9 @@ func TestSelfServiceSecurityChangesRequireTheirOwnProof(t *testing.T) {
 	require.Equal(t, "TWOFA_SETUP_INVALID", result["code"], "another session cannot finish this setup")
 	_, result = h.do(http.MethodPost, "/2fa/enable", `{"code":"`+code+`"}`, "")
 	require.Equal(t, true, result["success"], result)
+	// Enabling consumed the code, so it cannot also authorize another change.
+	_, result = h.do(http.MethodPost, "/verify", `{"method":"2fa","scope":"2fa.disable","code":"`+code+`"}`, "")
+	require.Equal(t, "SECURITY_VERIFICATION_FAILED", result["code"], result)
 
 	// With 2FA enabled the password no longer authorizes security changes.
 	_, result = h.do(http.MethodPost, "/verify", `{"method":"password","scope":"2fa.disable","password":"new-password-2"}`, "")

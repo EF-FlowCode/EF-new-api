@@ -13,9 +13,7 @@ export function ForgotPassword() {
             {t('Forgot password')}
           </h2>
           <p className='text-muted-foreground text-left text-sm sm:text-base'>
-            {t(
-              'Enter your registered email and we will send you a link to reset your password.'
-            )}
+            {t('If this email is registered, we will send a reset link.')}
           </p>
           <p className='text-muted-foreground text-left text-sm sm:text-base'>
             {t("Don't have an account?")}{' '}

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"eflow.local/new-api/i18n"
 	"eflow.local/new-api/middleware"
 	"eflow.local/new-api/model"
 	relaycommon "eflow.local/new-api/relay/common"
@@ -25,7 +26,7 @@ func Playground(c *gin.Context) {
 
 	useAccessToken := c.GetBool("use_access_token")
 	if useAccessToken {
-		newAPIError = types.NewError(errors.New("暂不支持使用 access token"), types.ErrorCodeAccessDenied, types.ErrOptionWithSkipRetry())
+		newAPIError = types.NewError(errors.New(i18n.T(c, i18n.MsgRelayAccessTokenUnsupported)), types.ErrorCodeAccessDenied, types.ErrOptionWithSkipRetry())
 		return
 	}
 

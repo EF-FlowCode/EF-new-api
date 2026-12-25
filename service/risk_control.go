@@ -1159,7 +1159,7 @@ func validateRiskRule(rule *model.RiskRule) error {
 	// is intentional, see the function comment above.
 	parsedGroups := rule.ParsedGroups()
 	if rule.Enabled && len(parsedGroups) == 0 {
-		return errors.New("启用规则前必须至少选择一个分组")
+		return common.NewMessage("Select at least one group before enabling the rule")
 	}
 	groupsBytes, err := common.Marshal(parsedGroups)
 	if err != nil {

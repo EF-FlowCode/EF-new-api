@@ -23,6 +23,7 @@ import { useChartTheme } from '@/lib/use-chart-theme'
 import { cn } from '@/lib/utils'
 import { VCHART_OPTION } from '@/lib/vchart'
 import type { LatencyTimePoint, UptimeDayPoint } from '../lib/mock-stats'
+import { uptimeAxisMin } from '../lib/performance-series'
 
 function formatHourLabel(iso: string): string {
   const date = new Date(iso)
@@ -77,6 +78,18 @@ export function LatencyTrendChart(props: {
       group: point.group,
       ttft: point.ttft_ms,
     }))
+    const tooltip = {
+      title: { value: (d: { time: string }) => d.time },
+      content: [
+        {
+          key: t('Average TTFT'),
+          value: (d: { ttft: number }) =>
+            d.ttft >= 1000
+              ? t('{{value}}s', { value: (d.ttft / 1000).toFixed(2) })
+              : t('{{value}}ms', { value: Math.round(d.ttft) }),
+        },
+      ],
+    }
     return {
       type: 'line' as const,
       data: [{ id: 'latency', values: data }],
@@ -92,17 +105,7 @@ export function LatencyTrendChart(props: {
         style: { lineWidth: 2 },
       },
       legends: { visible: false },
-      tooltip: {
-        mark: {
-          title: { value: (d: { time: string }) => d.time },
-          content: [
-            {
-              key: t('Average TTFT'),
-              value: (d: { ttft: number }) => `${Math.round(d.ttft)} ms`,
-            },
-          ],
-        },
-      },
+      tooltip: { mark: tooltip, dimension: tooltip },
       axes: [
         {
           orient: 'bottom',
@@ -174,16 +177,23 @@ export function UptimeTrendChart(props: {
     const data = props.series.map((point) => ({
       date: formatDayLabel(point.date),
       uptime: point.uptime_pct,
-      incidents: point.incidents,
-      outage: point.outage_minutes,
     }))
+    const tooltip = {
+      title: { value: (d: { date: string }) => d.date },
+      content: [
+        {
+          key: t('Success rate'),
+          value: (d: { uptime: number }) => `${d.uptime.toFixed(2)}%`,
+        },
+      ],
+    }
 
     return {
       type: 'line' as const,
       data: [{ id: 'uptime', values: data }],
       xField: 'date',
       yField: 'uptime',
-      smooth: true,
+      smooth: false,
       line: {
         style: { stroke: '#10b981', lineWidth: 2 },
       },
@@ -200,25 +210,7 @@ export function UptimeTrendChart(props: {
           },
         },
       },
-      tooltip: {
-        mark: {
-          title: { value: (d: { date: string }) => d.date },
-          content: [
-            {
-              key: t('Uptime'),
-              value: (d: { uptime: number }) => `${d.uptime.toFixed(2)}%`,
-            },
-            {
-              key: t('Incidents'),
-              value: (d: { incidents: number }) => `${d.incidents}`,
-            },
-            {
-              key: t('Outage'),
-              value: (d: { outage: number }) => `${d.outage} ${t('minutes')}`,
-            },
-          ],
-        },
-      },
+      tooltip: { mark: tooltip, dimension: tooltip },
       axes: [
         {
           orient: 'bottom',
@@ -230,7 +222,7 @@ export function UptimeTrendChart(props: {
         },
         {
           orient: 'left',
-          min: 95,
+          min: uptimeAxisMin(props.series),
           max: 100,
           label: {
             formatMethod: (val: number | string) => `${val}%`,

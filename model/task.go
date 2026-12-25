@@ -11,6 +11,7 @@ import (
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
 	commonRelay "eflow.local/new-api/relay/common"
+	"gorm.io/gorm"
 )
 
 type TaskStatus string
@@ -348,11 +349,21 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 	return tasks
 }
 
+// unfinishedTasks 只保留状态既不是 FAILURE 也不是 SUCCESS 的任务。
+// 不按 progress 过滤：插件可能在任务进入终态前就把进度报成 100%，按 progress
+// 排除会让这类任务既不再轮询、也不会超时退款，预扣额度一直挂着。
+// 条件写成两个终态两侧的区间（FAILURE 排在 SUCCESS 之前），与 NOT IN 命中的行
+// 相同，直接用 tasks.status 现有的单列索引做范围扫描。
+func unfinishedTasks(tx *gorm.DB) *gorm.DB {
+	return tx.Where("(status < ? OR (status > ? AND status < ?) OR status > ?)",
+		TaskStatusFailure, TaskStatusFailure, TaskStatusSuccess, TaskStatusSuccess)
+}
+
 func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	var tasks []*Task
-	err := DB.Where("platform != ?", KnowledgeBatchPlatform).Where("progress != ?", "100%").
+	err := DB.Scopes(unfinishedTasks).Where("platform != ?", KnowledgeBatchPlatform).
 		Where(pollableTaskCondition).
-		Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess, TaskStatusBillingPending, TaskStatusSubmitting, TaskStatusSubmitUnknown}).
+		Where("status NOT IN ?", []string{TaskStatusBillingPending, TaskStatusSubmitting, TaskStatusSubmitUnknown}).
 		Where("submit_time < ?", cutoffUnix).
 		Order("submit_time").
 		Limit(limit).
@@ -370,10 +381,10 @@ const pollableTaskCondition = "(platform NOT IN ('1','17','24','35','36','41','4
 func GetAllUnFinishSyncTasks(limit int) []*Task {
 	var tasks []*Task
 	var err error
-	// get all tasks progress is not 100%
-	err = DB.Where("platform != ?", KnowledgeBatchPlatform).Where(pollableTaskCondition).
+	// 上游进度可能在任务进入终态前就到 100%，这类任务仍要继续轮询。
+	err = DB.Scopes(unfinishedTasks).Where("platform != ?", KnowledgeBatchPlatform).Where(pollableTaskCondition).
 		Where("(status != ? OR COALESCE(JSON_EXTRACT(private_data, '$.plugin_context.billing_retry_after'), 0) <= ?)", TaskStatusBillingPending, time.Now().Unix()).
-		Where("status NOT IN ?", []TaskStatus{TaskStatusSubmitting, TaskStatusSubmitUnknown}).Where("progress != ?", "100%").Where("status != ?", TaskStatusFailure).Where("status != ?", TaskStatusSuccess).Limit(limit).Order("updated_at, id").Find(&tasks).Error
+		Where("status NOT IN ?", []TaskStatus{TaskStatusSubmitting, TaskStatusSubmitUnknown}).Limit(limit).Order("updated_at, id").Find(&tasks).Error
 	if err != nil {
 		return nil
 	}
@@ -419,11 +430,11 @@ func (Task *Task) Insert() error {
 }
 
 type taskSnapshot struct {
-	Status     TaskStatus
-	Progress   string
-	StartTime  int64
-	FinishTime int64
-	FailReason string
+	Status       TaskStatus
+	Progress     string
+	StartTime    int64
+	FinishTime   int64
+	FailReason   string
 	ResultURL    string
 	Data         json.RawMessage
 	PollFailures int

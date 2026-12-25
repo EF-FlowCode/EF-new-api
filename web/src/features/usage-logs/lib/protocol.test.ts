@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { inboundProtocol, protocolRoute } from './protocol'
+import { inboundProtocol, protocolRoute, protocolRouteLabel } from './protocol'
 
 describe('log protocol', () => {
   test('maps governed paths, including the playground prefix', () => {
@@ -42,5 +42,27 @@ describe('log protocol', () => {
     )
     assert.equal(protocolRoute({}), null)
     assert.equal(protocolRoute(null), null)
+  })
+
+  test('a stored routing table conversion shows its target, or a generic label', () => {
+    const t = (key: string, opts?: Record<string, unknown>) =>
+      opts?.target ? key.replace('{{target}}', String(opts.target)) : key
+    const withChain = protocolRoute({
+      admin_info: {
+        protocol_attempts: [{ channel_id: 1, mode: 'conversion', status: 200 }],
+      },
+      request_conversion: ['OpenAI Compatible', 'Claude Messages'],
+    })
+    assert.deepEqual(withChain, {
+      kind: 'converted',
+      target: 'Claude Messages',
+    })
+    const withoutChain = protocolRoute({
+      admin_info: {
+        protocol_attempts: [{ channel_id: 1, mode: 'conversion', status: 200 }],
+      },
+    })
+    assert.deepEqual(withoutChain, { kind: 'conversion' })
+    assert.equal(protocolRouteLabel(withoutChain!, t), 'Converted by route')
   })
 })

@@ -1,6 +1,8 @@
-import { memo, useEffect, useState } from 'react'
+import { memo } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Activity, RotateCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { unwrapApiResult } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -26,52 +28,17 @@ const StatusDot = memo(function StatusDot(props: { status: number }) {
 
 export function UptimePanel() {
   const { t } = useTranslation()
-  const [groups, setGroups] = useState<UptimeGroupResult[]>([])
-  const [loading, setLoading] = useState(true)
-  const [refreshing, setRefreshing] = useState(false)
-
-  useEffect(() => {
-    const abortController = new AbortController()
-
-    getUptimeStatus()
-      .then((res) => {
-        if (abortController.signal.aborted) return
-        setGroups(res?.data || [])
-      })
-      .catch(() => {
-        if (abortController.signal.aborted) return
-        setGroups([])
-      })
-      .finally(() => {
-        if (!abortController.signal.aborted) {
-          setLoading(false)
-        }
-      })
-
-    return () => {
-      abortController.abort()
-    }
-  }, [])
-
-  const handleRefresh = () => {
-    const abortController = new AbortController()
-    setRefreshing(true)
-
-    getUptimeStatus()
-      .then((res) => {
-        if (abortController.signal.aborted) return
-        setGroups(res?.data || [])
-      })
-      .catch(() => {
-        if (abortController.signal.aborted) return
-        setGroups([])
-      })
-      .finally(() => {
-        if (!abortController.signal.aborted) {
-          setRefreshing(false)
-        }
-      })
-  }
+  const query = useQuery({
+    queryKey: ['uptime-status'],
+    queryFn: async () =>
+      unwrapApiResult<UptimeGroupResult[] | null>(
+        await getUptimeStatus(),
+        'Failed to load'
+      ) ?? [],
+    retry: false,
+    meta: { handlesServerError: true },
+  })
+  const groups = query.data ?? []
 
   return (
     <PanelWrapper
@@ -81,21 +48,24 @@ export function UptimePanel() {
           {t('Uptime')}
         </span>
       }
-      loading={loading}
+      loading={query.isPending}
+      error={query.isError}
+      onRetry={() => void query.refetch()}
+      retrying={query.isFetching}
       empty={!groups.length}
       emptyMessage={t('No uptime monitoring configured')}
       height='h-64 sm:h-80'
       headerActions={
         <Button
           variant='ghost'
-          size='sm'
-          onClick={handleRefresh}
-          disabled={refreshing}
-          className='size-7 p-0'
+          size='icon-sm'
+          onClick={() => void query.refetch()}
+          disabled={query.isFetching}
+          aria-label={t('Refresh')}
+          title={t('Refresh')}
         >
           <RotateCw
-            className={cn('size-3.5', refreshing && 'animate-spin')}
-            aria-label={t('Refresh')}
+            className={cn('size-3.5', query.isFetching && 'animate-spin')}
           />
         </Button>
       }

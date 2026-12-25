@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"eflow.local/new-api/common"
-	"eflow.local/new-api/i18n"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/service"
 	passkeysvc "eflow.local/new-api/service/passkey"
@@ -75,7 +74,7 @@ func startPendingLogin(c *gin.Context, user *model.User, loginMethod string, met
 	session.Set(pendingLoginFlowTokenSessionKey, flowToken)
 	session.Delete(loginPasskeyFlowKey)
 	if err := session.Save(); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgUserSessionSaveFailed)
+		common.ApiErrorT(c, "Failed to save session, please try again")
 		return
 	}
 	challenge := LoginChallenge{
@@ -89,11 +88,7 @@ func startPendingLogin(c *gin.Context, user *model.User, loginMethod string, met
 			challenge.Require2FA = true
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"message": i18n.T(c, i18n.MsgUserRequire2FA),
-		"success": true,
-		"data":    challenge,
-	})
+	common.ApiSuccessT(c, "Please enter two-factor authentication code", challenge)
 }
 
 // pendingLoginUser returns the user waiting for login verification in this
@@ -109,12 +104,12 @@ func pendingLoginUser(c *gin.Context, flowToken string) (*model.User, string, bo
 			clearPending2FA(session)
 			_ = session.Save()
 		}
-		writeSecurityStatusError(c, http.StatusOK, "AUTH_FLOW_INVALID", "会话已过期，请重新登录")
+		writeSecurityStatusError(c, http.StatusOK, "AUTH_FLOW_INVALID", "Session expired, please sign in again")
 		return nil, "", false
 	}
 	user, err := model.GetUserById(userID, false)
 	if err != nil {
-		writeSecurityStatusError(c, http.StatusOK, "AUTH_FLOW_INVALID", "会话已过期，请重新登录")
+		writeSecurityStatusError(c, http.StatusOK, "AUTH_FLOW_INVALID", "Session expired, please sign in again")
 		return nil, "", false
 	}
 	loginMethod, _ := session.Get(pending2FALoginMethodSessionKey).(string)
@@ -132,7 +127,7 @@ func finishPendingLogin(c *gin.Context, user *model.User, loginMethod, factor st
 	session.Delete(loginPasskeyFlowKey)
 	if user.Status != common.UserStatusEnabled {
 		_ = session.Save()
-		common.ApiErrorI18n(c, i18n.MsgAuthUserBanned)
+		common.ApiErrorT(c, "User has been banned")
 		return
 	}
 	setupLogin(user, c, loginMethod+"+"+factor)

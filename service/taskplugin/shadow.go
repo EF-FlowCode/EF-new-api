@@ -21,14 +21,29 @@ type shadowBinding struct {
 	sequence atomic.Uint64
 }
 
-func (m *Manager) buildView(s model.TaskPluginSnapshot) (*runtimeView, error) {
-	r, err := m.build(s)
+// buildView compiles a complete candidate view. pending selects how a bound
+// source missing from storage but held locally is stored: queued on s for the
+// caller's control-plane transaction, or written at once (refresh).
+func (m *Manager) buildView(ctx context.Context, s *model.TaskPluginSnapshot, pending bool) (*runtimeView, error) {
+	r, err := m.build(*s)
 	if err != nil {
 		return nil, err
 	}
-	v := &runtimeView{registry: r, shadow: map[int]*shadowBinding{}, production: map[int]*productionBinding{}}
+	v := &runtimeView{registry: r, shadow: map[int]*shadowBinding{}, production: map[int]*productionBinding{}, stale: map[int]*staleBinding{}}
+	// eflow: every binding's stored source is resolved, including paused ones,
+	// so status can report what each binding would run.
+	hashes := make([]string, 0, len(s.Production))
+	for _, b := range s.Production {
+		hashes = append(hashes, b.SourceHash)
+	}
+	sources, err := m.loadSources(ctx, s, hashes, pending)
+	if err != nil {
+		return nil, err
+	}
+	v.bindings = m.bindingStatuses(*s, sources)
 	if !s.Enabled {
-		m.fenceBindings(v, s)
+		m.fenceBindings(v, *s, sources)
+		v.finishBindingStatuses()
 		return v, nil
 	}
 	if len(s.Bindings) > 64 {
@@ -92,6 +107,7 @@ func (m *Manager) buildView(s model.TaskPluginSnapshot) (*runtimeView, error) {
 		}
 		v.shadow[b.ChannelID] = entry
 	}
+	old := m.view.Load()
 	for _, b := range s.Production {
 		if !b.Enabled {
 			continue
@@ -99,30 +115,34 @@ func (m *Manager) buildView(s model.TaskPluginSnapshot) (*runtimeView, error) {
 		if model.TaskPluginChannelType(b.Key) == 0 {
 			return nil, errors.New("invalid production binding")
 		}
-		source := ""
-		if b.Factory {
-			source = m.factories[b.Key]
-		} else {
-			for _, p := range s.Plugins {
-				if p.Key == b.Key && p.Version == b.Version && p.SourceHash == b.SourceHash && p.Enabled {
-					source = p.Source
-					break
-				}
-			}
-		}
-		if source == "" {
+		// A switched-off plugin or uploaded version is fenced, not routed.
+		if model.CheckTaskPluginEnabled(*s, model.TaskPluginIdentity{IdentityVersion: 1, APIVersion: 1, Key: b.Key, Version: b.Version, SourceHash: b.SourceHash, Factory: b.Factory}) != nil {
 			continue
 		}
-		h, err := host.Compile(source)
-		if err != nil {
-			return nil, err
+		// eflow: the binding runs the stored source with its hash, whatever
+		// this binary embeds. Only a source that is missing everywhere or does
+		// not compile on this host (a newer plugin on an older binary during a
+		// blue-green overlap) stops this one binding; nothing is rebound.
+		source, stored := sources[b.SourceHash]
+		if !stored {
+			v.stale[b.ChannelID] = &staleBinding{binding: b, reason: StaleReasonSourceMissing, handle: m.builtinHandle(b.Key)}
+			continue
 		}
-		if h.Identity() != (host.Identity{Key: b.Key, Version: b.Version, SourceHash: b.SourceHash}) {
-			return nil, errors.New("production plugin identity mismatch")
+		var h *host.Handle
+		if prior := old.production[b.ChannelID]; prior != nil && prior.handle.Identity().SourceHash == b.SourceHash {
+			h = prior.handle
+		} else if h, err = compileHandle(source.Source); err != nil {
+			v.stale[b.ChannelID] = &staleBinding{binding: b, reason: StaleReasonCompileFailed, handle: m.builtinHandle(b.Key)}
+			continue
 		}
-		v.production[b.ChannelID] = &productionBinding{binding: b, handle: h}
+		if h.Identity() != (host.Identity{Key: b.Key, Version: b.Version, SourceHash: b.SourceHash}) || h.Meta().APIVersion != source.APIVersion {
+			v.stale[b.ChannelID] = &staleBinding{binding: b, reason: StaleReasonIdentityMismatch, handle: h}
+			continue
+		}
+		v.production[b.ChannelID] = &productionBinding{binding: b, handle: h, source: source}
 	}
-	m.fenceBindings(v, s)
+	m.fenceBindings(v, *s, sources)
+	v.finishBindingStatuses()
 	return v, nil
 }
 

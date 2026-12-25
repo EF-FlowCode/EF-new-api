@@ -12,6 +12,12 @@ const messages = Object.fromEntries(
     JSON.parse(fs.readFileSync(path.join(web, 'src/i18n/locales', locale + '.json'), 'utf8')).translation,
   ])
 )
+// Match rsbuild.config.ts when a recovery message is missing from the locale.
+for (const translation of Object.values(messages)) {
+  for (const key of ['Retry loading', 'Resource connection offline', 'Loading will resume when your connection returns.', 'Page loading is taking longer than expected']) {
+    translation[key] ||= key
+  }
+}
 const bootstrap = fs.readFileSync(path.join(web, 'bootstrap/resource-recovery.js'), 'utf8')
   .replace('__RESOURCE_RECOVERY_MESSAGES__', JSON.stringify(messages).replaceAll('<', '\\u003c'))
 
@@ -25,17 +31,24 @@ const bootstrap = fs.readFileSync(path.join(web, 'bootstrap/resource-recovery.js
     let available = false
     let requests = 0
     let navigations = 0
+    let beaconBlocked = false
+    await context.route('https://static.cloudflareinsights.com/beacon.min.js', (route) => {
+      beaconBlocked = true
+      return route.abort('blockedbyclient')
+    })
     await context.route('http://recovery.test/**', async (route) => {
       const url = new URL(route.request().url())
       if (url.pathname === '/') {
         navigations++
-        return route.fulfill({ contentType: 'text/html', body: `<!doctype html><html lang="zh"><head><meta charset="UTF-8"><script>${bootstrap}</script></head><body><textarea aria-label="草稿">未保存的内容</textarea></body></html>` })
+        return route.fulfill({ contentType: 'text/html', body: `<!doctype html><html lang="zh"><head><meta charset="UTF-8"><script>${bootstrap}</script></head><body><textarea aria-label="草稿">未保存的内容</textarea><script type="module" src="https://static.cloudflareinsights.com/beacon.min.js"></script></body></html>` })
       }
       requests++
       if (!available) return route.abort('failed')
       return route.fulfill({ contentType: 'application/javascript', body: 'window.fixtureLoaded = true' })
     })
     await page.goto('http://recovery.test/')
+    assert.equal(beaconBlocked, true)
+    assert.equal(await page.evaluate(() => document.getElementById('resource-recovery') === null), true)
     await page.evaluate(() => {
       window.__newApiResourceRecovery.ready()
       window.startFixture = () => {
@@ -52,14 +65,15 @@ const bootstrap = fs.readFileSync(path.join(web, 'bootstrap/resource-recovery.js
       }
       window.startFixture()
     })
-    await page.getByRole('button', { name: '重试加载', exact: true }).waitFor({ timeout: 15000 })
+    const retry = page.getByRole('button', { name: messages.zh['Retry loading'], exact: true })
+    await retry.waitFor({ timeout: 15000 })
     assert.equal(requests, 4)
     assert.equal(navigations, 1)
     assert.equal(await page.getByRole('textbox', { name: '草稿' }).inputValue(), '未保存的内容')
     fs.mkdirSync('/src/.cache/resource-recovery', { recursive: true })
     await page.screenshot({ path: '/src/.cache/resource-recovery/retry.png' })
     available = true
-    await page.getByRole('button', { name: '重试加载', exact: true }).click()
+    await retry.click()
     assert.equal(await page.evaluate(() => window.fixturePromise), 'loaded')
     await page.locator('#resource-recovery').waitFor({ state: 'hidden' })
     assert.equal(requests, 5)
@@ -67,7 +81,7 @@ const bootstrap = fs.readFileSync(path.join(web, 'bootstrap/resource-recovery.js
 
     await context.setOffline(true)
     await page.evaluate(() => window.startFixture())
-    await page.getByText('网络连接已断开', { exact: true }).waitFor()
+    await page.getByText(messages.zh['Resource connection offline'], { exact: true }).waitFor()
     assert.equal(requests, 5)
     await context.setOffline(false)
     assert.equal(await page.evaluate(() => window.fixturePromise), 'loaded')

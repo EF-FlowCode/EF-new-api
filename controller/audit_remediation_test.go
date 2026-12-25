@@ -38,6 +38,7 @@ func TestAuditVerificationDependencyErrorsStopBeforeDatabase(t *testing.T) {
 		{"email-bind", "POST", "/api/oauth/email/bind", `{"email":"audit@example.com","code":"code"}`, EmailBind},
 		{"reset", "POST", "/api/user/reset", `{"email":"audit@example.com","token":"token"}`, ResetPassword},
 		{"send-reset", "GET", "/api/reset_password?email=audit@example.com", "", SendPasswordResetEmail},
+		{"send-register", "GET", "/api/verification?email=audit@example.com", "", SendEmailVerification},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()

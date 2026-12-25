@@ -88,6 +88,39 @@ def billing_check(state, directory):
     return drill_root(directory, record, 'billing-check-')
 
 
+def task_plugin_equivalence(state, directory):
+    """Replay recorded samples through bound and candidate plugin sources.
+
+    Old sources are the frozen baseline's bound sources (reviewed Git blobs by
+    hash), prices are the baseline pricing snapshot, bound channels' models come
+    from the same snapshot. Writes task-plugin-replay.json in every case.
+    """
+    import task_plugins
+    from release import PRIVATE, run_plugin_replay
+    plan = state['plan']
+    section = plan['task_plugins']
+    generation = PRIVATE / 'baselines' / state['baseline_generation']
+    task = read(generation / 'snapshot.json')['task_pricing']
+    sources = {checksum: row['source'] for checksum, row in read(generation / 'task-sources.json').items()}
+    pricing = read(fixtures_ready(directory) / 'pricing.json')
+    bindings = [{k: b[k] for k in ('channel_id', 'key', 'version', 'source_hash')} | {'enabled': bool(b.get('enabled'))}
+                for b in task['bindings']]
+    try:
+        data = task_plugins.replay_input(ROOT, section['changed'], plan['baseline'], bindings, task['channels'], pricing, sources)
+        report = run_plugin_replay(data)
+        passed, upgrades, problems = task_plugins.evaluate(report, section['changed'], section['accepted'], bindings)
+    except task_plugins.PluginReleaseError as error:
+        raise ReleaseError(str(error)) from None
+    result = {'result': 'passed' if passed else 'failed', 'changed': section['changed'], 'accepted': section['accepted'],
+              'bindings': bindings, 'upgrades': upgrades, 'problems': problems, 'report': report}
+    save(directory / 'task-plugin-replay.json', result)
+    for line in task_plugins.summary_lines(report, section['accepted'], {b['key'] for b in bindings}):
+        print(line, flush=True)
+    if not passed:
+        raise ReleaseError('任务插件计费回放未通过：' + '；'.join(problems))
+    return result
+
+
 def main(name, directory):
     state = read(directory / 'state.json')
     # eflow: a parallel lane passes its own slice of the pool so concurrent
@@ -128,7 +161,7 @@ def main(name, directory):
     elif name == 'backup_chain_restore':
         files = ('backup-client.Dockerfile', 'backup-client.repo')
         fingerprint = digest({n: file_hash(ROOT / 'scripts/images' / n) for n in files})
-        image = 'new-api-backup-client:8.4.8'
+        image = 'new-api-backup-client:8.4.13.1'
         found = subprocess.run(['docker', 'image', 'inspect', image], capture_output=True)
         cached = json.loads(found.stdout)[0] if found.returncode == 0 else {}
         if cached.get('Config', {}).get('Labels', {}).get('cc.e-flowcode.backup-client') != fingerprint:
@@ -154,6 +187,8 @@ def main(name, directory):
         result = subprocess.run(docker_check_command('task-pricing-preflight') + [str(directory)], cwd=ROOT, timeout=1750)
         if result.returncode:
             raise ReleaseError('Task pricing migration cannot be accepted; inspect task_pricing_readiness.json')
+    elif name == 'task_plugin_equivalence':
+        proof(task_plugin_equivalence(state, directory))
     elif name == 'api_and_ui':
         result = subprocess.run(docker_check_command('release-ui') + [str(directory)], cwd=ROOT, timeout=300)
         if result.returncode:

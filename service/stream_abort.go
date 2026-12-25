@@ -25,7 +25,23 @@ func StreamAbortRetryError(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 	if !info.IsStream || info.StreamStatus == nil {
 		return nil
 	}
-	if info.StreamStatus.IsServerSideError() && !info.ClientReceivedOutput(c) {
+	status := info.StreamStatus
+	delivered, observed := status.Delivery()
+	if !observed {
+		delivered = info.ClientReceivedOutput(c)
+	}
+	if status.ClientCancelled() {
+		return nil
+	}
+	empty := info.ChannelMeta != nil && info.ChannelSetting.NoChargeEmptyFailure && !delivered && !status.CompletionWritten() &&
+		(status.EmptyFailure() ||
+			(status.EndReason == relaycommon.StreamEndReasonEOF && info.ReceivedResponseCount == 0))
+	if empty {
+		err := types.NewErrorWithStatusCode(fmt.Errorf("upstream stream ended without output"), types.ErrorCodeBadResponse, http.StatusBadGateway)
+		status.SetEndReason(relaycommon.StreamEndReasonHandlerStop, err)
+		return err
+	}
+	if status.IsServerSideError() && !info.ClientReceivedOutput(c) {
 		return types.NewErrorWithStatusCode(
 			fmt.Errorf("stream failed before sending data: %s", info.StreamStatus.Summary()),
 			types.ErrorCodeBadResponse,

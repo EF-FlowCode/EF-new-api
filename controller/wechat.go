@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"eflow.local/new-api/common"
+	"eflow.local/new-api/i18n"
 	"eflow.local/new-api/middleware"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/service"
@@ -29,7 +30,7 @@ type wechatLoginResponse struct {
 
 func getWeChatIdByCode(code string, settings system_setting.LegacyOAuthSettings) (string, error) {
 	if code == "" {
-		return "", errors.New("无效的参数")
+		return "", common.NewMessage("Invalid parameters")
 	}
 	req, err := http.NewRequest("GET", fmt.Sprintf("%s/api/wechat/user?code=%s", settings.WeChatServerAddress, url.QueryEscape(code)), nil)
 	if err != nil {
@@ -53,7 +54,7 @@ func getWeChatIdByCode(code string, settings system_setting.LegacyOAuthSettings)
 		return "", errors.New(res.Message)
 	}
 	if res.Data == "" {
-		return "", errors.New("验证码错误或已过期")
+		return "", common.NewMessage("Verification code is incorrect or has expired")
 	}
 	return res.Data, nil
 }
@@ -63,20 +64,14 @@ func WeChatAuth(c *gin.Context) {
 	authSettings := common.GetAuthSettings()
 	userQuotaSettings := common.GetUserQuotaSettings()
 	if !settings.WeChatAuthEnabled {
-		c.JSON(http.StatusOK, gin.H{
-			"message": "管理员未开启通过微信登录以及注册",
-			"success": false,
-		})
+		common.ApiErrorT(c, "{{provider}} login and registration has not been enabled by administrator", providerParams("WeChat"))
 		return
 	}
 	code := c.Query("code")
 	invitationCodeValue := strings.TrimSpace(c.Query("invitation_code"))
 	wechatId, err := getWeChatIdByCode(code, settings)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"message": err.Error(),
-			"success": false,
-		})
+		common.ApiError(c, err)
 		return
 	}
 	user := model.User{
@@ -85,17 +80,11 @@ func WeChatAuth(c *gin.Context) {
 	if model.IsWeChatIdAlreadyTaken(wechatId) {
 		err := user.FillUserByWeChatId()
 		if err != nil {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": err.Error(),
-			})
+			common.ApiError(c, err)
 			return
 		}
 		if user.Id == 0 {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "用户已注销",
-			})
+			common.ApiErrorT(c, "User has been deleted")
 			return
 		}
 	} else {
@@ -140,19 +129,13 @@ func WeChatAuth(c *gin.Context) {
 			}
 			user.FinalizeOAuthUserCreation(inviterId, userQuotaSettings)
 		} else {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "管理员关闭了新用户注册",
-			})
+			common.ApiErrorT(c, "New user registration has been disabled by administrator")
 			return
 		}
 	}
 
 	if user.Status != common.UserStatusEnabled {
-		c.JSON(http.StatusOK, gin.H{
-			"message": "用户已被封禁",
-			"success": false,
-		})
+		common.ApiErrorT(c, "User has been banned")
 		return
 	}
 	completeLogin(&user, c, loginMethodWeChat)
@@ -165,18 +148,12 @@ type wechatBindRequest struct {
 func WeChatBind(c *gin.Context) {
 	settings := system_setting.GetLegacyOAuthSettings()
 	if !settings.WeChatAuthEnabled {
-		c.JSON(http.StatusOK, gin.H{
-			"message": "管理员未开启通过微信登录以及注册",
-			"success": false,
-		})
+		common.ApiErrorT(c, "{{provider}} login and registration has not been enabled by administrator", providerParams("WeChat"))
 		return
 	}
 	var req wechatBindRequest
 	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "无效的请求",
-		})
+		common.ApiErrorT(c, "Invalid request")
 		return
 	}
 	code := req.Code
@@ -190,24 +167,18 @@ func WeChatBind(c *gin.Context) {
 	}
 	wechatId, err := getWeChatIdByCode(code, settings)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"message": err.Error(),
-			"success": false,
-		})
+		common.ApiError(c, err)
 		return
 	}
 	if model.IsWeChatIdAlreadyTaken(wechatId) {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "该微信账号已被绑定",
-		})
+		common.ApiErrorT(c, "This {{provider}} account has already been bound", providerParams("WeChat"))
 		return
 	}
 	session := sessions.Default(c)
 	id := session.Get("id")
 	userId, ok := id.(int)
 	if !ok || userId == 0 {
-		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "message": "未登录"})
+		common.ApiErrorStatus(c, http.StatusUnauthorized, common.NewMessage("Not logged in"))
 		return
 	}
 	// 只更新绑定列，避免完整用户快照覆盖并发的状态变更。
@@ -216,6 +187,7 @@ func WeChatBind(c *gin.Context) {
 		return
 	}
 	recordUserSecurityAudit(c, userId, "user.binding_bind", map[string]any{"provider": "wechat"})
+	notifySecurityChange(c, userId, securityEvent{key: i18n.MsgEmailSecurityLoginLinked, provider: wechatProvider})
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",

@@ -18,7 +18,7 @@ func TestLegacyTaskAdoptionAndPauseMySQL(t *testing.T) {
 	source, err := plugins.Source("happyhorse")
 	require.NoError(t, err)
 	m := NewManager(s, map[string]string{"happyhorse": source})
-	bind := ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Factory: true, Enabled: true}
+	bind := ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Enabled: true}
 	require.NoError(t, m.BindProduction(t.Context(), 58, bind))
 	newTask := func(id string) model.Task {
 		task := queryTask(id, "happyhorse-1.0-t2v")

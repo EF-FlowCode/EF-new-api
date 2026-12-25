@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"eflow.local/new-api/common"
@@ -19,6 +20,8 @@ import (
 
 // UpdateTaskBulk 薄入口，实际轮询逻辑在 service 层
 func UpdateTaskBulk() {
+	// eflow: 跑轮询的进程（worker）顺带清理过期的成片缓存
+	service.StartTaskContentCacheJanitor()
 	service.TaskPollingLoop(context.Background(), 15*time.Second)
 }
 
@@ -65,8 +68,30 @@ func GetUserTask(c *gin.Context) {
 	items := model.TaskGetAllUserTask(userId, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), queryParams)
 	total := model.TaskCountAllUserTask(userId, queryParams)
 	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(tasksToDto(items, false))
+	result := tasksToDto(items, false)
+	for i, task := range items {
+		redactSelfTaskDto(task, result[i])
+	}
+	pageInfo.SetItems(result)
 	common.ApiSuccess(c, pageInfo)
+}
+
+// redactSelfTaskDto shapes the console's own-task view (eflow). The channel,
+// the upstream model name, stored provider result URLs and raw provider
+// payloads are operator-only: results are served through
+// /v1/videos/{task_id}/content. Suno keeps its payload because the audio clips
+// in it are the result itself.
+func redactSelfTaskDto(task *model.Task, out *dto.TaskDto) {
+	out.ChannelId = 0
+	out.ResultURL = ""
+	out.Properties = model.Properties{Input: task.Properties.Input, OriginModelName: task.Properties.OriginModelName}
+	if task.Platform != constant.TaskPlatformSuno {
+		out.Data = nil
+	}
+	// Legacy rows kept the result URL in fail_reason.
+	if task.Status == model.TaskStatusSuccess && strings.HasPrefix(strings.TrimSpace(task.FailReason), "http") {
+		out.FailReason = ""
+	}
 }
 
 func tasksToDto(tasks []*model.Task, fillUser bool) []*dto.TaskDto {
@@ -124,8 +149,9 @@ func markDisabledTaskChannels(tasks []*model.Task, result []*dto.TaskDto) {
 		}
 		active := enabled[task.ChannelId]
 		if active && task.PrivateData.Plugin != nil {
-			_, binding, bound := management.Default.ProductionHandle(task.ChannelId)
-			active = bound && binding.Key == task.PrivateData.Plugin.Key
+			// A stale binding (eflow) stops new submissions only; it is not off.
+			key, bound := management.Default.BoundProductionKey(task.ChannelId)
+			active = bound && key == task.PrivateData.Plugin.Key
 		}
 		if !active {
 			result[i].ChannelStatus = management.ChannelStatusDisabled

@@ -37,6 +37,7 @@ import {
   type ServerTableUrlConfig,
   writeFilterValues,
 } from './server-table-state'
+import { useColumnVisibility } from './use-column-visibility'
 
 const EMPTY_SELECTION: RowSelectionState = {}
 const EMPTY_SORTING: SortingState = []
@@ -95,7 +96,10 @@ export type UseServerTableOptions<TData> = {
   enableRowSelection?: boolean | ((row: Row<TData>) => boolean)
   /** 行的稳定 id；启用行选择时务必提供，否则翻页后会把别页同位置的行当成已选 */
   getRowId?: (row: TData) => string
+  /** 默认隐藏的列：{ columnId: false } */
   initialColumnVisibility?: VisibilityState
+  /** 传了就把用户的列显隐记在本机，如 'topup-history' */
+  columnVisibilityKey?: string
   /** 取数失败时的兜底提示文案 */
   errorMessage?: string
   enabled?: boolean
@@ -150,6 +154,7 @@ export function useServerTable<TData>(
     enableRowSelection = false,
     getRowId,
     initialColumnVisibility,
+    columnVisibilityKey,
     errorMessage,
     enabled = true,
   } = options
@@ -273,7 +278,6 @@ export function useServerTable<TData>(
   )
 
   // queryFn 由页面传入、通常是内联函数；影响取数范围的条件由页面放进 queryKey
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   const query = useQuery({
     queryKey: [...queryKey, params],
     queryFn: ({ signal }) => queryFn(params, signal),
@@ -319,8 +323,9 @@ export function useServerTable<TData>(
     })
   }
 
-  const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(
-    initialColumnVisibility ?? {}
+  const [columnVisibility, setColumnVisibility] = useColumnVisibility(
+    columnVisibilityKey,
+    initialColumnVisibility
   )
 
   const table = useReactTable({

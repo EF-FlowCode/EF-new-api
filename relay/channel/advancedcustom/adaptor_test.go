@@ -17,6 +17,65 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestSub2APIAuthAndPath(t *testing.T) {
+	for _, p := range []string{dto.SubChat, dto.SubResponses, dto.SubMessages, dto.SubCompact, dto.SubGemini} {
+		info := advancedCustomTestInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{dto.Sub2APIRoute(p).AdvancedCustomRoute}})
+		info.ChannelType = constant.ChannelTypeSub2API
+		info.ApiKey = "upstream-test"
+		info.UpstreamModelName = "local"
+		info.RequestURLPath = strings.ReplaceAll(p, "{model}", "local")
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest("POST", info.RequestURLPath, nil)
+		c.Request.Header.Set("Authorization", "Bearer user")
+		c.Request.Header.Set("Cookie", "secret")
+		if p == dto.SubMessages {
+			info.RelayFormat = types.RelayFormatClaude
+		}
+		if p == dto.SubGemini {
+			info.RelayFormat = types.RelayFormatGemini
+			info.RelayMode = relayconstant.RelayModeGemini
+		}
+		a := &Adaptor{}
+		u, err := a.GetRequestURL(info)
+		require.NoError(t, err)
+		require.Equal(t, "https://gateway.example"+info.RequestURLPath, u)
+		h := http.Header{}
+		require.NoError(t, a.SetupRequestHeader(c, &h, info))
+		require.Empty(t, h.Get("Cookie"))
+		require.Equal(t, "Bearer upstream-test", h.Get("Authorization"))
+		if p == dto.SubMessages {
+			require.Equal(t, "upstream-test", h.Get("x-api-key"))
+			require.NotEmpty(t, h.Get("anthropic-version"))
+		}
+		if p == dto.SubGemini {
+			require.Equal(t, "upstream-test", h.Get("x-goog-api-key"))
+		}
+	}
+}
+
+func TestNativeGeminiStreamURL(t *testing.T) {
+	for _, stream := range []bool{true, false} {
+		info := advancedCustomTestInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+			IncomingPath: "/v1beta/models/{model}:generateContent",
+			UpstreamPath: "/v1beta/models/{model}:generateContent?x=1",
+		}}})
+		info.RequestURLPath = "/v1beta/models/gemini-4-flash:generateContent"
+		info.UpstreamModelName = "gemini-4-flash"
+		info.RelayFormat = types.RelayFormatGemini
+		info.RelayMode = relayconstant.RelayModeGemini
+		info.IsStream = stream
+		info.DisablePing = false
+		got, err := (&Adaptor{}).GetRequestURL(info)
+		require.NoError(t, err)
+		want := "https://gateway.example/v1beta/models/gemini-4-flash:generateContent?x=1"
+		if stream {
+			want = "https://gateway.example/v1beta/models/gemini-4-flash:streamGenerateContent?alt=sse&x=1"
+		}
+		require.Equal(t, want, got)
+		require.Equal(t, stream, info.DisablePing)
+	}
+}
+
 func TestAdaptorMatchesAdvancedRouteByModel(t *testing.T) {
 	info := advancedCustomTestInfo(&dto.AdvancedCustomConfig{
 		Routes: []dto.AdvancedCustomRoute{

@@ -69,7 +69,7 @@ func TestManageUserQuotaOverrideCacheFailureAuditsTheCommittedWrite(t *testing.T
 
 	_, result := h.do(http.MethodPost, "/manage", fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":"override","value":100}`, target.Id), "")
 	require.Equal(t, false, result["success"], result)
-	require.Contains(t, result["message"], "用户额度已保存")
+	require.Equal(t, "The quota was saved, but the balance cache could not be cleared: {{error}}", result["message_key"], result)
 	require.NoError(t, db.First(&target, target.Id).Error)
 	require.Equal(t, 100, target.Quota)
 

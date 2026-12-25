@@ -1,4 +1,4 @@
-FROM oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d AS builder
+FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 AS builder
 
 WORKDIR /build
 COPY web/package.json .
@@ -11,8 +11,8 @@ RUN VERSION_FROM_FILE="$(tr -d '\r\n' < VERSION)" \
     && RESOLVED_VERSION="${VERSION_FROM_FILE:-${BUILD_VERSION:-v0.0.0}}" \
     && DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION="${RESOLVED_VERSION}" bun run build
 
-FROM golang:1.26.10-alpine@sha256:27f2d3b83cfc5803c8078f8e730af0f7c431bf067afaec8f60a36fb763187cba AS builder2
-ENV GO111MODULE=on CGO_ENABLED=0
+FROM golang:1.26.12-alpine@sha256:b82b693a5d1505a9addd21e8ffdd78df3911b2d2189f355418aa5cd13f3a7031 AS builder2
+ENV GO111MODULE=on CGO_ENABLED=0 GOTOOLCHAIN=local
 # eflow: 国内构建走 goproxy.cn,避免默认 proxy.golang.org 拉依赖 EOF/超时;
 # ,direct 回退保证国外网络也能用。
 ENV GOPROXY=https://goproxy.cn,direct
@@ -36,7 +36,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     && RESOLVED_VERSION="${VERSION_FROM_FILE:-${BUILD_VERSION:-v0.0.0}}" \
     && go build -ldflags "-s -w -X 'eflow.local/new-api/common.Version=${RESOLVED_VERSION}'" -o new-api
 
-FROM debian:bookworm-slim@sha256:f06537653ac770703bc45b4b113475bd402f451e85223f0f2837acbf89ab020a
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tzdata libasan8 wget \

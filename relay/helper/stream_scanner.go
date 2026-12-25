@@ -75,12 +75,13 @@ func (b *StreamWriteBudget) Deadline(now time.Time, n int) time.Time {
 //
 // It also records whether anything other than keepalive pings was written:
 // a ping commits the response headers but gives the client no output, so the
-// request can still be retried on another channel and must not be settled as
-// delivered (see relaycommon.ResponseOutputWritten).
+// response is committed for retry purposes, but a ping alone is not output.
 type streamResponseWriter struct {
 	gin.ResponseWriter
 	budget         StreamWriteBudget
 	payloadWritten atomic.Bool
+	// lastWrite is when the client last got bytes (Unix nanoseconds).
+	lastWrite atomic.Int64
 	// request is the client request this writer serves; nil in tests that
 	// build the writer directly.
 	request *gin.Context
@@ -111,11 +112,13 @@ func (w *streamResponseWriter) WriteString(s string) (int, error) {
 	if len(s) > 0 {
 		w.payloadWritten.Store(true)
 	}
+	w.lastWrite.Store(time.Now().UnixNano())
 	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(w.budget.Deadline(time.Now(), len(s)))
 	return w.ResponseWriter.WriteString(s)
 }
 
 func (w *streamResponseWriter) write(p []byte) (int, error) {
+	w.lastWrite.Store(time.Now().UnixNano())
 	_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(w.budget.Deadline(time.Now(), len(p)))
 	return w.ResponseWriter.Write(p)
 }
@@ -155,10 +158,34 @@ func waitUpstreamUsage(c *gin.Context, info *relaycommon.RelayInfo, stopChan <-c
 	}
 }
 
-func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
+// StreamScannerOption customizes StreamScannerHandler behavior.
+type StreamScannerOption func(*streamScannerConfig)
+
+type streamScannerConfig struct {
+	isFirstResponse func(data string) bool
+}
+
+// WithFirstResponsePredicate delays info.SetFirstResponseTime until a data
+// payload satisfies pred. A nil predicate keeps the default of recording the
+// first data payload (移植上游 b69778632). It only moves the first-response
+// timestamp: the idle timer still resets on every data line.
+func WithFirstResponsePredicate(pred func(data string) bool) StreamScannerOption {
+	return func(cfg *streamScannerConfig) {
+		cfg.isFirstResponse = pred
+	}
+}
+
+func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult), opts ...StreamScannerOption) {
 
 	if resp == nil || dataHandler == nil {
 		return
+	}
+
+	var cfg streamScannerConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
 	}
 
 	// Finish the request keepalive before changing headers. The scanner owns
@@ -334,7 +361,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			if data == "" {
 				return true
 			}
-			info.SetFirstResponseTime()
+			if info.IsFirstResponsePending() && (cfg.isFirstResponse == nil || cfg.isFirstResponse(data)) {
+				info.SetFirstResponseTime()
+			}
 			info.ReceivedResponseCount++
 			select {
 			case dataChan <- data:
@@ -426,6 +455,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		// 客户端断开。eflow: 上游请求在宽限期内仍然存活（relaycommon.ClientRequestContext），
 		// 这段时间只读不写，等上游的结束帧和 usage：等到了就按真实用量正常结算；
 		// 宽限期结束仍没等到，再关闭上游、按已收到的内容估算结算。
+		info.StreamStatus.MarkCancelled()
 		usageDrained = waitUpstreamUsage(c, info, stopChan, ticker)
 		if !usageDrained {
 			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, c.Request.Context().Err())
@@ -436,7 +466,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 	// All stream goroutines have joined. Done from a successfully delivered
 	// protocol completion can now correct a client cancellation that won the
 	// race while its callback was still writing. Failed writes never call Done.
-	if sr.done {
+	if sr.done || info.StreamStatus.CompletionWritten() {
 		info.StreamStatus.ReconcileDeliveredCompletion()
 	}
 	if usageDrained && info.StreamStatus.IsNormalEnd() {

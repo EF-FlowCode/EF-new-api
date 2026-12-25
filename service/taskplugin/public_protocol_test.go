@@ -17,7 +17,7 @@ func publicTestManager(t *testing.T) *Manager {
 	for id, key := range map[int]string{1: "alibaba", 2: "doubao", 3: "alibaba", 4: "happyhorse"} {
 		h, err := host.Compile(m.factories[key])
 		require.NoError(t, err)
-		require.NoError(t, m.BindProduction(t.Context(), id, ProductionBindingRequest{Key: key, Version: h.Identity().Version, Factory: true, Enabled: true}))
+		require.NoError(t, m.BindProduction(t.Context(), id, ProductionBindingRequest{Key: key, Version: h.Identity().Version, Enabled: true}))
 	}
 	return m
 }

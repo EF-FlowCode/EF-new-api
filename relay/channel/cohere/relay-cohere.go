@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/dto"
@@ -81,6 +80,11 @@ func stopReasonCohere2OpenAI(reason string) string {
 	}
 }
 
+// cohereStreamHasOutput: 未结束且带文本的块才算首字（eflow 自加，参照上游 b69778632）。
+func cohereStreamHasOutput(resp *CohereResponse) bool {
+	return resp != nil && !resp.IsFinished && resp.Text != ""
+}
+
 func cohereStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	responseId := helper.GetResponseID(c)
 	createdTime := common.GetTimestamp()
@@ -112,20 +116,19 @@ func cohereStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		stopChan <- true
 	}()
 	helper.SetEventStreamHeaders(c)
-	isFirst := true
 	c.Stream(func(w io.Writer) bool {
 		select {
 		case data := <-dataChan:
-			if isFirst {
-				isFirst = false
-				info.FirstResponseTime = time.Now()
-			}
 			data = strings.TrimSuffix(data, "\r")
 			var cohereResp CohereResponse
 			err := json.Unmarshal([]byte(data), &cohereResp)
 			if err != nil {
 				common.SysLog("error unmarshalling stream response: " + err.Error())
 				return true
+			}
+			// eflow: 首字按第一个带文本的块记录，不再是第一行（参照上游 b69778632）。
+			if cohereStreamHasOutput(&cohereResp) && info.IsFirstResponsePending() {
+				info.SetFirstResponseTime()
 			}
 			var openaiResp dto.ChatCompletionsStreamResponse
 			openaiResp.Id = responseId

@@ -31,6 +31,14 @@ func RecordRelayErrorSample(info *relaycommon.RelayInfo, statusCode int, content
 	recordRelaySample(info, false, 0, statusCode, content)
 }
 
+// 提前取消没有消费样本，单独计入新指标，不能污染旧可用率。
+func RecordRelayCancellation(info *relaycommon.RelayInfo) {
+	if info == nil || !info.IsStream || !shouldRecordRelaySample(operation_setting.GetGroupMonitoringSetting(), info.OriginModelName, 0, "") {
+		return
+	}
+	Record(Sample{Model: info.OriginModelName, Group: info.UsingGroup, Cancelled: true, CancelOnly: true})
+}
+
 func recordRelaySample(info *relaycommon.RelayInfo, success bool, outputTokens int64, statusCode int, content string) {
 	if info == nil {
 		return
@@ -53,7 +61,16 @@ func recordRelaySample(info *relaycommon.RelayInfo, success bool, outputTokens i
 	if generationMs <= 0 {
 		generationMs = latencyMs
 	}
+	status := info.StreamStatus
+	delivered, observed := status.Delivery()
+	if !observed {
+		delivered = info.SendResponseCount > 0
+	}
+	interrupted := status != nil && delivered && (status.IsServerSideError() || status.HandlerStoppedWithError())
 	Record(Sample{
+		Interrupted:  interrupted,
+		Cancelled:    status.ClientCancelled(),
+		Failed:       status.ResponseFailed() || status.MissingTerminal(),
 		Model:        info.OriginModelName,
 		Group:        info.UsingGroup,
 		LatencyMs:    latencyMs,
@@ -111,13 +128,17 @@ func Query(params QueryParams) (QueryResult, error) {
 			group:    row.Group,
 			bucketTs: row.BucketTs,
 		}, counters{
-			requestCount:   row.RequestCount,
-			successCount:   row.SuccessCount,
-			totalLatencyMs: row.TotalLatencyMs,
-			ttftSumMs:      row.TtftSumMs,
-			ttftCount:      row.TtftCount,
-			outputTokens:   row.OutputTokens,
-			generationMs:   row.GenerationMs,
+			outcomeCount:     row.OutcomeCount,
+			completeCount:    row.CompleteCount,
+			interruptedCount: row.InterruptedCount,
+			cancelledCount:   row.CancelledCount,
+			requestCount:     row.RequestCount,
+			successCount:     row.SuccessCount,
+			totalLatencyMs:   row.TotalLatencyMs,
+			ttftSumMs:        row.TtftSumMs,
+			ttftCount:        row.TtftCount,
+			outputTokens:     row.OutputTokens,
+			generationMs:     row.GenerationMs,
 		})
 	}
 
@@ -155,11 +176,15 @@ func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
 	totals := map[string]counters{}
 	for _, row := range rows {
 		totals[row.ModelName] = counters{
-			requestCount:   row.RequestCount,
-			successCount:   row.SuccessCount,
-			totalLatencyMs: row.TotalLatencyMs,
-			outputTokens:   row.OutputTokens,
-			generationMs:   row.GenerationMs,
+			outcomeCount:     row.OutcomeCount,
+			completeCount:    row.CompleteCount,
+			interruptedCount: row.InterruptedCount,
+			cancelledCount:   row.CancelledCount,
+			requestCount:     row.RequestCount,
+			successCount:     row.SuccessCount,
+			totalLatencyMs:   row.TotalLatencyMs,
+			outputTokens:     row.OutputTokens,
+			generationMs:     row.GenerationMs,
 		}
 	}
 
@@ -205,15 +230,11 @@ func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
 			}
 		}
 		snap := value.(*atomicBucket).snapshot()
-		if snap.requestCount == 0 {
+		if snap.requestCount == 0 && snap.outcomeCount == 0 {
 			return true
 		}
 		cur := totals[k.model]
-		cur.requestCount += snap.requestCount
-		cur.successCount += snap.successCount
-		cur.totalLatencyMs += snap.totalLatencyMs
-		cur.outputTokens += snap.outputTokens
-		cur.generationMs += snap.generationMs
+		cur.merge(snap)
 		totals[k.model] = cur
 		addLat(k.model, k.bucketTs, snap.totalLatencyMs, snap.requestCount)
 		return true
@@ -221,11 +242,11 @@ func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
 
 	models := make([]ModelSummary, 0, len(totals))
 	for name, total := range totals {
-		if total.requestCount == 0 {
+		if total.requestCount == 0 && total.outcomeCount == 0 {
 			continue
 		}
-		avgLatency := total.totalLatencyMs / total.requestCount
-		successRate := float64(total.successCount) / float64(total.requestCount) * 100
+		avgLatency := avg(total.totalLatencyMs, total.requestCount)
+		successRate := successRate(total)
 		avgTps := 0.0
 		if total.generationMs > 0 {
 			avgTps = float64(total.outputTokens) / (float64(total.generationMs) / 1000.0)
@@ -244,6 +265,7 @@ func QuerySummaryAll(hours int, groups []string) (SummaryAllResult, error) {
 			}
 		}
 		models = append(models, ModelSummary{
+			outcomeRates:  rates(total),
 			ModelName:     name,
 			AvgLatencyMs:  avgLatency,
 			SuccessRate:   math.Round(successRate*100) / 100,
@@ -279,24 +301,18 @@ func bucketStart(ts int64) int64 {
 }
 
 func mergeCounters(merged map[bucketKey]counters, key bucketKey, value counters) {
-	if value.requestCount == 0 {
+	if value.requestCount == 0 && value.outcomeCount == 0 {
 		return
 	}
 	current := merged[key]
-	current.requestCount += value.requestCount
-	current.successCount += value.successCount
-	current.totalLatencyMs += value.totalLatencyMs
-	current.ttftSumMs += value.ttftSumMs
-	current.ttftCount += value.ttftCount
-	current.outputTokens += value.outputTokens
-	current.generationMs += value.generationMs
+	current.merge(value)
 	merged[key] = current
 }
 
 func buildQueryResult(modelName string, merged map[bucketKey]counters) QueryResult {
 	groupBuckets := map[string]map[int64]counters{}
 	for key, value := range merged {
-		if value.requestCount == 0 {
+		if value.requestCount == 0 && value.outcomeCount == 0 {
 			continue
 		}
 		if _, ok := groupBuckets[key.group]; !ok {
@@ -324,17 +340,12 @@ func buildQueryResult(modelName string, merged map[bucketKey]counters) QueryResu
 		series := make([]BucketPoint, 0, len(timestamps))
 		for _, ts := range timestamps {
 			value := buckets[ts]
-			total.requestCount += value.requestCount
-			total.successCount += value.successCount
-			total.totalLatencyMs += value.totalLatencyMs
-			total.ttftSumMs += value.ttftSumMs
-			total.ttftCount += value.ttftCount
-			total.outputTokens += value.outputTokens
-			total.generationMs += value.generationMs
+			total.merge(value)
 			series = append(series, bucketPoint(ts, value))
 		}
 
 		results = append(results, GroupResult{
+			outcomeRates: rates(total),
 			Group:        group,
 			AvgTtftMs:    avg(total.ttftSumMs, total.ttftCount),
 			AvgLatencyMs: avg(total.totalLatencyMs, total.requestCount),
@@ -353,12 +364,25 @@ func buildQueryResult(modelName string, merged map[bucketKey]counters) QueryResu
 
 func bucketPoint(ts int64, value counters) BucketPoint {
 	return BucketPoint{
+		outcomeRates: rates(value),
 		Ts:           ts,
 		AvgTtftMs:    avg(value.ttftSumMs, value.ttftCount),
 		AvgLatencyMs: avg(value.totalLatencyMs, value.requestCount),
 		SuccessRate:  successRate(value),
 		AvgTps:       avgTps(value),
 	}
+}
+
+func rates(c counters) outcomeRates {
+	rate := func(count, base int64) *float64 {
+		if base <= 0 {
+			return nil
+		}
+		v := math.Round(float64(count)*10000/float64(base)) / 100
+		return &v
+	}
+	server := c.outcomeCount - c.cancelledCount
+	return outcomeRates{CompleteRate: rate(c.completeCount, server), InterruptionRate: rate(c.interruptedCount, server), ClientCancelRate: rate(c.cancelledCount, c.outcomeCount)}
 }
 
 func avg(sum int64, count int64) int64 {

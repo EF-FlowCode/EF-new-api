@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"fmt"
 	"net/http"
 
 	"eflow.local/new-api/common"
@@ -11,6 +10,7 @@ import (
 )
 
 func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code ...types.ErrorCode) {
+	message = common.PublicErrorText(message)
 	codeStr := ""
 	if len(code) > 0 {
 		codeStr = string(code[0])
@@ -24,7 +24,7 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 		},
 	})
 	c.Abort()
-	logger.LogError(c.Request.Context(), fmt.Sprintf("user %d | %s", userId, message))
+	logger.LogError(c.Request.Context(), common.LogText("user %d | %s", userId, message))
 }
 
 // invalidRequestStatus is the status of a request whose body could not be
@@ -37,6 +37,7 @@ func invalidRequestStatus(err error) int {
 }
 
 func abortWithMidjourneyMessage(c *gin.Context, statusCode int, code int, description string) {
+	description = common.PublicErrorText(description)
 	c.JSON(statusCode, gin.H{
 		"description": description,
 		"type":        "new_api_error",

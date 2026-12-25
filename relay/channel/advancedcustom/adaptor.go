@@ -125,6 +125,8 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 		return a.convertOpenAICompatibleRequest(c, info, chatRequest)
 	case dto.AdvancedCustomConverterOpenAIResponsesToGeminiGenerateContent:
 		return service.ConvertOpenAIResponsesRequestToGemini(c, info, &request)
+	case dto.AdvancedCustomConverterOpenAIResponsesToAnthropicMessages:
+		return service.ConvertOpenAIResponsesRequestToClaude(c, info, &request)
 	default:
 		return nil, fmt.Errorf("converter %q does not support OpenAI Responses requests", converter)
 	}
@@ -179,6 +181,9 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 	if err := a.resolve(nil, info); err != nil {
 		return "", err
 	}
+	if shouldUseGeminiStreamURL(a.converter, info) && info.RelayMode == relayconstant.RelayModeGemini {
+		info.DisablePing = true
+	}
 	return a.routeURL(info)
 }
 
@@ -202,6 +207,15 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, header *http.Header, info *
 		}
 	}
 
+	if info.ChannelType == constant.ChannelTypeSub2API {
+		header.Set("Authorization", "Bearer "+info.ApiKey)
+		switch a.route.UpstreamPath {
+		case dto.SubMessages:
+			header.Set("x-api-key", info.ApiKey)
+		case dto.SubGemini:
+			header.Set("x-goog-api-key", info.ApiKey)
+		}
+	}
 	if shouldApplyClaudeHeaders(a.converter, info) {
 		applyClaudeHeaders(c, header, info)
 	}
@@ -260,6 +274,13 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 			return advancedCustomGeminiToResponsesStreamHandler(c, info, resp)
 		}
 		return advancedCustomGeminiToResponsesHandler(c, info, resp)
+	case dto.AdvancedCustomConverterOpenAIResponsesToAnthropicMessages:
+		// Billing reads the usage with Anthropic semantics, as for the Claude adaptor.
+		info.FinalRequestRelayFormat = types.RelayFormatClaude
+		if info.IsStream {
+			return advancedCustomClaudeToResponsesStreamHandler(c, info, resp)
+		}
+		return advancedCustomClaudeToResponsesHandler(c, info, resp)
 	default:
 		return nil, types.NewOpenAIError(fmt.Errorf("unsupported advanced custom converter: %s", a.converter), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
@@ -403,7 +424,7 @@ func advancedCustomGeminiToResponsesStreamHandler(c *gin.Context, info *relaycom
 				return
 			}
 		}
-	})
+	}, helper.WithFirstResponsePredicate(helper.HasGeminiStreamOutput))
 	if conversionErr != nil {
 		return nil, types.NewOpenAIError(conversionErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
@@ -604,7 +625,8 @@ func shouldUseGeminiStreamURL(converter string, info *relaycommon.RelayInfo) boo
 	return info != nil &&
 		info.IsStream &&
 		(converter == dto.AdvancedCustomConverterOpenAIChatCompletionsToGeminiGenerateContent ||
-			converter == dto.AdvancedCustomConverterOpenAIResponsesToGeminiGenerateContent)
+			converter == dto.AdvancedCustomConverterOpenAIResponsesToGeminiGenerateContent ||
+			(converter == dto.AdvancedCustomConverterNone && info.RelayFormat == types.RelayFormatGemini))
 }
 
 func useGeminiStreamGenerateContentURL(parsedURL *url.URL) {
@@ -620,6 +642,7 @@ func useGeminiStreamGenerateContentURL(parsedURL *url.URL) {
 
 func shouldApplyClaudeHeaders(converter string, info *relaycommon.RelayInfo) bool {
 	return converter == dto.AdvancedCustomConverterOpenAIChatCompletionsToAnthropicMessages ||
+		converter == dto.AdvancedCustomConverterOpenAIResponsesToAnthropicMessages ||
 		(converter == dto.AdvancedCustomConverterNone && info != nil && info.RelayFormat == types.RelayFormatClaude)
 }
 

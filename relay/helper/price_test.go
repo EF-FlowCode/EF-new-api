@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"eflow.local/new-api/common"
@@ -154,6 +155,53 @@ func TestModelPriceHelperTieredUsesPreloadedRequestInput(t *testing.T) {
 	require.Equal(t, 1500, flatPriceData.QuotaToPreConsume)
 	require.NotNil(t, flatInfo.TieredBillingSnapshot)
 	require.Equal(t, billing_setting.BillingModeFlatPrice, flatInfo.TieredBillingSnapshot.BillingMode)
+}
+
+// The request body is read into the billing snapshot only for expressions
+// that call param(); others leave a (possibly disk-cached) body unread.
+func TestModelPriceHelperTieredReadsBodyOnlyForParam(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		saved[key] = value
+		return nil
+	}))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode": `{"param-model":"tiered_expr","token-model":"tiered_expr"}`,
+		"billing_setting.billing_expr": `{"param-model":"param(\"stream\") == true ? tier(\"stream\", p * 3) : tier(\"base\", p * 2)","token-model":"tier(\"base\", p * 2)"}`,
+	}))
+
+	body := `{"stream":true}`
+	for _, tc := range []struct {
+		model    string
+		wantBody []byte
+		wantTier string
+	}{
+		{model: "param-model", wantBody: []byte(body), wantTier: "stream"},
+		{model: "token-model", wantTier: "base"},
+	} {
+		t.Run(tc.model, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			ctx.Set("group", "default")
+			t.Cleanup(func() { common.CleanupBodyStorage(ctx) })
+			info := &relaycommon.RelayInfo{
+				OriginModelName: tc.model,
+				UserGroup:       "default",
+				UsingGroup:      "default",
+				RequestHeaders:  map[string]string{"Content-Type": "application/json"},
+			}
+			_, err := ModelPriceHelper(ctx, info, 1000, &types.TokenCountMeta{})
+			require.NoError(t, err)
+			require.Equal(t, tc.wantTier, info.TieredBillingSnapshot.EstimatedTier)
+			require.NotNil(t, info.BillingRequestInput)
+			require.Equal(t, tc.wantBody, info.BillingRequestInput.Body)
+			_, bodyRead := ctx.Get(common.KeyBodyStorage)
+			require.Equal(t, tc.wantBody != nil, bodyRead)
+		})
+	}
 }
 
 func TestModelPriceHelperTieredRejectsPreConsumeOverflow(t *testing.T) {

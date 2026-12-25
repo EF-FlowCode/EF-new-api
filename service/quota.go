@@ -9,8 +9,10 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
+	"eflow.local/new-api/i18n"
 	"eflow.local/new-api/logger"
 	"eflow.local/new-api/model"
+	"eflow.local/new-api/pkg/billingbreakdown"
 	"eflow.local/new-api/pkg/billingexpr"
 	perfmetrics "eflow.local/new-api/pkg/perf_metrics"
 	relaycommon "eflow.local/new-api/relay/common"
@@ -50,13 +52,25 @@ func hasCustomModelRatio(modelName string, currentRatio float64) bool {
 }
 
 func calculateAudioQuota(info QuotaInfo) int {
+	quota, _ := calculateAudioQuotaWithBreakdown(info)
+	return quota
+}
+
+// calculateAudioQuotaWithBreakdown 计算音频 / 实时会话的扣费额度，并用同一批数值填写计费明细。
+func calculateAudioQuotaWithBreakdown(info QuotaInfo) (int, *billingbreakdown.Breakdown) {
+	qpu := common.GetQuotaPerUnit()
+	b := &billingbreakdown.Breakdown{GroupRatio: info.GroupRatio}
 	if info.UsePrice {
 		modelPrice := decimal.NewFromFloat(info.ModelPrice)
-		quotaPerUnit := decimal.NewFromFloat(common.GetQuotaPerUnit())
+		quotaPerUnit := decimal.NewFromFloat(qpu)
 		groupRatio := decimal.NewFromFloat(info.GroupRatio)
 
 		quota := modelPrice.Mul(quotaPerUnit).Mul(groupRatio)
-		return common.QuotaFromDecimal(quota.Truncate(0))
+		b.Mode = billingbreakdown.ModePerCall
+		b.ModelPrice = info.ModelPrice
+		b.Items = []billingbreakdown.Item{billingbreakdown.CountItem("per_call", "Per-call", billingbreakdown.UnitCalls, 1, info.ModelPrice, 1)}
+		result := common.QuotaFromDecimal(quota.Truncate(0))
+		return result, b.Finish(result, qpu)
 	}
 
 	completionRatio := decimal.NewFromFloat(ratio_setting.GetCompletionRatio(info.ModelName))
@@ -74,6 +88,20 @@ func calculateAudioQuota(info QuotaInfo) int {
 	// eflow: 视频输入 token 与文本同价，系数 1，最终随 modelRatio 结算
 	inputVideoTokens := decimal.NewFromInt(int64(info.InputDetails.VideoTokens))
 
+	b.Mode = billingbreakdown.ModeRatio
+	b.ModelRatio = info.ModelRatio
+	add := func(key, label string, tokens int, subRatio float64) {
+		if tokens == 0 {
+			return
+		}
+		b.Items = append(b.Items, billingbreakdown.RatioTokenItem(key, label, float64(tokens), info.ModelRatio, subRatio, qpu))
+	}
+	add("p", "Input", info.InputDetails.TextTokens, 1)
+	add("c", "Output", info.OutputDetails.TextTokens, completionRatio.InexactFloat64())
+	add("video", "Video In", info.InputDetails.VideoTokens, 1)
+	add("ai", "Audio In", info.InputDetails.AudioTokens, audioRatio.InexactFloat64())
+	add("ao", "Audio Out", info.OutputDetails.AudioTokens, audioRatio.Mul(audioCompletionRatio).InexactFloat64())
+
 	quota := decimal.Zero
 	quota = quota.Add(inputTextTokens)
 	quota = quota.Add(inputVideoTokens)
@@ -86,9 +114,11 @@ func calculateAudioQuota(info QuotaInfo) int {
 	// If ratio is not zero and quota is less than or equal to zero, set quota to 1
 	if !ratio.IsZero() && quota.LessThanOrEqual(decimal.Zero) {
 		quota = decimal.NewFromInt(1)
+		b.Adjust = billingbreakdown.AdjustMinOne
 	}
 
-	return common.QuotaFromDecimal(quota)
+	result := common.QuotaFromDecimal(quota)
+	return result, b.Finish(result, qpu)
 }
 
 // PreWssConsumeQuota gates a realtime session on its cumulative usage and keeps
@@ -181,15 +211,37 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 	return nil
 }
 
+// audioRatioLogContent 返回实时 / 音频消费日志的倍率正文：content 列的中文文本照旧，
+// 另给一份结构化正文（other.content_parts，控制台按查看者语言显示）。
+func audioRatioLogContent(usePrice bool, modelRatio, completionRatio, audioRatio, audioCompletionRatio, modelPrice, groupRatio float64) (string, []*common.Message) {
+	if usePrice {
+		return fmt.Sprintf("模型价格 %.2f，分组倍率 %.2f", modelPrice, groupRatio),
+			[]*common.Message{common.NewMessage("Model price {{model_price}}, group ratio {{group_ratio}}", map[string]any{
+				"model_price": fmt.Sprintf("%.2f", modelPrice),
+				"group_ratio": fmt.Sprintf("%.2f", groupRatio),
+			})}
+	}
+	return fmt.Sprintf("模型倍率 %.2f，补全倍率 %.2f，音频倍率 %.2f，音频补全倍率 %.2f，分组倍率 %.2f",
+			modelRatio, completionRatio, audioRatio, audioCompletionRatio, groupRatio),
+		[]*common.Message{common.NewMessage("Model ratio {{model_ratio}}, completion ratio {{completion_ratio}}, audio ratio {{audio_ratio}}, audio completion ratio {{audio_completion_ratio}}, group ratio {{group_ratio}}", map[string]any{
+			"model_ratio":            fmt.Sprintf("%.2f", modelRatio),
+			"completion_ratio":       fmt.Sprintf("%.2f", completionRatio),
+			"audio_ratio":            fmt.Sprintf("%.2f", audioRatio),
+			"audio_completion_ratio": fmt.Sprintf("%.2f", audioCompletionRatio),
+			"group_ratio":            fmt.Sprintf("%.2f", groupRatio),
+		})}
+}
+
 func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, modelName string,
 	usage *dto.RealtimeUsage, extraContent string) {
 
 	var tieredResult *billingexpr.TieredResult
-	tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, billingexpr.TokenParams{
+	wssTieredParams := billingexpr.TokenParams{
 		P:   float64(usage.InputTokens),
 		C:   float64(usage.OutputTokens),
 		Len: float64(usage.InputTokens),
-	})
+	}
+	tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, wssTieredParams)
 	if tieredOk {
 		tieredResult = tieredRes
 	}
@@ -222,25 +274,22 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 			TextTokens:  textOutTokens,
 			AudioTokens: audioOutTokens,
 		},
-		ModelName:  modelName,
-		UsePrice:   usePrice,
+		ModelName: modelName,
+		UsePrice:  usePrice,
+		// eflow: 上游原样漏填 ModelPrice，按次计费的实时会话一直按 0 扣费。
+		ModelPrice: modelPrice,
 		ModelRatio: modelRatio,
 		GroupRatio: groupRatio,
 	}
 
-	quota := calculateAudioQuota(quotaInfo)
+	quota, audioBreakdown := calculateAudioQuotaWithBreakdown(quotaInfo)
 	if tieredOk {
 		quota = tieredQuota
 	}
 
 	totalTokens := usage.TotalTokens
-	var logContent string
-	if !usePrice {
-		logContent = fmt.Sprintf("模型倍率 %.2f，补全倍率 %.2f，音频倍率 %.2f，音频补全倍率 %.2f，分组倍率 %.2f",
-			modelRatio, completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), groupRatio)
-	} else {
-		logContent = fmt.Sprintf("模型价格 %.2f，分组倍率 %.2f", modelPrice, groupRatio)
-	}
+	logContent, logParts := audioRatioLogContent(usePrice, modelRatio, completionRatio.InexactFloat64(),
+		audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, groupRatio)
 
 	// record all the consume log even if quota is 0
 	if totalTokens == 0 {
@@ -248,34 +297,40 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		// we cannot just return, because we may have to return the pre-consumed quota
 		quota = 0
 		logContent += "（可能是上游超时）"
+		logParts = append(logParts, common.NewMessage("Possibly an upstream timeout"))
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, "+
 			"tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, modelName, relayInfo.FinalPreConsumedQuota))
-	} else {
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
-		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
 
-	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
-		logger.LogError(ctx, "error settling billing: "+err.Error())
+	settlement := settleUsage(ctx, relayInfo, quota, totalTokens != 0)
+	if settlement.Failed {
+		part := settlement.logPart()
+		logContent += "，" + part.Text
+		logParts = append(logParts, part.Message)
 	}
 
 	logModel := modelName
 	if extraContent != "" {
 		logContent += ", " + extraContent
+		// 附加正文是未结构化的原文，整条日志只显示 content。
+		logParts = nil
 	}
 	other := GenerateWssOtherInfo(ctx, relayInfo, usage, modelRatio, groupRatio,
 		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	if tieredResult != nil {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 	}
+	settlement.attachAdminInfo(other)
+	billingbreakdown.Attach(other, settlement.breakdown(settledAudioBreakdown(ctx, relayInfo, audioBreakdown, tieredOk, tieredResult, wssTieredParams, nil, modelName, quota, totalTokens == 0), groupRatio))
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     usage.InputTokens,
 		CompletionTokens: usage.OutputTokens,
 		ModelName:        logModel,
 		TokenName:        tokenName,
-		Quota:            quota,
+		Quota:            settlement.Charged,
 		Content:          logContent,
+		ContentParts:     logParts,
 		TokenId:          relayInfo.TokenId,
 		UseTimeSeconds:   int(useTimeSeconds),
 		IsStream:         relayInfo.IsStream,
@@ -321,7 +376,8 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		tieredUsedVars = billingexpr.UsedVars(snap.ExprString)
 	}
 	var tieredResult *billingexpr.TieredResult
-	tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, BuildTieredTokenParams(usage, false, tieredUsedVars))
+	audioTieredParams, audioTieredNormalizations := BuildTieredTokenParamsWithNormalization(usage, false, tieredUsedVars)
+	tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, audioTieredParams)
 	if tieredOk {
 		tieredResult = tieredRes
 	}
@@ -355,25 +411,22 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 			TextTokens:  textOutTokens,
 			AudioTokens: audioOutTokens,
 		},
-		ModelName:  relayInfo.OriginModelName,
-		UsePrice:   usePrice,
+		ModelName: relayInfo.OriginModelName,
+		UsePrice:  usePrice,
+		// eflow: 上游原样漏填 ModelPrice，按次计费的音频请求一直按 0 扣费。
+		ModelPrice: modelPrice,
 		ModelRatio: modelRatio,
 		GroupRatio: groupRatio,
 	}
 
-	quota := calculateAudioQuota(quotaInfo)
+	quota, audioBreakdown := calculateAudioQuotaWithBreakdown(quotaInfo)
 	if tieredOk {
 		quota = tieredQuota
 	}
 
 	totalTokens := usage.TotalTokens
-	var logContent string
-	if !usePrice {
-		logContent = fmt.Sprintf("模型倍率 %.2f，补全倍率 %.2f，音频倍率 %.2f，音频补全倍率 %.2f，分组倍率 %.2f",
-			modelRatio, completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), groupRatio)
-	} else {
-		logContent = fmt.Sprintf("模型价格 %.2f，分组倍率 %.2f", modelPrice, groupRatio)
-	}
+	logContent, logParts := audioRatioLogContent(usePrice, modelRatio, completionRatio.InexactFloat64(),
+		audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, groupRatio)
 
 	// record all the consume log even if quota is 0
 	if totalTokens == 0 {
@@ -381,34 +434,40 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		// we cannot just return, because we may have to return the pre-consumed quota
 		quota = 0
 		logContent += "（可能是上游超时）"
+		logParts = append(logParts, common.NewMessage("Possibly an upstream timeout"))
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, "+
 			"tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, relayInfo.OriginModelName, relayInfo.FinalPreConsumedQuota))
-	} else {
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
-		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
 
-	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
-		logger.LogError(ctx, "error settling billing: "+err.Error())
+	settlement := settleUsage(ctx, relayInfo, quota, totalTokens != 0)
+	if settlement.Failed {
+		part := settlement.logPart()
+		logContent += "，" + part.Text
+		logParts = append(logParts, part.Message)
 	}
 
 	logModel := relayInfo.OriginModelName
 	if extraContent != "" {
 		logContent += ", " + extraContent
+		// 附加正文是未结构化的原文，整条日志只显示 content。
+		logParts = nil
 	}
 	other := GenerateAudioOtherInfo(ctx, relayInfo, usage, modelRatio, groupRatio,
 		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	if tieredResult != nil {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
 	}
+	settlement.attachAdminInfo(other)
+	billingbreakdown.Attach(other, settlement.breakdown(settledAudioBreakdown(ctx, relayInfo, audioBreakdown, tieredOk, tieredResult, audioTieredParams, audioTieredNormalizations, relayInfo.OriginModelName, quota, totalTokens == 0), groupRatio))
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
 		PromptTokens:     usage.PromptTokens,
 		CompletionTokens: usage.CompletionTokens,
 		ModelName:        logModel,
 		TokenName:        tokenName,
-		Quota:            quota,
+		Quota:            settlement.Charged,
 		Content:          logContent,
+		ContentParts:     logParts,
 		TokenId:          relayInfo.TokenId,
 		UseTimeSeconds:   int(useTimeSeconds),
 		IsStream:         relayInfo.IsStream,
@@ -461,14 +520,14 @@ func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQu
 
 	if sendEmail {
 		if (quota + preConsumedQuota) != 0 {
-			checkAndSendQuotaNotify(relayInfo, quota, preConsumedQuota)
+			checkAndSendQuotaNotify(relayInfo)
 		}
 	}
 
 	return nil
 }
 
-func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int) {
+func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo) {
 	quotaSettings := common.GetUserQuotaSettings()
 	gopool.Go(func() {
 		userSetting := relayInfo.UserSetting
@@ -481,15 +540,23 @@ func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo, quota int, preCon
 
 		// eflow: notify once per crossing instead of on every request below
 		// the threshold (service/quota_warning_once.go).
-		consumeQuota := quota + preConsumedQuota
-		quotaTooLow := relayInfo.UserQuota-consumeQuota < threshold
-		if claimQuotaWarning(walletQuotaWarnedKey(relayInfo.UserId), quotaTooLow) {
-			prompt := "您的额度即将用尽"
+		if threshold <= 0 {
+			return
+		}
+		balance, err := model.GetSettledUserQuota(relayInfo.UserId)
+		if err != nil {
+			common.SysError("failed to read settled balance for quota warning")
+			return
+		}
+		if claimQuotaWarning(walletQuotaWarnedKey(relayInfo.UserId), balance < threshold) {
+			// 通知按收件人保存的语言渲染，未保存时用 DEFAULT_LANGUAGE（移植上游 128089fa7）。
+			lang := userSetting.Language
+			prompt := i18n.Translate(lang, i18n.MsgNotifyQuotaLowTitle)
 			topUpLink := PaymentReturnURL("/console/topup")
+			remaining := logger.FormatQuota(balance)
 
 			// 根据通知方式生成不同的内容格式
 			var content string
-			var values []any
 
 			notifyType := userSetting.NotifyType
 			if notifyType == "" {
@@ -497,21 +564,18 @@ func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo, quota int, preCon
 			}
 
 			if notifyType == dto.NotifyTypeEmail {
-				prompt, content = RenderQuotaWarningEmail(common.SystemNameOrDefault(), logger.FormatQuota(relayInfo.UserQuota), topUpLink)
+				prompt, content = RenderQuotaWarningEmail(common.SystemNameOrDefault(), remaining, topUpLink)
 			} else if notifyType == dto.NotifyTypeBark {
 				// Bark推送使用简短文本，不支持HTML
-				content = "{{value}}，剩余额度：{{value}}，请及时充值"
-				values = []any{prompt, logger.FormatQuota(relayInfo.UserQuota)}
+				content = i18n.Translate(lang, i18n.MsgNotifyQuotaLowBark, map[string]any{"Prompt": prompt, "Quota": remaining})
 			} else if notifyType == dto.NotifyTypeGotify {
-				content = "{{value}}，当前剩余额度为 {{value}}，请及时充值。"
-				values = []any{prompt, logger.FormatQuota(relayInfo.UserQuota)}
+				content = i18n.Translate(lang, i18n.MsgNotifyQuotaLowGotify, map[string]any{"Prompt": prompt, "Quota": remaining})
 			} else {
 				// Webhook 等渠道保留原 HTML 内容格式。
-				content = "{{value}}，当前剩余额度为 {{value}}，为了不影响您的使用，请及时充值。<br/>充值链接：<a href='{{value}}'>{{value}}</a>"
-				values = []any{prompt, logger.FormatQuota(relayInfo.UserQuota), topUpLink, topUpLink}
+				content = i18n.Translate(lang, i18n.MsgNotifyQuotaLowEmail, map[string]any{"Prompt": prompt, "Quota": remaining, "Link": topUpLink})
 			}
 
-			err := NotifyUser(relayInfo.UserId, relayInfo.UserEmail, relayInfo.UserSetting, dto.NewNotify(dto.NotifyTypeQuotaExceed, prompt, content, values))
+			err := NotifyUser(relayInfo.UserId, relayInfo.UserEmail, relayInfo.UserSetting, dto.NewNotify(dto.NotifyTypeQuotaExceed, prompt, content, nil))
 			if err != nil {
 				// Not sent (rate limit or delivery failure): a later request retries.
 				releaseQuotaWarning(walletQuotaWarnedKey(relayInfo.UserId))
@@ -565,20 +629,19 @@ func checkAndSendTokenQuotaNotify(relayInfo *relaycommon.RelayInfo) {
 	}
 	keysURL := strings.TrimRight(system_setting.GetServerAddress(), "/") + "/keys"
 	remaining, totalText := logger.FormatQuota(token.RemainQuota), logger.FormatQuota(total)
-	prompt := "API 密钥额度即将用尽"
+	lang := userSetting.Language
+	prompt := i18n.Translate(lang, i18n.MsgNotifyTokenQuotaLowTitle)
+	params := map[string]any{"Name": token.Name, "Remaining": remaining, "Total": totalText, "Link": keysURL}
 	var content string
-	var values []any
 	switch notifyType {
 	case dto.NotifyTypeEmail:
 		prompt, content = RenderTokenQuotaWarningEmail(common.SystemNameOrDefault(), token.Name, remaining, totalText, keysURL)
 	case dto.NotifyTypeBark, dto.NotifyTypeGotify:
-		content = "API 密钥「{{value}}」剩余额度 {{value}}（总额度 {{value}}），即将用尽"
-		values = []any{token.Name, remaining, totalText}
+		content = i18n.Translate(lang, i18n.MsgNotifyTokenQuotaLowShort, params)
 	default:
-		content = "API 密钥「{{value}}」剩余额度为 {{value}}（总额度 {{value}}），即将用尽。<br/>管理密钥：<a href='{{value}}'>{{value}}</a>"
-		values = []any{token.Name, remaining, totalText, keysURL, keysURL}
+		content = i18n.Translate(lang, i18n.MsgNotifyTokenQuotaLowWebhook, params)
 	}
-	if err := NotifyUser(relayInfo.UserId, relayInfo.UserEmail, userSetting, dto.NewNotify(dto.NotifyTypeTokenQuotaLow, prompt, content, values)); err != nil {
+	if err := NotifyUser(relayInfo.UserId, relayInfo.UserEmail, userSetting, dto.NewNotify(dto.NotifyTypeTokenQuotaLow, prompt, content, nil)); err != nil {
 		releaseQuotaWarning(key)
 		common.SysError(fmt.Sprintf("failed to send token quota notify to user %d token %d: %s", relayInfo.UserId, token.Id, err.Error()))
 	}

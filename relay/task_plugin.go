@@ -165,6 +165,9 @@ func relayPluginTaskSubmitWithAuth(c *gin.Context, info *relaycommon.RelayInfo, 
 		if errors.Is(err, management.ErrPublicProtocolRequest) {
 			return nil, service.TaskErrorWrapperLocal(err, "plugin_protocol_invalid", http.StatusBadRequest)
 		}
+		if errors.Is(err, management.ErrBindingStale) {
+			return nil, service.TaskErrorWrapperLocal(errors.New(management.BindingStaleMessage), "plugin_binding_stale", http.StatusServiceUnavailable)
+		}
 		return nil, service.TaskErrorWrapperLocal(err, "plugin_prepare_failed", http.StatusServiceUnavailable)
 	}
 	if model.TaskPluginKeyForChannel(info.ChannelType) != prepared.Binding.Key {
@@ -233,6 +236,9 @@ func relayPluginTaskSubmitWithAuth(c *gin.Context, info *relaycommon.RelayInfo, 
 			return nil, service.TaskErrorWrapperLocal(err, "plugin_quota_invalid", 400)
 		}
 		info.PriceData.Quota = quota
+		info.PriceData.TaskQuotaRatios = ratios
 	}
+	// eflow: 计费明细（billing_breakdown）用：基础额度与参数倍率就是上面算额度的输入。
+	info.PriceData.TaskBaseQuota, info.PriceData.TaskBaseQuotaSet = price.Quota, true
 	return submitDurablePluginTask(c, info, platform, manager, prepared, executor, files, body, completionBilling)
 }

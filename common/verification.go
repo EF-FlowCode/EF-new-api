@@ -2,6 +2,7 @@ package common
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"strconv"
 	"strings"
@@ -13,8 +14,9 @@ import (
 )
 
 type verificationValue struct {
-	code string
-	time time.Time
+	code    string
+	time    time.Time
+	pending int
 }
 
 const (
@@ -33,6 +35,20 @@ var ErrVerificationStoreUnavailable = errors.New("verification store unavailable
 
 const verificationStoreTimeout = 2 * time.Second
 
+// VerificationStoreReady checks the shared dependency before any account
+// lookup. The result cannot vary by email address or reveal existing codes.
+func VerificationStoreReady() bool {
+	if !RedisEnabled {
+		return true
+	}
+	if RDB == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), verificationStoreTimeout)
+	defer cancel()
+	return RDB.Ping(ctx).Err() == nil
+}
+
 func verificationRedisKey(key, purpose string) string {
 	return "verification:" + purpose + ":" + key
 }
@@ -49,6 +65,93 @@ if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 redis.call('DEL', KEYS[1])
 return 1
 `)
+
+// A missing pending counter on a live code means at least one delivery
+// succeeded (or the code predates tracking). Resends never extend its TTL.
+var beginRegistrationMail = redis.NewScript(`
+local code = redis.call('GET', KEYS[1])
+if code then
+  if redis.call('EXISTS', KEYS[2]) == 1 then redis.call('INCR', KEYS[2]) end
+  return code
+end
+redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2])
+redis.call('SET', KEYS[2], 1, 'PX', ARGV[2])
+return ARGV[1]
+`)
+
+var finishRegistrationMail = redis.NewScript(`
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+if ARGV[2] == '1' then
+  redis.call('DEL', KEYS[2])
+elseif redis.call('EXISTS', KEYS[2]) == 1 and redis.call('DECR', KEYS[2]) == 0 then
+  redis.call('DEL', KEYS[1], KEYS[2])
+end
+return 1
+`)
+
+// DeliverRegistrationCode reuses a live code across requests and instances.
+// Only revoke it when all overlapping deliveries failed. SMTP runs outside locks.
+func DeliverRegistrationCode(email string, send func(string) error) (err error) {
+	ttl := time.Duration(VerificationValidMinutes) * time.Minute
+	code := GenerateVerificationCode(6)
+	delivered := false
+	if RedisEnabled {
+		rdb := RDB
+		if rdb == nil {
+			return ErrVerificationStoreUnavailable
+		}
+		keys := []string{verificationRedisKey(email, EmailVerificationPurpose), "verification-pending:v:" + email}
+		ctx, cancel := context.WithTimeout(context.Background(), verificationStoreTimeout)
+		code, err = beginRegistrationMail.Run(ctx, rdb, keys, code, ttl.Milliseconds()).Text()
+		cancel()
+		if err != nil {
+			return ErrVerificationStoreUnavailable
+		}
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), verificationStoreTimeout)
+			defer cancel()
+			if finishRegistrationMail.Run(ctx, rdb, keys, code, delivered).Err() != nil {
+				err = ErrVerificationStoreUnavailable
+			}
+		}()
+	} else {
+		key := EmailVerificationPurpose + email
+		verificationMutex.Lock()
+		now := time.Now()
+		current, found := verificationMap[key]
+		if !found || now.Sub(current.time) >= ttl {
+			storeVerificationCodeLocked(key, code, now)
+			current = verificationMap[key]
+			current.pending = 1
+		} else {
+			code = current.code
+			if current.pending > 0 {
+				current.pending++
+			}
+		}
+		verificationMap[key] = current
+		verificationMutex.Unlock()
+		defer func() {
+			verificationMutex.Lock()
+			defer verificationMutex.Unlock()
+			value := verificationMap[key]
+			if value.code != code || value.pending == 0 {
+				return
+			}
+			value.pending--
+			if delivered {
+				value.pending = 0
+			} else if value.pending == 0 {
+				delete(verificationMap, key)
+				return
+			}
+			verificationMap[key] = value
+		}()
+	}
+	err = send(code)
+	delivered = err == nil
+	return err
+}
 
 func GenerateVerificationCode(length int) string {
 	code := uuid.New().String()
@@ -143,7 +246,7 @@ func verifyCodeWithKey(key, code, purpose string, consume bool) (bool, error) {
 		if err != nil {
 			return false, ErrVerificationStoreUnavailable
 		}
-		return code == value, nil
+		return verificationCodeEqual(code, value), nil
 	}
 	verificationMutex.Lock()
 	defer verificationMutex.Unlock()
@@ -152,11 +255,15 @@ func verifyCodeWithKey(key, code, purpose string, consume bool) (bool, error) {
 	if !okay || int(now.Sub(value.time).Seconds()) >= VerificationValidMinutes*60 {
 		return false, nil
 	}
-	valid := code == value.code
+	valid := verificationCodeEqual(code, value.code)
 	if valid && consume {
 		delete(verificationMap, purpose+key)
 	}
 	return valid, nil
+}
+
+func verificationCodeEqual(got, want string) bool {
+	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
 }
 
 func DeleteKey(key string, purpose string) error {

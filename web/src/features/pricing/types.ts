@@ -17,9 +17,9 @@ export type PricingModel = {
   task_pricing?: Record<string, TaskBillingRule[]>
   /** eflow: plugin usage examples priced by the task rule (pre-group USD). */
   task_price_examples?: Record<string, TaskPriceExample[]>
-  /** eflow: per-second price per resolution (pre-group USD) when linear. */
+  /** eflow: per-resolution price (pre-group USD), per second or per call. */
   task_unit_pricing?: {
-    unit: 'second'
+    unit: 'second' | 'call'
     dimension: 'resolution'
     sample_quantity: number
     rows: { key: string; amount: number }[]
@@ -134,6 +134,9 @@ export type DimensionalPricing = {
   tiers: DimensionalPricingTier[]
 }
 
+/** Model names in each server-ordered sort; unlisted models follow by name. */
+export type ModelOrder = Record<'recommended' | 'requests' | 'tokens', string[]>
+
 export type PricingData = {
   success: boolean
   message?: string
@@ -144,6 +147,7 @@ export type PricingData = {
   supported_endpoint: Record<string, string>
   group_endpoint_overrides?: Record<string, PricingEndpointOverride>
   auto_groups: string[]
+  model_order?: ModelOrder
 }
 
 export type PricingEndpointOverride = {

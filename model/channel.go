@@ -41,6 +41,7 @@ type Channel struct {
 	ResponseTime       int     `json:"response_time"` // in milliseconds
 	BaseURL            *string `json:"base_url" gorm:"column:base_url;default:''"`
 	Other              string  `json:"other"`
+	BalanceState       string  `json:"balance_state,omitempty" gorm:"size:16;->"`
 	Balance            float64 `json:"balance"` // in USD
 	BalanceUpdatedTime int64   `json:"balance_updated_time" gorm:"bigint"`
 	Models             string  `json:"models"`
@@ -416,7 +417,7 @@ func (channel *Channel) GetOtherInfo() map[string]any {
 	if channel.OtherInfo != "" {
 		err := common.Unmarshal([]byte(channel.OtherInfo), &otherInfo)
 		if err != nil {
-			common.SysLog(fmt.Sprintf("failed to unmarshal other info: channel_id=%d, tag=%s, name=%s, error=%v", channel.Id, channel.GetTag(), channel.Name, err))
+			common.SysLog(common.LogText("failed to unmarshal other info: channel_id=%d, tag=%s, name=%s, error=%v", channel.Id, channel.GetTag(), channel.Name, err))
 		}
 	}
 	return otherInfo
@@ -425,7 +426,7 @@ func (channel *Channel) GetOtherInfo() map[string]any {
 func (channel *Channel) SetOtherInfo(otherInfo map[string]any) {
 	otherInfoBytes, err := json.Marshal(otherInfo)
 	if err != nil {
-		common.SysLog(fmt.Sprintf("failed to marshal other info: channel_id=%d, tag=%s, name=%s, error=%v", channel.Id, channel.GetTag(), channel.Name, err))
+		common.SysLog(common.LogText("failed to marshal other info: channel_id=%d, tag=%s, name=%s, error=%v", channel.Id, channel.GetTag(), channel.Name, err))
 		return
 	}
 	channel.OtherInfo = string(otherInfoBytes)
@@ -687,7 +688,7 @@ func (channel *Channel) UpdateResponseTime(responseTime int64) {
 		ResponseTime: int(responseTime),
 	}).Error
 	if err != nil {
-		common.SysLog(fmt.Sprintf("failed to update response time: channel_id=%d, error=%v", channel.Id, err))
+		common.SysLog(common.LogText("failed to update response time: channel_id=%d, error=%v", channel.Id, err))
 	}
 }
 
@@ -697,7 +698,7 @@ func (channel *Channel) UpdateBalance(balance float64) {
 		Balance:            balance,
 	}).Error
 	if err != nil {
-		common.SysLog(fmt.Sprintf("failed to update balance: channel_id=%d, error=%v", channel.Id, err))
+		common.SysLog(common.LogText("failed to update balance: channel_id=%d, error=%v", channel.Id, err))
 	}
 }
 
@@ -741,7 +742,7 @@ func handlerMultiKeyUpdate(channel *Channel, usingKey string, status int, reason
 		}
 		if keyIndex < 0 {
 			if usingKey != "" {
-				common.SysLog(fmt.Sprintf("failed to update multi-key status: channel_id=%d, using key not found", channel.Id))
+				common.SysLog(common.LogText("failed to update multi-key status: channel_id=%d, using key not found", channel.Id))
 				return
 			}
 			channel.Status = status
@@ -839,7 +840,7 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 		if shouldUpdateAbilities {
 			err := UpdateAbilityStatus(channelId, status == common.ChannelStatusEnabled)
 			if err != nil {
-				common.SysLog(fmt.Sprintf("failed to update ability status: channel_id=%d, error=%v", channelId, err))
+				common.SysLog(common.LogText("failed to update ability status: channel_id=%d, error=%v", channelId, err))
 			}
 		}
 	}()
@@ -955,7 +956,7 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 			for _, channel := range channels {
 				err = channel.UpdateAbilities(nil)
 				if err != nil {
-					common.SysLog(fmt.Sprintf("failed to update abilities: channel_id=%d, tag=%s, error=%v", channel.Id, channel.GetTag(), err))
+					common.SysLog(common.LogText("failed to update abilities: channel_id=%d, tag=%s, error=%v", channel.Id, channel.GetTag(), err))
 				}
 			}
 		}
@@ -979,7 +980,7 @@ func UpdateChannelUsedQuota(id int, quota int) {
 func updateChannelUsedQuota(id int, quota int) {
 	err := DB.Model(&Channel{}).Where("id = ?", id).Update("used_quota", gorm.Expr("used_quota + ?", quota)).Error
 	if err != nil {
-		common.SysLog(fmt.Sprintf("failed to update channel used quota: channel_id=%d, delta_quota=%d, error=%v", id, quota, err))
+		common.SysLog(common.LogText("failed to update channel used quota: channel_id=%d, delta_quota=%d, error=%v", id, quota, err))
 	}
 }
 
@@ -1052,6 +1053,9 @@ func (channel *Channel) ValidateSettings() error {
 	if err := channelParams.ValidateHTTPTransport(); err != nil {
 		return err
 	}
+	if err := channelParams.ValidateContentDownload(); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -1060,7 +1064,7 @@ func (channel *Channel) GetSetting() dto.ChannelSettings {
 	if channel.Setting != nil && *channel.Setting != "" {
 		err := common.Unmarshal([]byte(*channel.Setting), &setting)
 		if err != nil {
-			common.SysLog(fmt.Sprintf("failed to unmarshal setting: channel_id=%d, error=%v", channel.Id, err))
+			common.SysLog(common.LogText("failed to unmarshal setting: channel_id=%d, error=%v", channel.Id, err))
 			channel.Setting = nil // 清空设置以避免后续错误
 			_ = channel.Save()    // 保存修改
 		}
@@ -1071,7 +1075,7 @@ func (channel *Channel) GetSetting() dto.ChannelSettings {
 func (channel *Channel) SetSetting(setting dto.ChannelSettings) {
 	settingBytes, err := common.Marshal(setting)
 	if err != nil {
-		common.SysLog(fmt.Sprintf("failed to marshal setting: channel_id=%d, error=%v", channel.Id, err))
+		common.SysLog(common.LogText("failed to marshal setting: channel_id=%d, error=%v", channel.Id, err))
 		return
 	}
 	channel.Setting = common.GetPointer[string](string(settingBytes))
@@ -1082,7 +1086,7 @@ func (channel *Channel) GetOtherSettings() dto.ChannelOtherSettings {
 	if channel.OtherSettings != "" {
 		err := common.UnmarshalJsonStr(channel.OtherSettings, &setting)
 		if err != nil {
-			common.SysLog(fmt.Sprintf("failed to unmarshal setting: channel_id=%d, error=%v", channel.Id, err))
+			common.SysLog(common.LogText("failed to unmarshal setting: channel_id=%d, error=%v", channel.Id, err))
 			channel.OtherSettings = "{}" // 清空设置以避免后续错误
 			_ = channel.Save()           // 保存修改
 		}
@@ -1095,9 +1099,7 @@ func (channel *Channel) GetOtherSettings() dto.ChannelOtherSettings {
 }
 
 // ChannelSupportsRequestPath reports whether a channel can serve the requested
-// relay path/model. Advanced Custom is stored under the legacy Custom type in
-// this fork, so only configurations with actual relay routes are path-filtered;
-// management-only configurations continue to use legacy Custom routing.
+// relay path/model under its channel routing (see routingRequestPathSupport).
 func ChannelSupportsRequestPath(channel *Channel, requestPath string, modelName string) bool {
 	return ChannelRequestPathSupport(channel, requestPath, modelName) != RequestPathUnsupported
 }
@@ -1115,60 +1117,10 @@ func ChannelRequestPathSupport(channel *Channel, requestPath string, modelName s
 		}
 		return RequestPathUnsupported
 	}
-	// Advanced Custom already has an explicit route matcher. On ordinary
-	// channels the confirmed protocol states alone decide the governed paths
-	// (the manual allow-list does not apply to them); every other path, and
-	// every path of an undeclared channel, uses the optional allow-list
-	// override, else the type's capability.
-	if !constant.SupportsAdvancedCustomRoutes(channel.Type) {
-		protocol := constant.RequestPathUpstreamProtocol(requestPath)
-		if protocol != "" && ProtocolRoutingActive(channel) {
-			return declaredRequestPathSupport(channel, protocol, requestPath, modelName)
-		}
-		configured, supported := channelSupportsConfiguredEndpoint(channel, requestPath)
-		if configured && !supported {
-			return RequestPathUnsupported
-		}
-		if !configured && !channelTypeSupportsRequestPath(channel, requestPath, modelName) {
-			return RequestPathUnsupported
-		}
-		return legacyRequestPathSupport(channel, protocol)
-	}
 	if requestPath == "" {
 		return RequestPathNative
 	}
-	return advancedCustomRequestPathSupport(channel, requestPath, strings.TrimSpace(modelName))
-}
-
-// channelSupportsConfiguredEndpoint applies the optional per-channel endpoint
-// allow-list. An absent list, an empty list, or a list containing no known
-// endpoint types keeps the legacy behavior so existing channels are unaffected.
-func channelSupportsConfiguredEndpoint(channel *Channel, requestPath string) (configured, supported bool) {
-	settings := channel.GetOtherSettings()
-	if len(settings.SupportedEndpointTypes) == 0 {
-		return false, true
-	}
-
-	endpointType := requestPathEndpointType(requestPath)
-	if endpointType == "" {
-		return false, true
-	}
-
-	known := false
-	for _, configuredType := range settings.SupportedEndpointTypes {
-		configuredType = strings.TrimSpace(strings.ToLower(configuredType))
-		if configuredType == "" || !isKnownRequestEndpointType(configuredType) {
-			continue
-		}
-		known = true
-		if configuredType == endpointType {
-			return true, true
-		}
-	}
-	if !known {
-		return false, true
-	}
-	return true, false
+	return routingRequestPathSupport(channel, requestPath, modelName)
 }
 
 // channelTypeSupportsRequestPath filters by what the channel type's adaptor
@@ -1212,19 +1164,6 @@ func requestPathEndpointType(requestPath string) string {
 	}
 }
 
-func isKnownRequestEndpointType(endpointType string) bool {
-	switch endpointType {
-	case string(constant.EndpointTypeOpenAI), string(constant.EndpointTypeOpenAIResponse),
-		string(constant.EndpointTypeOpenAIResponseCompact), string(constant.EndpointTypeAnthropic),
-		string(constant.EndpointTypeGemini), string(constant.EndpointTypeJinaRerank),
-		string(constant.EndpointTypeImageGeneration), string(constant.EndpointTypeEmbeddings),
-		"openai-alpha-search":
-		return true
-	default:
-		return false
-	}
-}
-
 // normalizeChannelRequestPath converts the externally visible request path to
 // the canonical relay path used by Advanced Custom routes. Playground routes
 // are mounted below /pg but are exposed to channels as their corresponding
@@ -1240,7 +1179,7 @@ func normalizeChannelRequestPath(requestPath string) string {
 func (channel *Channel) SetOtherSettings(setting dto.ChannelOtherSettings) {
 	settingBytes, err := common.Marshal(setting)
 	if err != nil {
-		common.SysLog(fmt.Sprintf("failed to marshal setting: channel_id=%d, error=%v", channel.Id, err))
+		common.SysLog(common.LogText("failed to marshal setting: channel_id=%d, error=%v", channel.Id, err))
 		return
 	}
 	channel.OtherSettings = string(settingBytes)
@@ -1251,7 +1190,7 @@ func (channel *Channel) GetParamOverride() map[string]any {
 	if channel.ParamOverride != nil && *channel.ParamOverride != "" {
 		err := common.Unmarshal([]byte(*channel.ParamOverride), &paramOverride)
 		if err != nil {
-			common.SysLog(fmt.Sprintf("failed to unmarshal param override: channel_id=%d, error=%v", channel.Id, err))
+			common.SysLog(common.LogText("failed to unmarshal param override: channel_id=%d, error=%v", channel.Id, err))
 		}
 	}
 	return paramOverride
@@ -1262,7 +1201,7 @@ func (channel *Channel) GetHeaderOverride() map[string]any {
 	if channel.HeaderOverride != nil && *channel.HeaderOverride != "" {
 		err := common.Unmarshal([]byte(*channel.HeaderOverride), &headerOverride)
 		if err != nil {
-			common.SysLog(fmt.Sprintf("failed to unmarshal header override: channel_id=%d, error=%v", channel.Id, err))
+			common.SysLog(common.LogText("failed to unmarshal header override: channel_id=%d, error=%v", channel.Id, err))
 		}
 	}
 	return headerOverride

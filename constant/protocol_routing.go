@@ -2,10 +2,10 @@ package constant
 
 // eflow: protocol routing.
 //
-// A channel may declare which upstream protocols the administrator allows it
-// to use. Requests whose protocol is declared go upstream unchanged; other
-// requests fall back to Chat Completions on the same channel. Undeclared
-// channels keep the legacy adaptor behavior and only take part in ordering.
+// The governed entries (Chat Completions, Responses, Messages) of OpenAI /
+// Anthropic channels are decided by the channel's routing table
+// (settings.channel_routing): native first, then conversions such as the
+// same-channel Chat fallback.
 
 const (
 	UpstreamProtocolMessages  = "messages"
@@ -28,6 +28,26 @@ func RequestPathUpstreamProtocol(requestPath string) string {
 	}
 }
 
+// UpstreamProtocolRequestPath is the inverse of RequestPathUpstreamProtocol:
+// the canonical relay path of a governed protocol, or "".
+func UpstreamProtocolRequestPath(protocol string) string {
+	switch protocol {
+	case UpstreamProtocolMessages:
+		return "/v1/messages"
+	case UpstreamProtocolChat:
+		return "/v1/chat/completions"
+	case UpstreamProtocolResponses:
+		return "/v1/responses"
+	default:
+		return ""
+	}
+}
+
+// GovernedUpstreamProtocols lists the governed protocols in canonical order.
+func GovernedUpstreamProtocols() []string {
+	return []string{UpstreamProtocolMessages, UpstreamProtocolChat, UpstreamProtocolResponses}
+}
+
 // IsUpstreamProtocol reports whether value names a governed protocol.
 func IsUpstreamProtocol(value string) bool {
 	switch value {
@@ -38,9 +58,10 @@ func IsUpstreamProtocol(value string) bool {
 	}
 }
 
-// SupportsProtocolRouting reports whether declared protocols apply to the
-// channel type. Only types whose upstream endpoints sit at base_url/v1/... are
-// in scope; the others keep their adaptor-specific URL and auth handling.
+// SupportsProtocolRouting reports whether the type takes part in protocol
+// probing and the routing presets. Only types whose upstream endpoints sit at
+// base_url/v1/... are in scope; the others keep their adaptor-specific URL and
+// auth handling.
 func SupportsProtocolRouting(channelType int) bool {
 	switch channelType {
 	case ChannelTypeOpenAI, ChannelTypeAnthropic:
@@ -50,26 +71,12 @@ func SupportsProtocolRouting(channelType int) bool {
 	}
 }
 
-// legacyNativeUpstreamProtocols lists the protocols each type's legacy adaptor
-// forwards without conversion. It orders undeclared channels and decides
-// whether a declared native protocol can keep using the legacy adaptor.
+// legacyNativeUpstreamProtocols lists the protocols each type's adaptor
+// forwards without conversion. It orders native before converting channels
+// and decides whether an adapter route keeps the request in its own protocol.
 var legacyNativeUpstreamProtocols = map[int][]string{
 	ChannelTypeOpenAI:    {UpstreamProtocolChat, UpstreamProtocolResponses},
 	ChannelTypeAnthropic: {UpstreamProtocolMessages},
-}
-
-// legacyConversionUpstreamProtocols is the protocol a type's legacy adaptor
-// converts other inbound protocols into, where that is not Chat. A channel that
-// declares it but not Chat keeps the adaptor's conversion as its fallback: an
-// Anthropic channel that only speaks Messages still serves Chat requests.
-var legacyConversionUpstreamProtocols = map[int]string{
-	ChannelTypeAnthropic: UpstreamProtocolMessages,
-}
-
-// LegacyConversionUpstreamProtocol returns the non-Chat protocol the channel
-// type's legacy adaptor converts requests into, or "".
-func LegacyConversionUpstreamProtocol(channelType int) string {
-	return legacyConversionUpstreamProtocols[channelType]
 }
 
 // LegacyNativeUpstreamProtocol reports whether the channel type's legacy

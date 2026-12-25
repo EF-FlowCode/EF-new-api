@@ -1,30 +1,29 @@
-import { useCallback, useEffect, useState } from 'react'
-import { LayoutDashboard } from 'lucide-react'
+import { useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { RotateCcw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
 import { api, CALLER_HANDLED_REQUEST_CONFIG } from '@/lib/api'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import {
   isSidebarModuleAllowedByAdmin,
   parseSidebarConfig,
 } from '@/hooks/use-sidebar-config'
 import { useStatus } from '@/hooks/use-status'
 import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
+import { InlineError } from '@/components/inline-error'
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
-import { Switch } from '@/components/ui/switch'
-
-type SidebarModuleConfig = {
-  enabled: boolean
-  [key: string]: boolean
-}
-
-type SidebarModulesConfig = Record<string, SidebarModuleConfig>
+  applySidebarSwitch,
+  isSidebarSwitchOn,
+  parseUserSidebarModules,
+  type SidebarModulesConfig,
+} from '../lib/sidebar-modules'
+import type { UserProfile } from '../types'
+import { SaveBar } from './save-bar'
+import { SettingsSection } from './settings-section'
+import { SwitchRow } from './switch-row'
 
 type SectionDef = {
   key: string
@@ -33,13 +32,23 @@ type SectionDef = {
   modules: { key: string; title: string; description: string }[]
 }
 
-export function SidebarModulesCard() {
+type SidebarModulesCardProps = {
+  profile: UserProfile
+  onSaved: (sidebarModules: string) => void
+}
+
+export function SidebarModulesCard({
+  profile,
+  onSaved,
+}: SidebarModulesCardProps) {
   const { t } = useTranslation()
-  const { status } = useStatus()
-  const [loading, setLoading] = useState(false)
-  const [config, setConfig] = useState<SidebarModulesConfig>({})
-  const currentUser = useAuthStore((s) => s.auth.user)
-  const setUser = useAuthStore((s) => s.auth.setUser)
+  const { status, loading } = useStatus()
+  const queryClient = useQueryClient()
+  const [saving, setSaving] = useState(false)
+  // null 表示没有改动，显示已保存的设置
+  const [draft, setDraft] = useState<SidebarModulesConfig | null>(null)
+  const saved = parseUserSidebarModules(profile.sidebar_modules)
+  const config = draft ?? saved
 
   const sectionDefs: SectionDef[] = [
     {
@@ -110,174 +119,151 @@ export function SidebarModulesCard() {
     },
   ]
 
+  if (!status) {
+    return loading ? (
+      <Skeleton className='h-64 w-full' />
+    ) : (
+      <div className='rounded-lg border p-4 sm:p-5'>
+        <InlineError
+          onRetry={() =>
+            void queryClient.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
+          }
+        />
+      </div>
+    )
+  }
+
   // eflow: 按上游 37d23dcc8，管理员在系统设置里关掉的区域/模块不再出现在个人侧栏开关里；
   // 状态未加载前不渲染，免得先闪出全部开关。
   const adminConfig = parseSidebarConfig(
-    status?.SidebarModulesAdmin as string | null | undefined
+    status.SidebarModulesAdmin as string | null | undefined
   )
-  const visibleSectionDefs = status
-    ? sectionDefs.flatMap((section) => {
-        const modules = section.modules.filter((module) =>
-          isSidebarModuleAllowedByAdmin(adminConfig, section.key, module.key)
-        )
-        return modules.length ? [{ ...section, modules }] : []
-      })
-    : []
+  const sections = sectionDefs.flatMap((section) => {
+    const modules = section.modules.filter((module) =>
+      isSidebarModuleAllowedByAdmin(adminConfig, section.key, module.key)
+    )
+    return modules.length ? [{ ...section, modules }] : []
+  })
 
-  const loadConfig = useCallback(async () => {
-    try {
-      const res = await api.get('/api/user/self', CALLER_HANDLED_REQUEST_CONFIG)
-      if (res.data.success && res.data.data?.sidebar_modules) {
-        const raw = res.data.data.sidebar_modules
-        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
-        setConfig(parsed)
-      } else {
-        // 未设置过等于不收窄，开关按 !== false 显示为开启。
-        setConfig({})
-      }
-    } catch {
-      /* ignore */
-    }
-  }, [])
-
-  useEffect(() => {
-    loadConfig()
-  }, [loadConfig])
-
-  const toggleSection = (sectionKey: string, val: boolean) => {
-    setConfig((prev) => ({
-      ...prev,
-      [sectionKey]: { ...prev[sectionKey], enabled: val },
-    }))
+  if (sections.length === 0) {
+    return (
+      <p className='text-muted-foreground rounded-lg border p-6 text-center text-sm'>
+        {t('The administrator has not left any sidebar items to adjust.')}
+      </p>
+    )
   }
 
-  const toggleModule = (
-    sectionKey: string,
-    moduleKey: string,
-    val: boolean
-  ) => {
-    setConfig((prev) => ({
-      ...prev,
-      [sectionKey]: { ...prev[sectionKey], [moduleKey]: val },
-    }))
-  }
+  const switches = sections.flatMap((section) => [
+    { section: section.key, module: 'enabled' },
+    ...section.modules.map((module) => ({
+      section: section.key,
+      module: module.key,
+    })),
+  ])
+  const dirty = switches.some(
+    ({ section, module }) =>
+      isSidebarSwitchOn(config, section, module) !==
+      isSidebarSwitchOn(saved, section, module)
+  )
+  const allOn = switches.every(({ section, module }) =>
+    isSidebarSwitchOn(config, section, module)
+  )
 
-  const handleSave = async () => {
-    setLoading(true)
+  const toggle = (section: string, module: string, value: boolean) =>
+    setDraft((current) =>
+      applySidebarSwitch(current ?? saved, section, module, value)
+    )
+
+  const save = async () => {
+    setSaving(true)
     try {
       const serialized = JSON.stringify(config)
       const res = await api.put(
         '/api/user/self',
-        {
-          sidebar_modules: serialized,
-        },
+        { sidebar_modules: serialized },
         CALLER_HANDLED_REQUEST_CONFIG
       )
-      if (res.data.success) {
-        // Sync to auth-store so useSidebarConfig re-runs and the sidebar
-        // updates immediately without needing a page refresh.
-        if (currentUser) {
-          setUser({ ...currentUser, sidebar_modules: serialized })
-        }
-        toast.success(t('Saved successfully'))
-      } else {
+      if (!res.data.success) {
         toast.error(res.data.message || t('Save failed'))
+        return
       }
+      // Sync to auth-store so useSidebarConfig re-runs and the sidebar
+      // updates immediately without needing a page refresh.
+      const { user, setUser } = useAuthStore.getState().auth
+      if (user) setUser({ ...user, sidebar_modules: serialized })
+      onSaved(serialized)
+      setDraft(null)
+      toast.success(t('Saved successfully'))
     } catch {
       toast.error(t('Save failed, please retry'))
     } finally {
-      setLoading(false)
+      setSaving(false)
     }
   }
-
-  const handleReset = () => {
-    const defaults: SidebarModulesConfig = {}
-    for (const sec of visibleSectionDefs) {
-      defaults[sec.key] = { enabled: true }
-      for (const mod of sec.modules) defaults[sec.key][mod.key] = true
-    }
-    setConfig(defaults)
-    toast.success(t('Reset to default configuration'))
-  }
-
-  if (!status || visibleSectionDefs.length === 0) return null
 
   return (
-    <Card className='gap-0 overflow-hidden py-0'>
-      <CardHeader className='border-b p-3 !pb-3 sm:p-5 sm:!pb-5'>
-        <div className='flex items-center gap-3'>
-          <div className='bg-muted flex h-8 w-8 shrink-0 items-center justify-center rounded-lg sm:h-9 sm:w-9'>
-            <LayoutDashboard className='h-4 w-4' />
-          </div>
-          <div className='min-w-0'>
-            <CardTitle className='text-lg tracking-tight sm:text-xl'>
-              {t('Sidebar Personal Settings')}
-            </CardTitle>
-            <CardDescription className='text-xs sm:text-sm'>
-              {t('Customize sidebar display content')}
-            </CardDescription>
-          </div>
-        </div>
-      </CardHeader>
-      <CardContent className='space-y-4 p-3 sm:space-y-5 sm:p-5'>
-        {visibleSectionDefs.map((section) => {
-          const sectionEnabled = config[section.key]?.enabled !== false
-          return (
-            <div
-              key={section.key}
-              className='bg-background/60 rounded-xl border p-3'
-            >
-              <div className='flex items-start justify-between gap-3'>
-                <div className='min-w-0'>
-                  <p className='text-sm font-medium'>{section.title}</p>
-                  <p className='text-muted-foreground text-xs'>
-                    {section.description}
-                  </p>
-                </div>
-                <Switch
-                  checked={sectionEnabled}
-                  onCheckedChange={(v) => toggleSection(section.key, v)}
-                />
-              </div>
-              <div className='mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-1'>
-                {section.modules.map((mod) => (
-                  <div
-                    key={mod.key}
-                    className={`flex min-h-16 items-center justify-between rounded-lg border p-3 transition-opacity ${
-                      sectionEnabled ? '' : 'opacity-50'
-                    }`}
-                  >
-                    <div className='mr-2 min-w-0'>
-                      <p className='truncate text-sm font-medium'>
-                        {mod.title}
-                      </p>
-                      <p className='text-muted-foreground truncate text-xs'>
-                        {mod.description}
-                      </p>
-                    </div>
-                    <Switch
-                      checked={config[section.key]?.[mod.key] !== false}
-                      onCheckedChange={(v) =>
-                        toggleModule(section.key, mod.key, v)
-                      }
-                      disabled={!sectionEnabled}
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
-          )
-        })}
-
-        <div className='flex flex-col-reverse gap-2 border-t pt-4 sm:flex-row sm:justify-end'>
-          <Button variant='outline' onClick={handleReset}>
+    <>
+      <div className='space-y-4'>
+        <div className='flex flex-wrap items-center justify-between gap-2'>
+          <p className='text-muted-foreground min-w-0 text-sm'>
+            {t('Items you turn off are hidden from your sidebar only.')}
+          </p>
+          <Button
+            variant='outline'
+            size='sm'
+            disabled={allOn || saving}
+            onClick={() => setDraft({})}
+          >
+            <RotateCcw />
             {t('Reset to Default')}
           </Button>
-          <Button onClick={handleSave} disabled={loading}>
-            {loading ? t('Saving...') : t('Save Changes')}
-          </Button>
         </div>
-      </CardContent>
-    </Card>
+        <fieldset
+          disabled={saving}
+          className='grid min-w-0 gap-4 @3xl/content:grid-cols-2 @3xl/content:items-start @5xl/content:grid-cols-3'
+        >
+          {sections.map((section) => {
+            const sectionOn = isSidebarSwitchOn(config, section.key, 'enabled')
+            return (
+              <SettingsSection
+                key={section.key}
+                title={section.title}
+                contentClassName='divide-y py-1 sm:py-2'
+              >
+                <SwitchRow
+                  id={`sidebar-${section.key}`}
+                  title={t('Show this section')}
+                  description={section.description}
+                  checked={sectionOn}
+                  onCheckedChange={(value) =>
+                    toggle(section.key, 'enabled', value)
+                  }
+                />
+                {section.modules.map((module) => (
+                  <SwitchRow
+                    key={module.key}
+                    id={`sidebar-${section.key}-${module.key}`}
+                    title={module.title}
+                    description={module.description}
+                    disabled={!sectionOn}
+                    checked={isSidebarSwitchOn(config, section.key, module.key)}
+                    onCheckedChange={(value) =>
+                      toggle(section.key, module.key, value)
+                    }
+                  />
+                ))}
+              </SettingsSection>
+            )
+          })}
+        </fieldset>
+      </div>
+
+      <SaveBar
+        dirty={dirty}
+        saving={saving}
+        onSave={() => void save()}
+        onDiscard={() => setDraft(null)}
+      />
+    </>
   )
 }

@@ -51,7 +51,7 @@ export function ProviderTable(props: ProviderTableProps) {
           {t('No custom OAuth providers configured yet.')}
         </div>
       ) : (
-        <Table>
+        <Table pinActions>
           <TableHeader>
             <TableRow>
               <TableHead>{t('Icon')}</TableHead>

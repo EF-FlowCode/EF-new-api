@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { getRouteApi, useNavigate } from '@tanstack/react-router'
+import { useNavigate, useParams } from '@tanstack/react-router'
 import { Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SectionPageLayout } from '@/components/layout'
+import { ModelChangeHistory } from '@/components/model-change-history'
 import { listDeployments } from './api'
 import { DeploymentAccessGuard } from './components/deployment-access-guard'
 import { DeploymentsTable } from './components/deployments-table'
@@ -23,7 +24,7 @@ import {
   MODELS_SECTION_IDS,
 } from './section-registry'
 
-const route = getRouteApi('/_authenticated/models/$section')
+// eflow: 宽松读取 params，兼容 /models/$section 与 /admin/models/*。
 
 // titleKey 是页内标签的文案，pageTitleKey 是切到该标签时的页标题
 const SECTION_META: Record<
@@ -42,13 +43,13 @@ const SECTION_META: Record<
   },
 }
 
-function ModelsContent() {
+function ModelsContent({ defaultSection }: { defaultSection?: string }) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { tabCategory, setTabCategory } = useModels()
-  const params = route.useParams()
-  const activeSection = (params.section ??
+  const params = useParams({ strict: false }) as { section?: string }
+  const activeSection = ((defaultSection ?? params.section) ??
     MODELS_DEFAULT_SECTION) as ModelsSectionId
 
   // Deployment create dialog state
@@ -119,7 +120,10 @@ function ModelsContent() {
         </SectionPageLayout.Description>
         <SectionPageLayout.Actions>
           {activeSection === 'metadata' ? (
-            <ModelsPrimaryButtons />
+            <>
+              <ModelChangeHistory kind='metadata' />
+              <ModelsPrimaryButtons />
+            </>
           ) : (
             <Button onClick={() => setCreateDeploymentOpen(true)} size='sm'>
               <Plus className='h-4 w-4' />
@@ -169,10 +173,10 @@ function ModelsContent() {
   )
 }
 
-export function Models() {
+export function Models({ defaultSection }: { defaultSection?: string } = {}) {
   return (
     <ModelsProvider>
-      <ModelsContent />
+      <ModelsContent defaultSection={defaultSection} />
     </ModelsProvider>
   )
 }

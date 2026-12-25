@@ -24,6 +24,7 @@ export function MessageVersionSwitcher({
   const activeIndex = getActiveVersionIndex(message)
   const total = message.versions.length
 
+  // 移动端触控目标 44px（size-11），与消息操作的“⋯”一致；桌面端保持紧凑
   return (
     <div
       aria-label={t('Answer versions')}
@@ -32,7 +33,7 @@ export function MessageVersionSwitcher({
     >
       <Button
         aria-label={t('Previous version')}
-        className='size-7'
+        className='size-11 md:size-7'
         disabled={disabled || activeIndex === 0}
         onClick={() => onSwitch(message, activeIndex - 1)}
         size='icon'
@@ -45,7 +46,7 @@ export function MessageVersionSwitcher({
       </span>
       <Button
         aria-label={t('Next version')}
-        className='size-7'
+        className='size-11 md:size-7'
         disabled={disabled || activeIndex === total - 1}
         onClick={() => onSwitch(message, activeIndex + 1)}
         size='icon'

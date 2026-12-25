@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"eflow.local/new-api/common"
+	"eflow.local/new-api/i18n"
 	"eflow.local/new-api/middleware"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/service"
@@ -70,10 +71,7 @@ func Setup2FA(c *gin.Context) {
 		return
 	}
 	if existing != nil && existing.IsEnabled {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "用户已启用2FA，请先禁用后重新设置",
-		})
+		common.ApiErrorT(c, "Two-factor authentication is already enabled. Disable it before setting it up again")
 		return
 	}
 
@@ -83,7 +81,6 @@ func Setup2FA(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
-		existing = nil // 重置为nil，后续将创建新记录
 	}
 
 	// 获取用户信息
@@ -96,56 +93,38 @@ func Setup2FA(c *gin.Context) {
 	// 生成TOTP密钥
 	key, err := common.GenerateTOTPSecret(user.Username)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "生成2FA密钥失败",
-		})
-		common.SysLog("生成TOTP密钥失败: " + err.Error())
+		common.ApiErrorT(c, "Failed to generate the two-factor secret")
+		common.SysLog(common.LogText("failed to generate the TOTP secret: %s", err.Error()))
 		return
 	}
 
 	// 生成备用码
 	backupCodes, err := common.GenerateBackupCodes()
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "生成备用码失败",
-		})
-		common.SysLog("生成备用码失败: " + err.Error())
+		common.ApiErrorT(c, "Failed to regenerate backup codes")
+		common.SysLog(common.LogText("failed to generate backup codes: %s", err.Error()))
 		return
 	}
 
 	// 生成二维码数据
 	qrCodeData := common.GenerateQRCodeData(key.Secret(), user.Username)
 
-	// 创建或更新2FA记录（暂未启用）
+	// 创建2FA记录（暂未启用）
 	twoFA := &model.TwoFA{
 		UserId:    userId,
 		Secret:    key.Secret(),
 		IsEnabled: false,
 	}
 
-	if existing != nil {
-		// 更新现有记录
-		twoFA.Id = existing.Id
-		err = twoFA.Update()
-	} else {
-		// 创建新记录
-		err = twoFA.Create()
-	}
-
-	if err != nil {
+	if err := twoFA.Create(); err != nil {
 		common.ApiError(c, err)
 		return
 	}
 
 	// 创建备用码记录
 	if err := model.CreateBackupCodes(userId, backupCodes); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "保存备用码失败",
-		})
-		common.SysLog("保存备用码失败: " + err.Error())
+		common.ApiErrorT(c, "Failed to save backup codes")
+		common.SysLog(common.LogText("failed to save backup codes: %s", err.Error()))
 		return
 	}
 
@@ -162,17 +141,13 @@ func Setup2FA(c *gin.Context) {
 	}
 
 	// 记录操作日志
-	model.RecordLog(userId, model.LogTypeSystem, "开始设置两步验证")
+	model.RecordLog(userId, model.LogTypeSystem, "开始设置两步验证", common.NewMessage("Started two-factor authentication setup"))
 	recordUserSecurityAudit(c, userId, "user.2fa_setup", nil)
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "2FA设置初始化成功，请使用认证器扫描二维码并输入验证码完成设置",
-		"data": Setup2FAResponse{
-			Secret:      key.Secret(),
-			QRCodeData:  qrCodeData,
-			BackupCodes: backupCodes,
-		},
+	common.ApiSuccessT(c, "Two-factor setup started. Scan the QR code with your authenticator app and enter the code to finish", Setup2FAResponse{
+		Secret:      key.Secret(),
+		QRCodeData:  qrCodeData,
+		BackupCodes: backupCodes,
 	})
 }
 
@@ -180,10 +155,7 @@ func Setup2FA(c *gin.Context) {
 func Enable2FA(c *gin.Context) {
 	var req Setup2FARequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "参数错误",
-		})
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 
@@ -196,58 +168,43 @@ func Enable2FA(c *gin.Context) {
 		return
 	}
 	if twoFA == nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "请先完成2FA初始化设置",
-		})
+		common.ApiErrorT(c, "Complete the two-factor setup first")
 		return
 	}
 	if twoFA.IsEnabled {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "2FA已经启用",
-		})
+		common.ApiErrorT(c, "Two-factor authentication is already enabled.")
 		return
 	}
 	if !validateTwoFASetupAuthorization(c) {
 		return
 	}
 
-	// 验证TOTP验证码
 	cleanCode, err := common.ValidateNumericCode(req.Code)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
-		return
-	}
-
-	if !common.ValidateTOTPCode(twoFA.Secret, cleanCode) {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "验证码或备用码错误，请重试",
-		})
-		return
-	}
-
-	// 启用2FA
-	if err := twoFA.Enable(); err != nil {
 		common.ApiError(c, err)
+		return
+	}
+
+	// 启用2FA，同时消费该验证码
+	enabled, err := twoFA.EnableWithTOTP(cleanCode)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if !enabled {
+		common.ApiErrorT(c, "Verification code or backup code is incorrect, please try again")
 		return
 	}
 
 	clearTwoFASetupAuthorization(c)
 	// 记录操作日志
-	model.RecordLog(userId, model.LogTypeSystem, "成功启用两步验证")
+	model.RecordLog(userId, model.LogTypeSystem, "成功启用两步验证", common.NewMessage("Two-factor authentication enabled"))
 	// A new sign-in factor signs out the account's other browser sessions.
 	revokeUserSessions(c, userId, true)
 	recordUserSecurityAudit(c, userId, "user.2fa_enable", nil)
+	notifySecurityChange(c, userId, securityEvent{key: i18n.MsgEmailSecurityTwoFactorEnabled})
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "两步验证启用成功",
-	})
+	common.ApiSuccessT(c, "Two-factor authentication enabled", nil)
 }
 
 // Disable2FA 禁用2FA。需要 2fa.disable 一次性验证凭证。
@@ -261,10 +218,7 @@ func Disable2FA(c *gin.Context) {
 		return
 	}
 	if twoFA == nil || !twoFA.IsEnabled {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "用户未启用2FA",
-		})
+		common.ApiErrorT(c, "Two-factor authentication is not enabled.")
 		return
 	}
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeTwoFADisable}) == nil {
@@ -278,14 +232,12 @@ func Disable2FA(c *gin.Context) {
 	}
 
 	// 记录操作日志
-	model.RecordLog(userId, model.LogTypeSystem, "禁用两步验证")
+	model.RecordLog(userId, model.LogTypeSystem, "禁用两步验证", common.NewMessage("Two-factor authentication disabled"))
 	revokeUserSessions(c, userId, true)
 	recordUserSecurityAudit(c, userId, "user.2fa_disable_self", nil)
+	notifySecurityChange(c, userId, securityEvent{key: i18n.MsgEmailSecurityTwoFactorDisabled})
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "两步验证已禁用",
-	})
+	common.ApiSuccessT(c, "Two-factor authentication disabled", nil)
 }
 
 // Get2FAStatus 获取用户2FA状态
@@ -310,7 +262,7 @@ func Get2FAStatus(c *gin.Context) {
 			// 获取剩余备用码数量
 			backupCount, err := model.GetUnusedBackupCodeCount(userId)
 			if err != nil {
-				common.SysLog("获取备用码数量失败: " + err.Error())
+				common.SysLog(common.LogText("failed to count backup codes: %s", err.Error()))
 			} else {
 				status["backup_codes_remaining"] = backupCount
 			}
@@ -336,10 +288,7 @@ func RegenerateBackupCodes(c *gin.Context) {
 		return
 	}
 	if twoFA == nil || !twoFA.IsEnabled {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "用户未启用2FA",
-		})
+		common.ApiErrorT(c, "Two-factor authentication is not enabled.")
 		return
 	}
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeTwoFABackupCodes}) == nil {
@@ -349,34 +298,24 @@ func RegenerateBackupCodes(c *gin.Context) {
 	// 生成新的备用码
 	backupCodes, err := common.GenerateBackupCodes()
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "生成备用码失败",
-		})
-		common.SysLog("生成备用码失败: " + err.Error())
+		common.ApiErrorT(c, "Failed to regenerate backup codes")
+		common.SysLog(common.LogText("failed to generate backup codes: %s", err.Error()))
 		return
 	}
 
 	// 保存新的备用码
 	if err := model.CreateBackupCodes(userId, backupCodes); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "保存备用码失败",
-		})
-		common.SysLog("保存备用码失败: " + err.Error())
+		common.ApiErrorT(c, "Failed to save backup codes")
+		common.SysLog(common.LogText("failed to save backup codes: %s", err.Error()))
 		return
 	}
 
 	// 记录操作日志
-	model.RecordLog(userId, model.LogTypeSystem, "重新生成两步验证备用码")
+	model.RecordLog(userId, model.LogTypeSystem, "重新生成两步验证备用码", common.NewMessage("Regenerated two-factor backup codes"))
 	recordUserSecurityAudit(c, userId, "user.2fa_backup_codes", nil)
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "备用码重新生成成功",
-		"data": map[string]any{
-			"backup_codes": backupCodes,
-		},
+	common.ApiSuccessT(c, "Backup codes regenerated successfully", map[string]any{
+		"backup_codes": backupCodes,
 	})
 }
 
@@ -385,10 +324,7 @@ func RegenerateBackupCodes(c *gin.Context) {
 func Verify2FALogin(c *gin.Context) {
 	var req Verify2FARequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "参数错误",
-		})
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	verifyLoginTwoFactor(c, "", req.Code)
@@ -414,10 +350,7 @@ func AdminDisable2FA(c *gin.Context) {
 	userIdStr := c.Param("id")
 	userId, err := strconv.Atoi(userIdStr)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "用户ID格式错误",
-		})
+		common.ApiErrorT(c, "Invalid user ID")
 		return
 	}
 
@@ -430,24 +363,19 @@ func AdminDisable2FA(c *gin.Context) {
 
 	myRole := c.GetInt("role")
 	if !canManageTargetRole(myRole, targetUser.Role) {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "无权操作同级或更高级用户的2FA设置",
-		})
+		common.ApiErrorT(c, "No permission to change the 2FA settings of users at the same or higher level")
 		return
 	}
 
 	if requireAdminUserProof(c, service.VerificationScopeAdminUserTwoFADisable, service.AdminUserContext{UserID: userId}) == nil {
 		return
 	}
+	wasEnabled, _ := model.IsTwoFAEnabled(userId)
 
 	// 禁用2FA
 	if err := model.DisableTwoFA(userId); err != nil {
 		if errors.Is(err, model.ErrTwoFANotEnabled) {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "用户未启用2FA",
-			})
+			common.ApiErrorT(c, "Two-factor authentication is not enabled.")
 			return
 		}
 		common.ApiError(c, err)
@@ -462,12 +390,13 @@ func AdminDisable2FA(c *gin.Context) {
 		"admin_username": adminName,
 	}
 	model.RecordLogWithAdminInfo(userId, model.LogTypeManage,
-		"管理员强制禁用了用户的两步验证", adminInfo)
+		"管理员强制禁用了用户的两步验证", adminInfo,
+		common.NewMessage("Administrator force-disabled the user's two-factor authentication"))
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "用户2FA已被强制禁用",
-	})
+	if wasEnabled {
+		sendSecurityNotice(c, targetUser, targetUser.Email, securityEvent{key: i18n.MsgEmailSecurityTwoFactorDisabled})
+	}
+	common.ApiSuccessT(c, "Two-factor authentication reset", nil)
 }
 
 // validateTwoFASetupAuthorization checks that enabling 2FA continues the setup

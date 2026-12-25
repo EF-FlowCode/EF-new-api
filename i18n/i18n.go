@@ -16,9 +16,9 @@ import (
 	"eflow.local/new-api/dto"
 )
 
+// eflow: 后端只维护 en / zh-CN 两种语言（不加 zh-TW）；繁体中文读者也落到简体。
 const (
 	LangZhCN    = "zh-CN"
-	LangZhTW    = "zh-TW"
 	LangEn      = "en"
 	DefaultLang = LangEn // Fallback to English if language not supported
 )
@@ -41,7 +41,7 @@ func Init() error {
 		bundle.RegisterUnmarshalFunc("yaml", yaml.Unmarshal)
 
 		// Load embedded translation files
-		files := []string{"locales/zh-CN.yaml", "locales/zh-TW.yaml", "locales/en.yaml"}
+		files := []string{"locales/zh-CN.yaml", "locales/en.yaml"}
 		for _, file := range files {
 			_, err := bundle.LoadMessageFileFS(localeFS, file)
 			if err != nil {
@@ -52,7 +52,6 @@ func Init() error {
 
 		// Pre-create localizers for supported languages
 		localizers[LangZhCN] = i18n.NewLocalizer(bundle, LangZhCN)
-		localizers[LangZhTW] = i18n.NewLocalizer(bundle, LangZhTW)
 		localizers[LangEn] = i18n.NewLocalizer(bundle, LangEn)
 
 		// Set the TranslateMessage function in common package
@@ -87,14 +86,21 @@ func GetLocalizer(lang string) *i18n.Localizer {
 	return loc
 }
 
-// T translates a message key using the language from gin context
+// T translates a message key in the language the reader of the request stated
 func T(c *gin.Context, key string, args ...map[string]any) string {
-	lang := GetLangFromContext(c)
-	return Translate(lang, key, args...)
+	return Translate(StatedLang(c), key, args...)
 }
 
-// Translate translates a message key for the specified language
+// Translate translates a message key for the specified language. An empty
+// language means the reader stated none and gets common.DefaultLanguage.
 func Translate(lang, key string, args ...map[string]any) string {
+	if lang == "" {
+		lang = common.DefaultLanguage
+	}
+	// eflow: 测试或早于 InitResources 的调用也能拿到译文，不因 bundle 为空而 panic。
+	if err := Init(); err != nil || bundle == nil {
+		return key
+	}
 	loc := GetLocalizer(lang)
 
 	config := &i18n.LocalizeConfig{
@@ -122,29 +128,30 @@ func SetUserLangLoader(loader func(userId int) string) {
 	userLangLoaderFunc = loader
 }
 
-// GetLangFromContext extracts the language setting from gin context
-// It checks multiple sources in priority order:
+// StatedLang returns the language the reader of a request stated, or "" when
+// there is none. It checks multiple sources in priority order:
 // 1. User settings (ContextKeyUserSetting) - if already loaded (e.g., by TokenAuth)
-// 2. Lazy load user language from cache/DB using user ID
+// 2. Lazy load user language from cache/DB using user ID, when step 1 found no settings
 // 3. Language set by middleware (ContextKeyLanguage) - from Accept-Language header
-// 4. Default language (English)
-func GetLangFromContext(c *gin.Context) string {
+// 4. The Accept-Language header
+func StatedLang(c *gin.Context) string {
 	if c == nil {
-		return DefaultLang
+		return ""
 	}
 
 	// 1. Try to get language from user settings (if already loaded by TokenAuth or other middleware)
-	if userSetting, ok := common.GetContextKeyType[dto.UserSetting](c, constant.ContextKeyUserSetting); ok {
-		if userSetting.Language != "" {
-			normalized := normalizeLang(userSetting.Language)
-			if IsSupported(normalized) {
-				return normalized
-			}
+	userSetting, settingLoaded := common.GetContextKeyType[dto.UserSetting](c, constant.ContextKeyUserSetting)
+	if settingLoaded && userSetting.Language != "" {
+		normalized := normalizeLang(userSetting.Language)
+		if IsSupported(normalized) {
+			return normalized
 		}
 	}
 
-	// 2. Lazy load user language using user ID (for session-based auth where full settings aren't loaded)
-	if userLangLoaderFunc != nil {
+	// 2. Lazy load user language using user ID (for session-based auth where full settings aren't loaded).
+	// Loaded settings without a language mean the user saved none; loading the user again would cost
+	// a cache or database read on every relay request.
+	if !settingLoaded && userLangLoaderFunc != nil {
 		if userId, exists := c.Get("id"); exists {
 			if uid, ok := userId.(int); ok && uid > 0 {
 				lang := userLangLoaderFunc(uid)
@@ -167,45 +174,31 @@ func GetLangFromContext(c *gin.Context) string {
 	}
 
 	// 4. Try Accept-Language header directly (fallback if middleware didn't run)
-	if acceptLang := c.GetHeader("Accept-Language"); acceptLang != "" {
-		lang := ParseAcceptLanguage(acceptLang)
-		if IsSupported(lang) {
-			return lang
-		}
+	if c.Request == nil {
+		return ""
 	}
-
-	return DefaultLang
+	return ParseAcceptLanguage(c.GetHeader("Accept-Language"))
 }
 
-// ParseAcceptLanguage parses the Accept-Language header and returns the preferred language
+// ParseAcceptLanguage returns the first language of an Accept-Language header,
+// or "" when the header is absent or states no preference ("*").
 func ParseAcceptLanguage(header string) string {
-	if header == "" {
-		return DefaultLang
+	first, _, _ := strings.Cut(header, ",")
+	first, _, _ = strings.Cut(first, ";")
+	first = strings.TrimSpace(first)
+	if first == "" || first == "*" {
+		return ""
 	}
-
-	// Simple parsing: take the first language tag
-	parts := strings.Split(header, ",")
-	if len(parts) == 0 {
-		return DefaultLang
-	}
-
-	// Get the first language and remove quality value
-	firstLang := strings.TrimSpace(parts[0])
-	if idx := strings.Index(firstLang, ";"); idx > 0 {
-		firstLang = firstLang[:idx]
-	}
-
-	return normalizeLang(firstLang)
+	return normalizeLang(first)
 }
 
-// normalizeLang normalizes language code to supported format
+// normalizeLang normalizes language code to supported format. The web console
+// saves its own codes (zh, zhCN, en, fr, ...); every Chinese variant maps to
+// zh-CN and languages without a backend locale map to English.
 func normalizeLang(lang string) string {
-	lang = strings.ToLower(strings.TrimSpace(lang))
+	lang = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(lang), "_", "-"))
 
-	// Handle common variations
 	switch {
-	case strings.HasPrefix(lang, "zh-tw"):
-		return LangZhTW
 	case strings.HasPrefix(lang, "zh"):
 		return LangZhCN
 	case strings.HasPrefix(lang, "en"):
@@ -217,7 +210,7 @@ func normalizeLang(lang string) string {
 
 // SupportedLanguages returns a list of supported language codes
 func SupportedLanguages() []string {
-	return []string{LangZhCN, LangZhTW, LangEn}
+	return []string{LangZhCN, LangEn}
 }
 
 // IsSupported checks if a language code is supported

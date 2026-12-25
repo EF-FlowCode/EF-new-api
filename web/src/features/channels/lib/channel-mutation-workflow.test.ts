@@ -167,6 +167,26 @@ describe('channel mutation hydration and key access', () => {
     })
   })
 
+  test('hydration carries the redirect-sync baseline of the loaded channel', () => {
+    assert.deepEqual(hydrateChannelMutation().redirectSync, {
+      aliases: [],
+      targets: [],
+    })
+    // Aliases already listed count as published, targets already missing as
+    // hidden; an unlisted alias and a listed target were not synced.
+    const editState = hydrateChannelMutation(
+      createChannel({
+        models: 'alias-a,raw-b,alias-c',
+        model_mapping:
+          '{"alias-a":"raw-a","alias-b":"raw-b","alias-c":"raw-c"}',
+      })
+    )
+    assert.deepEqual(editState.redirectSync, {
+      aliases: ['alias-a', 'alias-c'],
+      targets: ['raw-a', 'raw-c'],
+    })
+  })
+
   test('only returns a key after the key endpoint accepts the request', async () => {
     assert.equal(
       await loadUnlockedChannelKey(17, async (id) => ({
@@ -209,7 +229,7 @@ describe('model discovery workflow', () => {
       type: 1,
       key: '  sk-preserve-spacing  ',
       base_url: 'https://api.example.com/v1',
-      advanced_custom: undefined,
+      channel_routing: undefined,
       header_override: undefined,
       proxy: undefined,
     })
@@ -230,7 +250,7 @@ describe('model discovery workflow', () => {
         }),
         currentChannel,
       }),
-      { kind: 'preview', request: null }
+      { kind: 'saved', channelId: 17 }
     )
 
     assert.deepEqual(
@@ -261,21 +281,119 @@ describe('model discovery workflow', () => {
       key: 'replacement-key',
       base_url: 'https://other.example.com',
       channel_id: undefined,
-      advanced_custom: undefined,
+      channel_routing: undefined,
       header_override: undefined,
       proxy: undefined,
     })
   })
 
-  test('executes only fetch plans and returns the fetched models', async () => {
+  test('a new key with an unchanged connection previews with that key', () => {
+    const plan = planModelDiscovery({
+      formValues: createFormValues({
+        key: ' sk-new ',
+        base_url: 'https://api.example.com',
+      }),
+      currentChannel: { id: 17, type: 1, base_url: 'https://api.example.com' },
+    })
+    assert.equal(plan.kind, 'preview')
+    if (plan.kind !== 'preview') return
+    assert.equal(plan.request.key, 'sk-new')
+    assert.equal(plan.request.channel_id, undefined)
+  })
+
+  test('a changed type without a new key is blocked', () => {
+    assert.deepEqual(
+      planModelDiscovery({
+        formValues: createFormValues({
+          key: '',
+          type: 14,
+          base_url: 'https://api.example.com',
+        }),
+        currentChannel: {
+          id: 17,
+          type: 1,
+          base_url: 'https://api.example.com',
+        },
+      }),
+      { kind: 'blocked', reason: 'changed-connection-key-required' }
+    )
+  })
+
+  test('a saved Custom channel previews its routes with channel_id and no key', () => {
+    const routing = JSON.stringify({
+      default: 'adapter',
+      routes: [
+        {
+          incoming_path: '/v1/models',
+          upstream_path: '/models',
+          mode: 'proxy',
+        },
+      ],
+    })
+    const plan = planModelDiscovery({
+      formValues: createFormValues({
+        type: 8,
+        key: '',
+        base_url: 'https://custom.example.com',
+        channel_routing: routing,
+        header_override: '{"X-A":"1"}',
+        proxy: '',
+      }),
+      currentChannel: {
+        id: 21,
+        type: 8,
+        base_url: 'https://custom.example.com',
+      },
+    })
+    assert.notEqual(plan.kind, 'blocked')
+    assert.equal(plan.kind, 'preview')
+    if (plan.kind !== 'preview') return
+    assert.equal(plan.request.channel_id, 21)
+    assert.equal(plan.request.key, undefined)
+    assert.equal(plan.request.channel_routing, routing)
+    assert.equal(plan.request.header_override, '{"X-A":"1"}')
+  })
+
+  test('runs saved and preview requests and reports failures', async () => {
+    const calls: string[] = []
+    const fetchers = {
+      fetchSavedModels: async (id: number) => {
+        calls.push(`saved:${id}`)
+        return { success: true, data: ['gpt-4o'] }
+      },
+      fetchPreviewModels: async () => {
+        calls.push('preview')
+        return { success: false, message: 'bad key' }
+      },
+    }
+    assert.deepEqual(
+      await executeModelDiscovery({ kind: 'saved', channelId: 5 }, fetchers),
+      { kind: 'fetched', models: ['gpt-4o'] }
+    )
+    assert.deepEqual(
+      await executeModelDiscovery(
+        { kind: 'preview', request: { type: 1, base_url: '' } },
+        fetchers
+      ),
+      { kind: 'failed', message: 'bad key' }
+    )
+    assert.deepEqual(calls, ['saved:5', 'preview'])
+  })
+
+  test('executes fetch plans and returns the fetched models', async () => {
     const plan = planModelDiscovery({ formValues: createFormValues() })
     assert.equal(plan.kind, 'fetch')
     if (plan.kind !== 'fetch') return
 
     const requests: unknown[] = []
-    const result = await executeModelDiscovery(plan, async (request) => {
-      requests.push(request)
-      return { success: true, data: ['gpt-4o', 'o3'] }
+    const result = await executeModelDiscovery(plan, {
+      fetchSavedModels: async () => {
+        throw new Error('unexpected saved fetch')
+      },
+      fetchPreviewModels: async (request) => {
+        requests.push(request)
+        return { success: true, data: ['gpt-4o', 'o3'] }
+      },
     })
 
     assert.equal(requests.length, 1)

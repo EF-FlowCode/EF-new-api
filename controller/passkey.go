@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"eflow.local/new-api/common"
+	"eflow.local/new-api/i18n"
 	"eflow.local/new-api/middleware"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/service"
@@ -69,7 +70,7 @@ func passkeyDisabled(c *gin.Context) bool {
 	if system_setting.GetPasskeySettings().Enabled {
 		return false
 	}
-	common.ApiErrorMsg(c, "管理员未启用 Passkey 登录")
+	common.ApiErrorT(c, "Passkey authentication is disabled.")
 	return true
 }
 
@@ -199,7 +200,7 @@ func PasskeyRegisterFinish(c *gin.Context) {
 
 	passkeyCredential := model.NewPasskeyCredentialFromWebAuthn(user.Id, credential)
 	if passkeyCredential == nil {
-		common.ApiErrorMsg(c, "无法创建 Passkey 凭证")
+		common.ApiErrorT(c, "Unable to create the Passkey credential")
 		return
 	}
 	if rpID := flow.SessionData.RelyingPartyID; rpID != "" {
@@ -212,7 +213,8 @@ func PasskeyRegisterFinish(c *gin.Context) {
 	// A new sign-in factor signs out the account's other browser sessions.
 	revokeUserSessions(c, user.Id, true)
 	recordUserSecurityAudit(c, user.Id, "user.passkey_register", nil)
-	c.JSON(http.StatusOK, gin.H{"success": true, "message": "Passkey 注册成功"})
+	sendSecurityNotice(c, user, user.Email, securityEvent{key: i18n.MsgEmailSecurityPasskeyAdded})
+	common.ApiSuccessT(c, "Passkey registered successfully", nil)
 }
 
 func PasskeyDelete(c *gin.Context) {
@@ -224,13 +226,17 @@ func PasskeyDelete(c *gin.Context) {
 	if middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopePasskeyDelete}) == nil {
 		return
 	}
+	_, lookupErr := model.GetPasskeyByUserID(user.Id)
 	if err := model.DeletePasskeyByUserID(user.Id); err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	revokeUserSessions(c, user.Id, true)
 	recordUserSecurityAudit(c, user.Id, "user.passkey_delete", nil)
-	c.JSON(http.StatusOK, gin.H{"success": true, "message": "Passkey 已解绑"})
+	if lookupErr == nil {
+		sendSecurityNotice(c, user, user.Email, securityEvent{key: i18n.MsgEmailSecurityPasskeyRemoved})
+	}
+	common.ApiSuccessT(c, "Passkey removed successfully", nil)
 }
 
 func PasskeyStatus(c *gin.Context) {
@@ -270,10 +276,7 @@ func PasskeyStatus(c *gin.Context) {
 
 func PasskeyLoginBegin(c *gin.Context) {
 	if !system_setting.GetPasskeySettings().Enabled {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "管理员未启用 Passkey 登录",
-		})
+		common.ApiErrorT(c, "Passkey authentication is disabled.")
 		return
 	}
 
@@ -305,10 +308,7 @@ func PasskeyLoginBegin(c *gin.Context) {
 
 func PasskeyLoginFinish(c *gin.Context) {
 	if !system_setting.GetPasskeySettings().Enabled {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "管理员未启用 Passkey 登录",
-		})
+		common.ApiErrorT(c, "Passkey authentication is disabled.")
 		return
 	}
 
@@ -332,26 +332,26 @@ func PasskeyLoginFinish(c *gin.Context) {
 		// 首先通过凭证ID查找用户
 		credential, err := model.GetPasskeyByCredentialID(rawID)
 		if err != nil {
-			return nil, fmt.Errorf("未找到 Passkey 凭证: %w", err)
+			return nil, fmt.Errorf("passkey credential not found: %w", err)
 		}
 
 		// 通过凭证获取用户
 		user := &model.User{Id: credential.UserID}
 		if err := user.FillUserById(); err != nil {
-			return nil, fmt.Errorf("用户信息获取失败: %w", err)
+			return nil, fmt.Errorf("failed to load the passkey user: %w", err)
 		}
 
 		if user.Status != common.UserStatusEnabled {
-			return nil, errors.New("该用户已被禁用")
+			return nil, common.NewMessage("This user account is disabled.")
 		}
 
 		if len(userHandle) > 0 {
 			userID, parseErr := strconv.Atoi(string(userHandle))
 			if parseErr != nil {
 				// 记录异常但继续验证，因为某些客户端可能使用非数字格式
-				common.SysLog(fmt.Sprintf("PasskeyLogin: userHandle parse error for credential, length: %d", len(userHandle)))
+				common.SysLog(common.LogText("PasskeyLogin: userHandle parse error for credential, length: %d", len(userHandle)))
 			} else if userID != user.Id {
-				return nil, errors.New("用户句柄与凭证不匹配")
+				return nil, common.NewMessage("The user handle does not match the credential")
 			}
 		}
 
@@ -366,25 +366,25 @@ func PasskeyLoginFinish(c *gin.Context) {
 
 	userWrapper, ok := waUser.(*passkeysvc.WebAuthnUser)
 	if !ok {
-		common.ApiErrorMsg(c, "Passkey 登录状态异常")
+		common.ApiErrorT(c, "Invalid Passkey login state")
 		return
 	}
 
 	modelUser := userWrapper.ModelUser()
 	if modelUser == nil {
-		common.ApiErrorMsg(c, "Passkey 登录状态异常")
+		common.ApiErrorT(c, "Invalid Passkey login state")
 		return
 	}
 
 	if modelUser.Status != common.UserStatusEnabled {
-		common.ApiErrorMsg(c, "该用户已被禁用")
+		common.ApiErrorT(c, "This user account is disabled.")
 		return
 	}
 
 	// 更新凭证信息
 	updatedCredential := model.NewPasskeyCredentialFromWebAuthn(modelUser.Id, credential)
 	if updatedCredential == nil {
-		common.ApiErrorMsg(c, "Passkey 凭证更新失败")
+		common.ApiErrorT(c, "Passkey credential update failed")
 		return
 	}
 	if stored := userWrapper.PasskeyCredential(); stored != nil {
@@ -408,7 +408,7 @@ func PasskeyLoginFinish(c *gin.Context) {
 func AdminResetPasskey(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
-		common.ApiErrorMsg(c, "无效的用户 ID")
+		common.ApiErrorT(c, "Invalid user ID")
 		return
 	}
 
@@ -425,10 +425,7 @@ func AdminResetPasskey(c *gin.Context) {
 
 	if _, err := model.GetPasskeyByUserID(user.Id); err != nil {
 		if errors.Is(err, model.ErrPasskeyNotFound) {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "该用户尚未绑定 Passkey",
-			})
+			common.ApiErrorT(c, "No Passkey is registered.")
 			return
 		}
 		common.ApiError(c, err)
@@ -443,10 +440,8 @@ func AdminResetPasskey(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "Passkey 已重置",
-	})
+	sendSecurityNotice(c, user, user.Email, securityEvent{key: i18n.MsgEmailSecurityPasskeyRemoved})
+	common.ApiSuccessT(c, "Passkey reset successfully", nil)
 }
 
 // PasskeyVerifyBegin starts a user-verifying assertion for one scoped action.

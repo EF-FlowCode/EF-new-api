@@ -25,8 +25,9 @@ services:
       - REDIS_CONN_STRING=redis://:123456@redis:6379 # ⚠️ IMPORTANT: Change the password in production!
       - TZ=Asia/Shanghai
       - ERROR_LOG_ENABLED=true # 是否启用错误日志记录 (Whether to enable error log recording)
-      - BATCH_UPDATE_ENABLED=true  # 是否启用批量更新 (Whether to enable batch update)
+      - BATCH_UPDATE_ENABLED=false  # 批量更新：扣费和用量先攒在内存里再定时写库；写库失败或进程异常退出时，未写入的扣费会丢失，默认关闭 (Batch update keeps charges and usage in memory and writes them periodically; charges not yet written are lost if the write fails or the process exits, so it is off by default)
       - NODE_NAME=new-api-node-1  # 节点名称，用于审计日志中标识节点身份；多节点/容器部署时建议设置 (Node name used in audit logs; recommended when running multiple instances or in containers)
+#      - DEFAULT_LANGUAGE=zh-CN  # 默认语言：日志输出，以及对方没有指定语言时返回的提示、邮件和通知；可选 en、zh-CN，不设置为 en (Default language of logs and of messages, emails and notifications when the reader states none: en or zh-CN; en if unset)
 #      - STREAMING_TIMEOUT=300  # 流模式无响应超时时间，单位秒，默认300秒，如果出现空补全可以尝试改为更大值 （Streaming timeout in seconds, default is 300s. Increase if experiencing empty completions）
 #      - TASK_PLUGIN_PROTOCOL_TIMEOUT_SECONDS=600  # 任务 Responses 观察时限，不是任务退款时限
 #      - TASK_PLUGIN_PROTOCOL_TICK_MILLISECONDS=2000  # 串行读取持久任务状态的间隔

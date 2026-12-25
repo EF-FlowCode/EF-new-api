@@ -45,19 +45,19 @@ var (
 
 func Login(c *gin.Context) {
 	if !common.GetAuthSettings().PasswordLoginEnabled {
-		common.ApiErrorI18n(c, i18n.MsgUserPasswordLoginDisabled)
+		common.ApiErrorT(c, "Password login has been disabled by administrator")
 		return
 	}
 	var loginRequest LoginRequest
 	err := json.NewDecoder(c.Request.Body).Decode(&loginRequest)
 	if err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	username := loginRequest.Username
 	password := loginRequest.Password
 	if username == "" || password == "" {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	user := model.User{
@@ -68,12 +68,12 @@ func Login(c *gin.Context) {
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrDatabase):
-			common.SysLog(fmt.Sprintf("Login database error for user %s: %v", username, err))
-			common.ApiErrorI18n(c, i18n.MsgDatabaseError)
+			common.SysLog(common.LogText("Login database error for user %s: %v", username, err))
+			common.ApiErrorT(c, "Database error, please contact the administrator")
 		case errors.Is(err, model.ErrUserEmptyCredentials):
-			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+			common.ApiErrorT(c, "Invalid parameters")
 		default:
-			common.ApiErrorI18n(c, i18n.MsgUserUsernameOrPasswordError)
+			common.ApiErrorT(c, "Username or password is incorrect, or user has been banned")
 		}
 		return
 	}
@@ -88,7 +88,7 @@ func completeLogin(user *model.User, c *gin.Context, loginMethod string) {
 	methods, err := loginVerificationMethods(user.Id)
 	if err != nil {
 		common.SysLog(fmt.Sprintf("Login failed to load verification factors for user %d: %v", user.Id, err))
-		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
+		common.ApiErrorT(c, "Database error, please contact the administrator")
 		return
 	}
 	if len(methods) == 0 {
@@ -113,7 +113,7 @@ func setupLogin(user *model.User, c *gin.Context, loginMethod string) {
 	session := sessions.Default(c)
 	// eflow: 登录时换发会话 ID，登录前被人塞进浏览器的会话 ID 不能沿用为登录态。
 	if err := common.RegenerateSession(session); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgUserSessionSaveFailed)
+		common.ApiErrorT(c, "Failed to save session, please try again")
 		return
 	}
 	session.Set("id", user.Id)
@@ -129,7 +129,7 @@ func setupLogin(user *model.User, c *gin.Context, loginMethod string) {
 	middleware.ResetStepUpSession(session)
 	err := session.Save()
 	if err != nil {
-		common.ApiErrorI18n(c, i18n.MsgUserSessionSaveFailed)
+		common.ApiErrorT(c, "Failed to save session, please try again")
 		return
 	}
 	// eflow: 同时签发 e-flowcode-auth JWT cookie，给同域子站做"我是谁"凭证；
@@ -189,32 +189,32 @@ func Register(c *gin.Context) {
 	userQuotaSettings := common.GetUserQuotaSettings()
 	autoGroupPolicy := setting.GetAutoGroupPolicy()
 	if !authSettings.RegistrationEnabled {
-		common.ApiErrorI18n(c, i18n.MsgUserRegisterDisabled)
+		common.ApiErrorT(c, "New user registration has been disabled by administrator")
 		return
 	}
 	if !authSettings.PasswordRegisterEnabled {
-		common.ApiErrorI18n(c, i18n.MsgUserPasswordRegisterDisabled)
+		common.ApiErrorT(c, "Password registration has been disabled by administrator, please use third-party account verification")
 		return
 	}
 	var user model.User
 	err := json.NewDecoder(c.Request.Body).Decode(&user)
 	if err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	user.Username = strings.TrimSpace(user.Username)
 	user.Email = model.NormalizeEmail(user.Email)
 	if user.Username == "" {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if err := common.Validate.Struct(&user); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgUserInputInvalid, map[string]any{"Error": err.Error()})
+		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
 	if authSettings.EmailVerificationEnabled {
 		if user.Email == "" || user.VerificationCode == "" {
-			common.ApiErrorI18n(c, i18n.MsgUserEmailVerificationRequired)
+			common.ApiErrorT(c, "Email verification is enabled, please enter email address and verification code")
 			return
 		}
 		valid, err := common.VerifyCodeWithKey(user.Email, user.VerificationCode, common.EmailVerificationPurpose)
@@ -223,15 +223,15 @@ func Register(c *gin.Context) {
 			return
 		}
 		if !valid {
-			common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
+			common.ApiErrorT(c, "Verification code is incorrect or has expired")
 			return
 		}
 		if err := model.EnsureEmailAvailable(user.Email, 0); err != nil {
 			if errors.Is(err, model.ErrEmailAlreadyTaken) {
-				common.ApiErrorI18n(c, i18n.MsgUserEmailAlreadyTaken)
+				common.ApiErrorT(c, "Email address is already in use")
 				return
 			}
-			common.ApiErrorI18n(c, i18n.MsgDatabaseError)
+			common.ApiErrorT(c, "Database error, please contact the administrator")
 			return
 		}
 	}
@@ -241,12 +241,12 @@ func Register(c *gin.Context) {
 	}
 	exist, err := model.CheckUserExistOrDeleted(user.Username, emailForExistCheck)
 	if err != nil {
-		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
-		common.SysLog(fmt.Sprintf("CheckUserExistOrDeleted error: %v", err))
+		common.ApiErrorT(c, "Database error, please contact the administrator")
+		common.SysLog(common.LogText("CheckUserExistOrDeleted error: %v", err))
 		return
 	}
 	if exist {
-		common.ApiErrorI18n(c, i18n.MsgUserExists)
+		common.ApiErrorT(c, "Username already exists or has been deleted")
 		return
 	}
 	invitationCodeValue := strings.TrimSpace(user.InvitationCode)
@@ -286,7 +286,7 @@ func Register(c *gin.Context) {
 	})
 	if err != nil {
 		if errors.Is(err, model.ErrEmailAlreadyTaken) {
-			common.ApiErrorI18n(c, i18n.MsgUserEmailAlreadyTaken)
+			common.ApiErrorT(c, "Email address is already in use")
 			return
 		}
 		if handleInvitationCodeError(c, err) {
@@ -304,14 +304,14 @@ func Register(c *gin.Context) {
 	if constant.GenerateDefaultToken {
 		key, err := common.GenerateKey()
 		if err != nil {
-			common.ApiErrorI18n(c, i18n.MsgUserDefaultTokenFailed)
-			common.SysLog("failed to generate token key: " + err.Error())
+			common.ApiErrorT(c, "Failed to generate default token")
+			common.SysLog(common.LogText("failed to generate token key: %s", err.Error()))
 			return
 		}
 		// 生成默认令牌
 		token := model.Token{
 			UserId:             cleanUser.Id,
-			Name:               cleanUser.Username + "的初始令牌",
+			Name:               i18n.T(c, i18n.MsgUserDefaultTokenName, map[string]any{"Username": cleanUser.Username}),
 			Key:                key,
 			CreatedTime:        common.GetTimestamp(),
 			AccessedTime:       common.GetTimestamp(),
@@ -324,7 +324,7 @@ func Register(c *gin.Context) {
 			token.Group = "auto"
 		}
 		if err := token.Insert(); err != nil {
-			common.ApiErrorI18n(c, i18n.MsgCreateDefaultTokenErr)
+			common.ApiErrorT(c, "Failed to create default token")
 			return
 		}
 	}
@@ -469,7 +469,7 @@ func GetUser(c *gin.Context) {
 	}
 	myRole := c.GetInt("role")
 	if !canManageTargetRole(myRole, user.Role) {
-		common.ApiErrorI18n(c, i18n.MsgUserNoPermissionSameLevel)
+		common.ApiErrorT(c, "No permission to access users of same or higher level")
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -561,11 +561,16 @@ func TransferAffQuota(c *gin.Context) {
 		return
 	}
 	err = user.TransferAffQuotaToQuota(tran.Quota)
-	if err != nil {
-		common.ApiErrorI18n(c, i18n.MsgUserTransferFailed, map[string]any{"Error": err.Error()})
+	var message *common.Message
+	if errors.As(err, &message) {
+		common.ApiError(c, err)
 		return
 	}
-	common.ApiSuccessI18n(c, i18n.MsgUserTransferSuccess, nil)
+	if err != nil {
+		common.ApiErrorT(c, "Transfer failed {{error}}", map[string]any{"error": err.Error()})
+		return
+	}
+	common.ApiSuccessT(c, "Transfer successful", nil)
 }
 
 func GetAffCode(c *gin.Context) {
@@ -578,10 +583,7 @@ func GetAffCode(c *gin.Context) {
 	if user.AffCode == "" {
 		user.AffCode = common.GetRandomString(4)
 		if err := user.Update(false); err != nil {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": err.Error(),
-			})
+			common.ApiError(c, err)
 			return
 		}
 	}
@@ -667,7 +669,7 @@ func GetSelf(c *gin.Context) {
 func AcknowledgeRiskWarning(c *gin.Context) {
 	id := c.GetInt("id")
 	if id <= 0 {
-		common.ApiErrorMsg(c, "未登录")
+		common.ApiErrorT(c, "Not logged in")
 		return
 	}
 	if err := model.AckUserRiskWarningPending(id); err != nil {
@@ -791,7 +793,7 @@ func generateDefaultSidebarConfig(userRole int) string {
 	// 转换为JSON字符串
 	configBytes, err := json.Marshal(defaultConfig)
 	if err != nil {
-		common.SysLog("生成默认边栏配置失败: " + err.Error())
+		common.SysLog(common.LogText("failed to generate the default sidebar config: %s", err.Error()))
 		return ""
 	}
 
@@ -850,14 +852,14 @@ func UpdateUser(c *gin.Context) {
 		updatedUser.Email = model.NormalizeEmail(*request.Email)
 	}
 	if err != nil || updatedUser.Id == 0 {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if updatedUser.Password == "" {
 		updatedUser.Password = "$I_LOVE_U" // make Validator happy :)
 	}
 	if err := common.Validate.Struct(&updatedUser); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgUserInputInvalid, map[string]any{"Error": err.Error()})
+		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
 	originUser, err := model.GetUserById(updatedUser.Id, false)
@@ -872,11 +874,11 @@ func UpdateUser(c *gin.Context) {
 	updatedUser.AdditionalCustomerTiers = originUser.AdditionalCustomerTiers
 	myRole := c.GetInt("role")
 	if !canManageTargetRole(myRole, originUser.Role) {
-		common.ApiErrorI18n(c, i18n.MsgUserNoPermissionHigherLevel)
+		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
 		return
 	}
 	if !canManageTargetRole(myRole, updatedUser.Role) {
-		common.ApiErrorI18n(c, i18n.MsgUserCannotCreateHigherLevel)
+		common.ApiErrorT(c, "Cannot create users with permission level equal to or higher than yourself")
 		return
 	}
 	// 只校验本次提交的等级；保留的原值即使对应等级已被删除，也不阻断其他字段的修改。
@@ -911,7 +913,7 @@ func UpdateUser(c *gin.Context) {
 	}
 	if err := updatedUser.Edit(updatePassword); err != nil {
 		if errors.Is(err, model.ErrEmailAlreadyTaken) {
-			common.ApiErrorMsg(c, "邮箱已被其他用户使用")
+			common.ApiErrorT(c, "Email address is already in use")
 			return
 		}
 		common.ApiError(c, err)
@@ -920,6 +922,21 @@ func UpdateUser(c *gin.Context) {
 	if updatePassword {
 		revokeUserSessions(c, updatedUser.Id, false)
 	}
+	// eflow: 邮箱被改时提醒发到旧地址；同时改密和邮箱只发一封。
+	var events []securityEvent
+	receiver := updatedUser.Email
+	if updatePassword {
+		events = append(events, securityEvent{key: i18n.MsgEmailSecurityPasswordReset})
+	}
+	if originUser.Email != "" {
+		receiver = originUser.Email
+		if updatedUser.Email == "" {
+			events = append(events, securityEvent{key: i18n.MsgEmailSecurityEmailRemoved})
+		} else if model.NormalizeEmail(updatedUser.Email) != model.NormalizeEmail(originUser.Email) {
+			events = append(events, securityEvent{key: i18n.MsgEmailSecurityEmailChanged})
+		}
+	}
+	sendSecurityNotice(c, originUser, receiver, events...)
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -930,13 +947,13 @@ func UpdateUser(c *gin.Context) {
 func AdminClearUserBinding(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 
 	bindingType := strings.ToLower(strings.TrimSpace(c.Param("binding_type")))
 	if bindingType == "" {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 
@@ -948,19 +965,25 @@ func AdminClearUserBinding(c *gin.Context) {
 
 	myRole := c.GetInt("role")
 	if !canManageTargetRole(myRole, user.Role) {
-		common.ApiErrorI18n(c, i18n.MsgUserNoPermissionSameLevel)
+		common.ApiErrorT(c, "No permission to access users of same or higher level")
 		return
 	}
 	if requireAdminUserProof(c, service.VerificationScopeAdminUserBindingClear, service.AdminUserBindingContext{UserID: user.Id, BindingType: bindingType}) == nil {
 		return
 	}
 
+	event, wasBound := clearedBindingEvent(user, bindingType)
+	previousEmail := user.Email
 	if err := user.ClearBinding(bindingType); err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	if wasBound {
+		sendSecurityNotice(c, user, previousEmail, event)
+	}
 
-	model.RecordLog(user.Id, model.LogTypeManage, fmt.Sprintf("admin cleared %s binding for user %s", bindingType, user.Username))
+	model.RecordLog(user.Id, model.LogTypeManage, fmt.Sprintf("admin cleared %s binding for user %s", bindingType, user.Username),
+		common.NewMessage("Administrator cleared the {{binding}} binding of user {{username}}", map[string]any{"binding": bindingType, "username": user.Username}))
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -971,7 +994,7 @@ func AdminClearUserBinding(c *gin.Context) {
 func UpdateSelf(c *gin.Context) {
 	var requestData map[string]any
 	if err := common.DecodeJson(c.Request.Body, &requestData); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 
@@ -993,11 +1016,11 @@ func UpdateSelf(c *gin.Context) {
 		}
 
 		if err := model.UpdateUserSetting(user.Id, currentSetting); err != nil {
-			common.ApiErrorI18n(c, i18n.MsgUpdateFailed)
+			common.ApiErrorT(c, "Update failed")
 			return
 		}
 
-		common.ApiSuccessI18n(c, i18n.MsgUpdateSuccess, nil)
+		common.ApiSuccessT(c, "Update successful", nil)
 		return
 	}
 
@@ -1019,11 +1042,11 @@ func UpdateSelf(c *gin.Context) {
 		}
 
 		if err := model.UpdateUserSetting(user.Id, currentSetting); err != nil {
-			common.ApiErrorI18n(c, i18n.MsgUpdateFailed)
+			common.ApiErrorT(c, "Update failed")
 			return
 		}
 
-		common.ApiSuccessI18n(c, i18n.MsgUpdateSuccess, nil)
+		common.ApiSuccessT(c, "Update successful", nil)
 		return
 	}
 
@@ -1031,11 +1054,11 @@ func UpdateSelf(c *gin.Context) {
 	var user model.User
 	requestDataBytes, err := common.Marshal(requestData)
 	if err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if err = common.Unmarshal(requestDataBytes, &user); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 
@@ -1043,7 +1066,7 @@ func UpdateSelf(c *gin.Context) {
 		user.Password = "$I_LOVE_U" // make Validator happy :)
 	}
 	if err := common.Validate.Struct(&user); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidInput)
+		common.ApiErrorT(c, "Invalid input")
 		return
 	}
 
@@ -1066,7 +1089,7 @@ func UpdateSelf(c *gin.Context) {
 	}
 	if err != nil {
 		if errors.Is(err, errUserPasswordUnset) {
-			common.ApiErrorI18n(c, i18n.MsgUserPasswordUnset)
+			common.ApiErrorT(c, "This account has no password set. Please use password reset or contact an administrator to reset it.")
 			return
 		}
 		if errors.Is(err, errPasswordUnchanged) {
@@ -1074,7 +1097,7 @@ func UpdateSelf(c *gin.Context) {
 			return
 		}
 		if errors.Is(err, errOriginalPasswordFail) {
-			common.ApiErrorI18n(c, i18n.MsgUserOriginalPasswordError)
+			common.ApiErrorT(c, "Original password is incorrect")
 			return
 		}
 		common.ApiError(c, err)
@@ -1088,6 +1111,7 @@ func UpdateSelf(c *gin.Context) {
 		// eflow: 改密后踢掉其他设备，只保留当前会话。
 		revokeUserSessions(c, cleanUser.Id, true)
 		recordUserSecurityAudit(c, cleanUser.Id, "user.password_change", nil)
+		notifySecurityChange(c, cleanUser.Id, securityEvent{key: i18n.MsgEmailSecurityPasswordChanged})
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -1137,7 +1161,7 @@ func DeleteUser(c *gin.Context) {
 	}
 	myRole := c.GetInt("role")
 	if myRole <= originUser.Role {
-		common.ApiErrorI18n(c, i18n.MsgUserNoPermissionHigherLevel)
+		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
 		return
 	}
 	if requireAdminUserProof(c, service.VerificationScopeAdminUserDelete, service.AdminUserContext{UserID: id}) == nil {
@@ -1168,7 +1192,7 @@ func DeleteSelf(c *gin.Context) {
 		return
 	}
 	if user.Role == common.RoleRootUser {
-		common.ApiErrorI18n(c, i18n.MsgUserCannotDeleteRootUser)
+		common.ApiErrorT(c, "Cannot delete super administrator account")
 		return
 	}
 	authorization := middleware.RequireSecurityProof(c, service.VerificationOperation{Scope: service.VerificationScopeAccountDelete})
@@ -1195,11 +1219,11 @@ func CreateUser(c *gin.Context) {
 	err := json.NewDecoder(c.Request.Body).Decode(&user)
 	user.Username = strings.TrimSpace(user.Username)
 	if err != nil || user.Username == "" || user.Password == "" {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if err := common.Validate.Struct(&user); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgUserInputInvalid, map[string]any{"Error": err.Error()})
+		common.ApiErrorT(c, "Invalid input {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
 	if user.DisplayName == "" {
@@ -1207,11 +1231,11 @@ func CreateUser(c *gin.Context) {
 	}
 	myRole := c.GetInt("role")
 	if !common.IsValidateRole(user.Role) {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if user.Role >= myRole {
-		common.ApiErrorI18n(c, i18n.MsgUserCannotCreateHigherLevel)
+		common.ApiErrorT(c, "Cannot create users with permission level equal to or higher than yourself")
 		return
 	}
 	if user.Group == "" {
@@ -1260,7 +1284,7 @@ func validateCustomerTier(group string) error {
 	if slices.Contains(common.GetTopupGroupNames(), group) {
 		return nil
 	}
-	return fmt.Errorf("客户等级 %q 未配置", group)
+	return common.NewMessage("Customer tier {{tier}} is not configured", map[string]any{"tier": group})
 }
 
 // withoutPrimaryTier 去掉与主客户等级重复的附加等级；有效等级集合始终包含主等级，重复项只会造成展示冗余。
@@ -1296,7 +1320,7 @@ func ManageUser(c *gin.Context) {
 	err := json.NewDecoder(c.Request.Body).Decode(&req)
 
 	if err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	user := model.User{
@@ -1305,12 +1329,12 @@ func ManageUser(c *gin.Context) {
 	// Fill attributes
 	model.DB.Unscoped().Where(&user).First(&user)
 	if user.Id == 0 {
-		common.ApiErrorI18n(c, i18n.MsgUserNotExists)
+		common.ApiErrorT(c, "User does not exist")
 		return
 	}
 	myRole := c.GetInt("role")
 	if !canManageTargetRole(myRole, user.Role) {
-		common.ApiErrorI18n(c, i18n.MsgUserNoPermissionHigherLevel)
+		common.ApiErrorT(c, "No permission to update users of same or higher permission level")
 		return
 	}
 	// requireManageProof consumes the proof bound to this user and action once
@@ -1325,7 +1349,7 @@ func ManageUser(c *gin.Context) {
 	case "disable":
 		user.Status = common.UserStatusDisabled
 		if user.Role == common.RoleRootUser {
-			common.ApiErrorI18n(c, i18n.MsgUserCannotDisableRootUser)
+			common.ApiErrorT(c, "Cannot disable super administrator user")
 			return
 		}
 		if !requireManageProof(nil) {
@@ -1338,7 +1362,7 @@ func ManageUser(c *gin.Context) {
 		}
 	case "delete":
 		if user.Role == common.RoleRootUser {
-			common.ApiErrorI18n(c, i18n.MsgUserCannotDeleteRootUser)
+			common.ApiErrorT(c, "Cannot delete super administrator account")
 			return
 		}
 		if requireAdminUserProof(c, service.VerificationScopeAdminUserDelete, service.AdminUserContext{UserID: user.Id}) == nil {
@@ -1354,7 +1378,7 @@ func ManageUser(c *gin.Context) {
 		// 删除用户后，强制清理 Redis 中所有该用户令牌的缓存，
 		// 避免已缓存的令牌在 TTL 过期前仍能通过 TokenAuth 校验。
 		if err := model.InvalidateUserTokensCache(user.Id); err != nil {
-			common.SysLog(fmt.Sprintf("failed to invalidate tokens cache for user %d: %s", user.Id, err.Error()))
+			common.SysLog(common.LogText("failed to invalidate tokens cache for user %d: %s", user.Id, err.Error()))
 		}
 		// eflow: 软删除后不能再走下面的 user.Update（记录已不可见，会误报 record not found）。
 		revokeUserSessions(c, user.Id, false)
@@ -1362,11 +1386,11 @@ func ManageUser(c *gin.Context) {
 		return
 	case "promote":
 		if myRole != common.RoleRootUser {
-			common.ApiErrorI18n(c, i18n.MsgUserAdminCannotPromote)
+			common.ApiErrorT(c, "Regular administrators cannot promote other users to administrator")
 			return
 		}
 		if user.Role >= common.RoleAdminUser {
-			common.ApiErrorI18n(c, i18n.MsgUserAlreadyAdmin)
+			common.ApiErrorT(c, "This user is already an administrator")
 			return
 		}
 		if !requireManageProof(nil) {
@@ -1375,11 +1399,11 @@ func ManageUser(c *gin.Context) {
 		user.Role = common.RoleAdminUser
 	case "demote":
 		if user.Role == common.RoleRootUser {
-			common.ApiErrorI18n(c, i18n.MsgUserCannotDemoteRootUser)
+			common.ApiErrorT(c, "Cannot demote super administrator user")
 			return
 		}
 		if user.Role == common.RoleCommonUser {
-			common.ApiErrorI18n(c, i18n.MsgUserAlreadyCommon)
+			common.ApiErrorT(c, "This user is already a common user")
 			return
 		}
 		if !requireManageProof(nil) {
@@ -1393,17 +1417,17 @@ func ManageUser(c *gin.Context) {
 		//   - 不能把 Root 用户降级（只能手动在 DB 中改动）
 		//   - 目标角色必须是合法值
 		if user.Role == common.RoleRootUser {
-			common.ApiErrorI18n(c, i18n.MsgUserCannotDemoteRootUser)
+			common.ApiErrorT(c, "Cannot demote super administrator user")
 			return
 		}
 		target := req.Value
 		if !common.IsValidateRole(target) || target == common.RoleGuestUser {
-			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+			common.ApiErrorT(c, "Invalid parameters")
 			return
 		}
 		// 权限：提升到 >= 自身角色只允许 Root
 		if target >= myRole && myRole != common.RoleRootUser {
-			common.ApiErrorI18n(c, i18n.MsgUserAdminCannotPromote)
+			common.ApiErrorT(c, "Regular administrators cannot promote other users to administrator")
 			return
 		}
 		if user.Role == target {
@@ -1429,7 +1453,7 @@ func ManageUser(c *gin.Context) {
 		switch req.Mode {
 		case "add":
 			if req.Value <= 0 {
-				common.ApiErrorI18n(c, i18n.MsgUserQuotaChangeZero)
+				common.ApiErrorT(c, "Quota change amount cannot be zero")
 				return
 			}
 			if err := model.IncreaseUserQuota(user.Id, req.Value, true); err != nil {
@@ -1437,10 +1461,11 @@ func ManageUser(c *gin.Context) {
 				return
 			}
 			model.RecordLogWithAdminInfo(user.Id, model.LogTypeManage,
-				fmt.Sprintf("管理员增加用户额度 %s", logger.LogQuota(req.Value)), adminInfo)
+				fmt.Sprintf("管理员增加用户额度 %s", logger.LogQuota(req.Value)), adminInfo,
+				common.NewMessage("Administrator increased the user's quota by {{quota}}", map[string]any{"quota": logger.FormatQuota(req.Value)}))
 		case "subtract":
 			if req.Value <= 0 {
-				common.ApiErrorI18n(c, i18n.MsgUserQuotaChangeZero)
+				common.ApiErrorT(c, "Quota change amount cannot be zero")
 				return
 			}
 			if err := model.DecreaseUserQuota(user.Id, req.Value, true); err != nil {
@@ -1448,12 +1473,14 @@ func ManageUser(c *gin.Context) {
 				return
 			}
 			model.RecordLogWithAdminInfo(user.Id, model.LogTypeManage,
-				fmt.Sprintf("管理员减少用户额度 %s", logger.LogQuota(req.Value)), adminInfo)
+				fmt.Sprintf("管理员减少用户额度 %s", logger.LogQuota(req.Value)), adminInfo,
+				common.NewMessage("Administrator decreased the user's quota by {{quota}}", map[string]any{"quota": logger.FormatQuota(req.Value)}))
 		case "override":
 			oldQuota, applied, err := model.SetUserQuota(user.Id, req.Value)
 			if applied {
 				model.RecordLogWithAdminInfo(user.Id, model.LogTypeManage,
-					fmt.Sprintf("管理员覆盖用户额度从 %s 为 %s", logger.LogQuota(oldQuota), logger.LogQuota(req.Value)), adminInfo)
+					fmt.Sprintf("管理员覆盖用户额度从 %s 为 %s", logger.LogQuota(oldQuota), logger.LogQuota(req.Value)), adminInfo,
+					common.NewMessage("Administrator changed the user's quota from {{old}} to {{new}}", map[string]any{"old": logger.FormatQuota(oldQuota), "new": logger.FormatQuota(req.Value)}))
 			}
 			if applied && err != nil {
 				// The balance is committed; only the cache is stale. Record the
@@ -1470,7 +1497,7 @@ func ManageUser(c *gin.Context) {
 				return
 			}
 		default:
-			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+			common.ApiErrorT(c, "Invalid parameters")
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{
@@ -1550,10 +1577,13 @@ func SendOldEmailVerification(c *gin.Context) {
 		return
 	}
 	systemName := common.GetBrandingSettings().SystemName
-	subject := fmt.Sprintf("%s邮箱换绑确认", systemName)
-	content := fmt.Sprintf("<p>您好，你正在把%s账号的邮箱换绑为新的地址。</p>"+
-		"<p>请在换绑页面填写当前邮箱的确认码: <strong>%s</strong></p>"+
-		"<p>确认码 %d 分钟内有效。如果不是本人操作，请立即修改密码并开启两步验证。</p>", systemName, code, common.VerificationValidMinutes)
+	// 确认码发到当前邮箱，账号主人就是发起人，跟请求语言。
+	nameParams := map[string]any{"SystemName": systemName}
+	subject := i18n.T(c, i18n.MsgEmailBindConfirmSubject, nameParams)
+	content := fmt.Sprintf("<p>%s</p><p>%s</p><p>%s</p>",
+		i18n.T(c, i18n.MsgEmailBindConfirmGreeting, nameParams),
+		i18n.T(c, i18n.MsgEmailBindConfirmCode, map[string]any{"Code": code}),
+		i18n.T(c, i18n.MsgEmailBindConfirmValidity, map[string]any{"Minutes": common.VerificationValidMinutes}))
 	if err := common.SendEmail(subject, user.Email, content); err != nil {
 		common.ApiError(c, err)
 		return
@@ -1579,7 +1609,7 @@ func EmailBind(c *gin.Context) {
 		return
 	}
 	if !valid {
-		common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
+		common.ApiErrorT(c, "Verification code is incorrect or has expired")
 		return
 	}
 	user := model.User{
@@ -1626,7 +1656,7 @@ func EmailBind(c *gin.Context) {
 		return
 	}
 	if !valid {
-		common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
+		common.ApiErrorT(c, "Verification code is incorrect or has expired")
 		return
 	}
 	if needsOldCode {
@@ -1637,7 +1667,7 @@ func EmailBind(c *gin.Context) {
 	}
 	if err := model.BindEmailToUser(&user, email); err != nil {
 		if errors.Is(err, model.ErrEmailAlreadyTaken) {
-			common.ApiErrorI18n(c, i18n.MsgUserEmailAlreadyTaken)
+			common.ApiErrorT(c, "Email address is already in use")
 			return
 		}
 		common.ApiError(c, err)
@@ -1645,7 +1675,7 @@ func EmailBind(c *gin.Context) {
 	}
 	recordUserSecurityAudit(c, user.Id, "user.binding_bind", map[string]any{"provider": "email"})
 	if oldEmail != "" && oldEmail != email {
-		notifyEmailChanged(oldEmail)
+		notifyEmailChanged(i18n.StatedLang(c), oldEmail)
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -1663,13 +1693,13 @@ var topUpLock sync.Mutex
 
 func TopUp(c *gin.Context) {
 	if !operation_setting.IsPaymentComplianceConfirmed() {
-		common.ApiErrorI18n(c, i18n.MsgPaymentComplianceRequired)
+		common.ApiErrorT(c, "Payment, redemption, subscription, and invitation reward features are disabled. The administrator must confirm compliance terms before enabling them.")
 		return
 	}
 
 	id := c.GetInt("id")
 	if !topUpLock.TryLock() {
-		common.ApiErrorI18n(c, i18n.MsgUserTopUpProcessing)
+		common.ApiErrorT(c, "Top-up is processing, please try again later")
 		return
 	}
 	defer topUpLock.Unlock()
@@ -1682,7 +1712,7 @@ func TopUp(c *gin.Context) {
 	quota, err := model.Redeem(req.Key, id)
 	if err != nil {
 		if errors.Is(err, model.ErrRedeemFailed) {
-			common.ApiErrorI18n(c, i18n.MsgRedeemFailed)
+			common.ApiErrorT(c, "Redemption failed, please try again later")
 			return
 		}
 		common.ApiError(c, err)
@@ -1717,40 +1747,40 @@ type UpdateUserSettingRequest struct {
 func UpdateUserSetting(c *gin.Context) {
 	var req UpdateUserSettingRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 
 	// 验证预警类型
 	if req.QuotaWarningType != dto.NotifyTypeEmail && req.QuotaWarningType != dto.NotifyTypeWebhook && req.QuotaWarningType != dto.NotifyTypeBark && req.QuotaWarningType != dto.NotifyTypeGotify {
-		common.ApiErrorI18n(c, i18n.MsgSettingInvalidType)
+		common.ApiErrorT(c, "Invalid warning type")
 		return
 	}
 
 	// 验证预警阈值
 	if req.QuotaWarningThreshold <= 0 {
-		common.ApiErrorI18n(c, i18n.MsgQuotaThresholdGtZero)
+		common.ApiErrorT(c, "Warning threshold must be greater than 0")
 		return
 	}
 
 	if req.TokenQuotaWarningPercent != nil && (*req.TokenQuotaWarningPercent < 0 || *req.TokenQuotaWarningPercent > 100) {
-		common.ApiErrorI18n(c, i18n.MsgTokenQuotaWarningPercentRange)
+		common.ApiErrorT(c, "API key warning percentage must be between 0 and 100")
 		return
 	}
 	if req.TokenQuotaWarningAmount < 0 {
-		common.ApiErrorI18n(c, i18n.MsgTokenQuotaWarningAmountNegative)
+		common.ApiErrorT(c, "API key warning amount cannot be negative")
 		return
 	}
 
 	// 如果是webhook类型,验证webhook地址
 	if req.QuotaWarningType == dto.NotifyTypeWebhook {
 		if req.WebhookUrl == "" {
-			common.ApiErrorI18n(c, i18n.MsgSettingWebhookEmpty)
+			common.ApiErrorT(c, "Webhook URL cannot be empty")
 			return
 		}
 		// 验证URL格式
 		if _, err := url.ParseRequestURI(req.WebhookUrl); err != nil {
-			common.ApiErrorI18n(c, i18n.MsgSettingWebhookInvalid)
+			common.ApiErrorT(c, "Invalid Webhook URL")
 			return
 		}
 	}
@@ -1759,7 +1789,7 @@ func UpdateUserSetting(c *gin.Context) {
 	if req.QuotaWarningType == dto.NotifyTypeEmail && req.NotificationEmail != "" {
 		// 只接受单个裸地址：SMTP 发送按 ; 拆收件人，放行 ; , 会变成群发任意第三方。
 		if !isSingleNotificationEmail(req.NotificationEmail) {
-			common.ApiErrorI18n(c, i18n.MsgSettingEmailInvalid)
+			common.ApiErrorT(c, "Invalid email address")
 			return
 		}
 	}
@@ -1767,17 +1797,17 @@ func UpdateUserSetting(c *gin.Context) {
 	// 如果是Bark类型，验证Bark URL
 	if req.QuotaWarningType == dto.NotifyTypeBark {
 		if req.BarkUrl == "" {
-			common.ApiErrorI18n(c, i18n.MsgSettingBarkUrlEmpty)
+			common.ApiErrorT(c, "Bark push URL cannot be empty")
 			return
 		}
 		// 验证URL格式
 		if _, err := url.ParseRequestURI(req.BarkUrl); err != nil {
-			common.ApiErrorI18n(c, i18n.MsgSettingBarkUrlInvalid)
+			common.ApiErrorT(c, "Invalid Bark push URL")
 			return
 		}
 		// 检查是否是HTTP或HTTPS
 		if !strings.HasPrefix(req.BarkUrl, "https://") && !strings.HasPrefix(req.BarkUrl, "http://") {
-			common.ApiErrorI18n(c, i18n.MsgSettingUrlMustHttp)
+			common.ApiErrorT(c, "URL must start with http:// or https://")
 			return
 		}
 	}
@@ -1785,21 +1815,21 @@ func UpdateUserSetting(c *gin.Context) {
 	// 如果是Gotify类型，验证Gotify URL和Token
 	if req.QuotaWarningType == dto.NotifyTypeGotify {
 		if req.GotifyUrl == "" {
-			common.ApiErrorI18n(c, i18n.MsgSettingGotifyUrlEmpty)
+			common.ApiErrorT(c, "Gotify server URL cannot be empty")
 			return
 		}
 		if req.GotifyToken == "" {
-			common.ApiErrorI18n(c, i18n.MsgSettingGotifyTokenEmpty)
+			common.ApiErrorT(c, "Gotify token cannot be empty")
 			return
 		}
 		// 验证URL格式
 		if _, err := url.ParseRequestURI(req.GotifyUrl); err != nil {
-			common.ApiErrorI18n(c, i18n.MsgSettingGotifyUrlInvalid)
+			common.ApiErrorT(c, "Invalid Gotify server URL")
 			return
 		}
 		// 检查是否是HTTP或HTTPS
 		if !strings.HasPrefix(req.GotifyUrl, "https://") && !strings.HasPrefix(req.GotifyUrl, "http://") {
-			common.ApiErrorI18n(c, i18n.MsgSettingUrlMustHttp)
+			common.ApiErrorT(c, "URL must start with http:// or https://")
 			return
 		}
 	}
@@ -1867,11 +1897,11 @@ func UpdateUserSetting(c *gin.Context) {
 
 	// 更新用户设置
 	if err := model.UpdateUserSetting(user.Id, settings); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgUpdateFailed)
+		common.ApiErrorT(c, "Update failed")
 		return
 	}
 
-	common.ApiSuccessI18n(c, i18n.MsgSettingSaved, nil)
+	common.ApiSuccessT(c, "Settings updated", nil)
 }
 
 // isSingleNotificationEmail 判断通知邮箱是单个不带显示名的地址，且不含分隔符与控制字符。
@@ -1893,15 +1923,17 @@ func isHTTPSRequest(c *gin.Context) bool {
 	return strings.EqualFold(strings.TrimSpace(proto), "https")
 }
 
-// notifyEmailChanged tells the previous address that the account email changed.
-func notifyEmailChanged(previous string) {
-	systemName := common.GetBrandingSettings().SystemName
-	subject := fmt.Sprintf("%s账号邮箱已更换", systemName)
-	content := fmt.Sprintf("<p>您好，你的%s账号已换绑到新的邮箱地址。</p>"+
-		"<p>如果不是本人操作，请立即联系管理员。</p>", systemName)
+// notifyEmailChanged tells the previous address that the account email changed,
+// in the language of the request that changed it.
+func notifyEmailChanged(lang string, previous string) {
+	nameParams := map[string]any{"SystemName": common.GetBrandingSettings().SystemName}
+	subject := i18n.Translate(lang, i18n.MsgEmailChangedSubject, nameParams)
+	content := fmt.Sprintf("<p>%s</p><p>%s</p>",
+		i18n.Translate(lang, i18n.MsgEmailChangedGreeting, nameParams),
+		i18n.Translate(lang, i18n.MsgEmailChangedWarning))
 	go func() {
 		if err := common.SendEmail(subject, previous, content); err != nil {
-			common.SysError("notify previous email address: " + err.Error())
+			common.SysError(common.LogText("notify previous email address: %s", err.Error()))
 		}
 	}()
 }

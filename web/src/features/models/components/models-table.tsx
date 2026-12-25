@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { useSearch, useNavigate } from '@tanstack/react-router'
 import {
   flexRender,
   getCoreRowModel,
@@ -11,7 +11,7 @@ import {
 import { useMediaQuery } from '@/hooks'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
-import { useTableUrlState } from '@/hooks/use-table-url-state'
+import { useTableUrlState, type NavigateFn } from '@/hooks/use-table-url-state'
 import {
   Table,
   TableBody,
@@ -25,6 +25,8 @@ import {
   TableSkeleton,
   TableEmpty,
   MobileCardList,
+  pinnedActionsCell,
+  pinnedActionsHead,
 } from '@/components/data-table'
 import { DataTablePagination } from '@/components/data-table/pagination'
 import { PageFooterPortal } from '@/components/layout'
@@ -39,7 +41,7 @@ import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useModelsColumns } from './models-columns'
 import { useModels } from './models-provider'
 
-const route = getRouteApi('/_authenticated/models/$section')
+// eflow: 宽松读取 search，兼容 /models/$section 与 /admin/models/list。
 
 export function ModelsTable() {
   const { t } = useTranslation()
@@ -65,8 +67,8 @@ export function ModelsTable() {
     onPaginationChange,
     ensurePageInRange,
   } = useTableUrlState({
-    search: route.useSearch(),
-    navigate: route.useNavigate(),
+    search: useSearch({ strict: false }),
+    navigate: useNavigate() as unknown as NavigateFn,
     pagination: {
       defaultPage: 1,
       defaultPageSize: isMobile ? 10 : DEFAULT_PAGE_SIZE,
@@ -248,6 +250,7 @@ export function ModelsTable() {
             },
             {
               columnId: 'vendor_id',
+              translateOptionLabels: false,
               title: t('Vendor'),
               options: vendorFilterOptions,
               singleSelect: true,
@@ -286,6 +289,7 @@ export function ModelsTable() {
                         <TableHead
                           key={header.id}
                           style={{ width: header.getSize() }}
+                          className={pinnedActionsHead(header.column.id)}
                         >
                           {header.isPlaceholder
                             ? null
@@ -316,7 +320,10 @@ export function ModelsTable() {
                         data-state={row.getIsSelected() && 'selected'}
                       >
                         {row.getVisibleCells().map((cell) => (
-                          <TableCell key={cell.id}>
+                          <TableCell
+                            key={cell.id}
+                            className={pinnedActionsCell(cell.column.id)}
+                          >
                             {flexRender(
                               cell.column.columnDef.cell,
                               cell.getContext()

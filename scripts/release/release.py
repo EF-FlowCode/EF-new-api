@@ -22,12 +22,15 @@ import time
 from release_core import (CLONE_CHECKS, CONTROLLER_FILES, SCHEMA, ReleaseError, check_binding, contained, digest,
                           file_hash, fingerprints, git, inventory, make_plan, needs_baseline, needs_clone,
                           validate_evidence)
+import task_plugins
 
 ROOT = Path(__file__).resolve().parents[2]
 PRIVATE = ROOT / '.releases'
 SSH = 'C:/Windows/System32/OpenSSH/ssh.exe' if os.name == 'nt' else 'ssh'
 SCP = 'C:/Windows/System32/OpenSSH/scp.exe' if os.name == 'nt' else 'scp'
 REMOTE_FILES = list(CONTROLLER_FILES)
+# eflow: billing replay of changed task plugins; bindings move after the switch.
+PLUGIN_CHECK = 'task_plugin_equivalence'
 
 
 def standard_checks():
@@ -35,7 +38,76 @@ def standard_checks():
                    'isolated': name in ('targeted_tests', 'gateway_recovery', 'backup_chain_restore')}
             for name in ('targeted_tests', 'gateway_recovery', 'maintenance_recovery',
                          'all_model_pricing', 'billing_equivalence', 'api_and_ui', 'backup_chain_restore',
-                         'blue_green_compatibility', 'task_pricing_readiness')}
+                         'blue_green_compatibility', 'task_pricing_readiness', PLUGIN_CHECK)}
+
+
+def plan_id(plan):
+    """Same identity as release_core.make_plan for a plan amended locally."""
+    return digest({k: v for k, v in plan.items() if k not in ('changes', 'fingerprints', 'id')} |
+                  {'fingerprints': {k: v for k, v in plan['fingerprints'].items() if k != 'docs'}})
+
+
+def with_task_plugins(plan, accepted=(), bindings=None):
+    """Add the task plugin section and its billing replay check to a plan.
+
+    Kept out of the uploaded controller (release_core.py) on purpose: this is
+    local planning; the server never sees plugin details.
+    """
+    changed = task_plugins.changed_plugins(plan['changes']) if plan['mode'] in ('blue_green', 'maintenance') else []
+    accepted = sorted(set(accepted or ()))
+    if not changed and not accepted:
+        return plan
+    try:
+        section = task_plugins.plan_section(changed, accepted, bindings)
+    except task_plugins.PluginReleaseError as error:
+        raise ReleaseError(str(error)) from None
+    plan = dict(plan, task_plugins=section)
+    plan['checks'] = sorted(set(plan['checks']) | {PLUGIN_CHECK})
+    plan['reasons'] = plan['reasons'] + ['任务插件变化（' + '、'.join(changed) + '）：计费回放决定切流后是否升级生产绑定']
+    plan['id'] = plan_id(plan)
+    return plan
+
+
+def task_plugin_proof_ok(plan, proof):
+    """The replay proof must cover this plan's changes and acceptance exactly."""
+    section = plan.get('task_plugins') or {}
+    if (proof.get('result') != 'passed' or proof.get('changed') != section.get('changed')
+            or proof.get('accepted') != section.get('accepted') or not isinstance(proof.get('report'), dict)):
+        return False
+    try:
+        passed, upgrades, _ = task_plugins.evaluate(proof['report'], section['changed'], section['accepted'],
+                                                    proof.get('bindings', []))
+    except task_plugins.PluginReleaseError:
+        return False
+    return passed and upgrades == proof.get('upgrades')
+
+
+def git_bash():
+    """Git's Bash on Windows (the system bash is WSL), any bash elsewhere."""
+    bash = os.environ.get('NEW_API_BASH')
+    if not bash:
+        if os.name == 'nt':
+            found = shutil.which('git')
+            bash = str(Path(found).resolve().parents[1] / 'bin/bash.exe') if found else None
+        else:
+            bash = shutil.which('bash')
+    if not bash or not Path(bash).is_file():
+        raise ReleaseError('Git Bash is required; set NEW_API_BASH to its executable')
+    return bash
+
+
+def run_plugin_replay(data):
+    """cmd/plugin-equivalence in the Go check container; JSON in, JSON out."""
+    result = subprocess.run([git_bash(), 'scripts/docker-check.sh', 'plugin-equivalence'], cwd=ROOT,
+                            input=json.dumps(data, ensure_ascii=False).encode('utf-8'), capture_output=True, timeout=900)
+    if result.returncode:
+        tail = result.stderr.decode('utf-8', 'replace').strip().splitlines()[-5:]
+        raise ReleaseError('Plugin billing replay failed: ' + ' | '.join(tail))
+    output = result.stdout.decode('utf-8')
+    start = output.find('{')
+    if start < 0:
+        raise ReleaseError('Plugin billing replay produced no report')
+    return json.JSONDecoder().raw_decode(output[start:])[0]
 
 
 def save(path, value):
@@ -62,7 +134,7 @@ def docker_list(kind):
     return result.stdout.decode('utf-8').split() if result.returncode == 0 else []
 
 
-# eflow: 国内到 OVH 跳板机的 SSH 会在握手阶段随机断开（2026-11-18 实测约 1/6），远端 sshd
+# eflow: 到跳板机的 SSH 会在握手阶段随机断开（2026-11-18 实测约 1/6），远端 sshd
 # 没有任何记录。这类失败发生在认证之前，远端命令一定没有执行，重试是安全的。只认 255 退出码，
 # 并要求输出的每一行都是握手前失败的报错；有任何其它输出（命令输出、client_loop 会话中断等）
 # 都不重试，原样失败。
@@ -97,6 +169,36 @@ class _HandshakeFailure(Exception):
     pass
 
 
+class Unreachable(ReleaseError):
+    """Production could not be asked. Says nothing about the health of a release."""
+
+
+# eflow: 2026-12-22 一天内四次：两端 sshd 都记录登录成功，之后连接却没有任何输出，直到本机 120 秒
+# 超时；其中一次发生在切换后的验收，被当成冒烟失败而误回滚。只读命令重复执行没有副作用，所以超时
+# 和任何 255（不限握手阶段）都换新连接重试；会改变线上的命令仍只走 run() 的握手前重试。
+READ_ONLY_RETRIES = (2, 5, 10)
+READ_ONLY_OPTIONS = ['-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3']
+
+
+def run_read_only_ssh(host, command, *, input_data=None, timeout=30):
+    """Run a side-effect-free remote command; returns the result of the first attempt that got an answer."""
+    args = [SSH, '-o', 'BatchMode=yes', *READ_ONLY_OPTIONS, host, command]
+    stdin = {'stdin': subprocess.DEVNULL} if input_data is None else {'input': input_data}
+    for delay in (*READ_ONLY_RETRIES, None):
+        try:
+            result = subprocess.run(args, cwd=ROOT, capture_output=True, timeout=timeout, **stdin)
+            if result.returncode != 255:
+                return result
+            reason = 'connection failed'
+        except subprocess.TimeoutExpired:
+            reason = f'no answer within {timeout}s'
+        if delay is None:
+            raise Unreachable(f'Cannot reach production over SSH: {reason}, '
+                              f'{len(READ_ONLY_RETRIES) + 1} attempts')
+        print(f'read-only ssh: {reason}; retrying in {delay}s', file=sys.stderr, flush=True)
+        time.sleep(delay)
+
+
 def _run_once(args, *, cwd, env, log, input_data, timeout, retry_handshake):
     env = dict(os.environ if env is None else env, PYTHONUTF8='1', PYTHONIOENCODING='utf-8')
     if log:
@@ -110,8 +212,8 @@ def _run_once(args, *, cwd, env, log, input_data, timeout, retry_handshake):
                 if is_ssh_handshake_failure(args, result.returncode, output.read()):
                     raise _HandshakeFailure
     else:
-        result = subprocess.run(args, cwd=cwd, env=env, input=input_data,
-                                capture_output=True, timeout=timeout)
+        stdin = {'stdin': subprocess.DEVNULL} if input_data is None else {'input': input_data}
+        result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, timeout=timeout, **stdin)
         if retry_handshake and is_ssh_handshake_failure(args, result.returncode, result.stdout + result.stderr):
             raise _HandshakeFailure
     if result.returncode:
@@ -159,10 +261,17 @@ class Release:
         self.state.update(fields)
         save(self.directory / 'state.json', self.state)
 
-    def ssh(self, args, **kwargs):
+    def ssh(self, args, *, read_only=False, **kwargs):
+        """read_only=True only for commands that change nothing on the server: they are repeated freely."""
         host = self.config['host']
         if not re.fullmatch(r'[A-Za-z0-9_.-]+', host) or host.startswith('-'):
             raise ReleaseError('Invalid SSH alias')
+        if read_only:
+            result = run_read_only_ssh(host, shlex.join(args), **kwargs)
+            if result.returncode:
+                raise ReleaseError(f'Remote read failed ({result.returncode}): ' +
+                                   result.stderr.decode('utf-8', 'replace').strip()[-300:])
+            return result.stdout.decode('utf-8').strip()
         return run([SSH, '-o', 'BatchMode=yes', host, shlex.join(args)], **kwargs)
 
     def remote_path(self):
@@ -172,7 +281,7 @@ class Release:
         return path + '/.releases/' + self.id
 
     def baseline(self):
-        text = self.ssh(['cat', self.config['remote_root'] + '/.rolling/state.json'])
+        text = self.ssh(['cat', self.config['remote_root'] + '/.rolling/state.json'], read_only=True)
         remote = json.loads(text)
         if remote.get('phase') != 'stable':
             raise ReleaseError('Remote is not stable; observe/recover the existing operation first')
@@ -181,19 +290,101 @@ class Release:
             bootstrap = self.config.get('bootstrap', {})
             if bootstrap.get('worker_image') != remote.get('worker_image'):
                 raise ReleaseError('One-time bootstrap requires the verified deployed image and revision')
-            web_image = self.ssh(['docker', 'inspect', '--format', '{{.Image}}', 'new-api-rolling-' + remote['active']])
+            web_image = self.ssh(['docker', 'inspect', '--format', '{{.Image}}', 'new-api-rolling-' + remote['active']],
+                                 read_only=True)
             if bootstrap.get('web_image') != web_image or bootstrap.get('contract') != remote.get('contract'):
                 raise ReleaseError('Bootstrap web image/contract does not match the reviewed production baseline')
             revision = bootstrap['revision']
         return revision, remote
 
-    def plan(self, baseline, remote, force_maintenance=False):
-        return make_plan(ROOT, baseline, self.config, live_contract=remote.get('contract'),
+    def plan(self, baseline, remote, force_maintenance=False, accepted=()):
+        plan = make_plan(ROOT, baseline, self.config, live_contract=remote.get('contract'),
                          force_maintenance=force_maintenance)
+        if plan['mode'] in ('blue_green', 'maintenance') and task_plugins.changed_plugins(plan['changes']):
+            # Read-only: which production bindings use a changed plugin.
+            return with_task_plugins(plan, accepted, self.plugin_state()['bindings'])
+        return with_task_plugins(plan, accepted)
 
-    def create(self, local_only=False, force_maintenance=False):
+    def plugin_state(self):
+        """Production bindings and bound channels' model routing (read-only)."""
+        source = (ROOT / 'scripts/release/task-plugin-bindings.py').read_bytes()
+        return json.loads(self.ssh(['python3', '-', self.config['remote_root'], self.config['mysql_container'], 'read'],
+                                   input_data=source, read_only=True, timeout=120))
+
+    def apply_plugin_moves(self, action, moves, reason):
+        source = (ROOT / 'scripts/release/task-plugin-bindings.py').read_bytes()
+        spec = {'release': self.id, 'action': action, 'reason': reason,
+                'moves': [{k: m[k] for k in ('channel_id', 'key', 'from', 'to', 'to_version')} for m in moves]}
+        result = json.loads(self.ssh(['python3', '-', self.config['remote_root'], self.config['mysql_container'], 'apply',
+                                      json.dumps(spec, ensure_ascii=False, separators=(',', ':'))], input_data=source))
+        for m in moves:
+            print('任务插件绑定：渠道 %d %s %s -> %s@%s' % (m['channel_id'], m['key'], m['from'][:12], m['to_version'], m['to'][:12]),
+                  flush=True)
+        return result
+
+    def preview_task_plugins(self, plan):
+        """Plan-time billing replay against live bindings and prices; best effort."""
+        section = plan.get('task_plugins') or {}
+        if not section.get('changed'):
+            return
+        state = self.plugin_state()
+        try:
+            data = task_plugins.replay_input(ROOT, section['changed'], plan['baseline'], state['bindings'],
+                                             state['channels'], self.production_pricing())
+            report = run_plugin_replay(data)
+        except (task_plugins.PluginReleaseError, ReleaseError, OSError, subprocess.SubprocessError) as error:
+            print('任务插件计费回放预览未完成（验收阶段仍会执行）：' + str(error))
+            return
+        bound = {b['key'] for b in state['bindings']}
+        print('任务插件计费回放预览（生产绑定与当前定价）：')
+        for line in task_plugins.summary_lines(report, section['accepted'], bound, color=sys.stdout.isatty()):
+            print(line)
+
+    def upgrade_plugin_bindings(self):
+        """After the switch: move bindings the billing replay allows, once."""
+        proof = read(self.directory / (PLUGIN_CHECK + '.json'))
+        if not task_plugin_proof_ok(self.state['plan'], proof):
+            raise ReleaseError('Task plugin replay evidence does not match this plan')
+        intent = self.state.get('plugin_binding_changes')
+        live = self.plugin_state()['bindings']
+        if intent is None:
+            intent, skipped = task_plugins.binding_moves(proof['upgrades'], live)
+            if skipped:
+                print('任务插件绑定未升级（当前哈希不是回放比较过的版本）：渠道 ' + '、'.join(map(str, skipped)), flush=True)
+            # Record the intent first: a retry after a lost reply must still
+            # know which bindings this release moved, for rollback.
+            self.persist(plugin_binding_changes=intent, plugin_binding_skipped=skipped)
+        current = {b['channel_id']: b['source_hash'] for b in live}
+        remaining = [m for m in intent if current.get(m['channel_id']) == m['from']]
+        stray = [m['channel_id'] for m in intent if current.get(m['channel_id']) not in (m['from'], m['to'])]
+        if stray:
+            raise ReleaseError('Bindings changed during the release: channel ' + ', '.join(map(str, stray)) +
+                               '; inspect them, nothing was moved for those channels')
+        if remaining:
+            self.apply_plugin_moves('task_plugin.binding_upgrade', remaining,
+                                    'billing replay ' + ('accepted' if self.state['plan']['task_plugins']['accepted'] else 'equivalent'))
+        if not intent:
+            print('任务插件绑定：无需升级', flush=True)
+
+    def revert_plugin_bindings(self):
+        """Rollback: put bindings this release moved back to their old hash."""
+        moves = self.state.get('plugin_binding_changes') or []
+        if not moves or self.state.get('plugin_binding_reverted'):
+            return
+        live = {b['channel_id']: b['source_hash'] for b in self.plugin_state()['bindings']}
+        back = task_plugins.revert_moves(moves)
+        pending = [m for m in back if live.get(m['channel_id']) == m['from']]
+        stray = [m['channel_id'] for m in back if live.get(m['channel_id']) not in (m['from'], m['to'])]
+        if pending:
+            self.apply_plugin_moves('task_plugin.binding_revert', pending, 'release rollback')
+        self.persist(plugin_binding_reverted=True, plugin_binding_revert_skipped=stray)
+        if stray:
+            # Never block the web rollback itself; report what was left alone.
+            print('任务插件绑定未改回（发布后被他人改过）：渠道 ' + '、'.join(map(str, stray)) + '，请人工核对', flush=True)
+
+    def create(self, local_only=False, force_maintenance=False, accepted=()):
         baseline, remote = self.baseline()
-        plan = self.plan(baseline, remote, force_maintenance)
+        plan = self.plan(baseline, remote, force_maintenance, accepted)
         if plan['mode'] == 'docs':
             print(json.dumps(plan, ensure_ascii=False, indent=2))
             return False
@@ -207,7 +398,7 @@ class Release:
                       'baseline_state_digest': digest(remote), 'stages': {}, 'validation_only': local_only,
                       'config_digest': digest(self.config)}
         self.state['old_web_image'] = self.ssh(['docker', 'inspect', '--format', '{{.Image}}',
-                                              'new-api-rolling-' + remote['active']])
+                                              'new-api-rolling-' + remote['active']], read_only=True)
         self.persist(phase='planned')
         print('发布计划：' + self.id + ' / ' + plan['mode'] + ' / 验收：' + '、'.join(plan['checks']), flush=True)
         return True
@@ -357,7 +548,7 @@ class Release:
     # own as a cheap fail-fast before the heavy lanes start.
     LANES = (
         ('clone', ('task_pricing_readiness', 'api_and_ui')),
-        ('billing', ('all_model_pricing', 'billing_equivalence')),
+        ('billing', ('all_model_pricing', 'billing_equivalence', PLUGIN_CHECK)),
         ('bluegreen', ('blue_green_compatibility',)),
         ('drills', ('maintenance_recovery', 'gateway_recovery', 'backup_chain_restore')),
     )
@@ -439,6 +630,8 @@ class Release:
                 if info['Image'] != expected or not info['State']['Running']:
                     raise ReleaseError('Validation clone is not running the validated candidate')
         validate_evidence(plan, read(self.directory / 'evidence.json'), self.directory, candidate, candidate)
+        if PLUGIN_CHECK in plan['checks'] and not task_plugin_proof_ok(plan, read(self.directory / (PLUGIN_CHECK + '.json'))):
+            raise ReleaseError('Task plugin billing replay does not cover this plan; revalidate')
 
     def upload(self):
         if self.state.get('validation_only'):
@@ -473,7 +666,8 @@ class Release:
     def production_pricing(self):
         # Transfer program over stdin; no script install, DB writes or secret output.
         source = (ROOT / 'scripts/release/pricing-snapshot.py').read_bytes()
-        return json.loads(self.ssh(['python3', '-', self.config['remote_root'], self.config['mysql_container']], input_data=source))
+        return json.loads(self.ssh(['python3', '-', self.config['remote_root'], self.config['mysql_container']],
+                                   input_data=source, read_only=True, timeout=120))
 
     def fixtures(self):
         for image in {self.state['old_web_image'], self.state['baseline_state']['worker_image']}:
@@ -491,30 +685,44 @@ class Release:
         from release_baseline import sync
         sync(self)
 
+    def passed_receipt(self):
+        """This release's successful server receipt, or None if there is none yet."""
+        # Unreachable is not "no receipt": it raises, so a cutover is never decided blind.
+        existing = run_read_only_ssh(self.config['host'], shlex.join(['cat', self.remote_path() + '/receipt.json']))
+        if existing.returncode:
+            return None
+        receipt = json.loads(existing.stdout)
+        if receipt.get('result') != 'passed' or receipt.get('release_id') != self.id:
+            return None
+        return receipt
+
+    def require_own_stable_state(self):
+        current = json.loads(self.ssh(['cat', self.config['remote_root'] + '/.rolling/state.json'], read_only=True))
+        if current.get('release_operation') != self.id or current.get('phase') != 'stable':
+            raise ReleaseError('Another operation changed the active production state')
+
     def activate(self):
+        # Receipt first: after the server finished the switch, production differs
+        # from the rehearsed baseline by definition, so the gate would always fail
+        # a resume whose local process lost SSH before recording the result.
+        if self.passed_receipt():
+            self.require_own_stable_state()
+            return
+        # Not switched yet: the gate stays strict, a stale baseline blocks cutover.
         self.gate()
         if self.state.get('pricing_digest') and digest(self.production_pricing()) != self.state['pricing_digest']:
             raise ReleaseError('Production pricing changed after rehearsal; revalidate before cutover')
-        target = self.remote_path()
-        existing = subprocess.run([SSH, '-o', 'BatchMode=yes', self.config['host'],
-            shlex.join(['cat', target + '/receipt.json'])], capture_output=True)
-        if existing.returncode == 0:
-            receipt = json.loads(existing.stdout)
-            if receipt.get('result') == 'passed' and receipt.get('release_id') == self.id:
-                return
         # Deterministic server job: reconnect observes the same job, never starts
         # another migration. Explicit recover is used only after a failed result.
-        self.ssh(['sh', target + '/rolling-remote.sh', 'release', self.id,
+        self.ssh(['sh', self.remote_path() + '/rolling-remote.sh', 'release', self.id,
                   self.config['remote_root']], timeout=7200, log=self.directory / 'remote.log')
 
     def acceptance(self):
         target = self.remote_path()
-        receipt = json.loads(self.ssh(['cat', target + '/receipt.json']))
+        receipt = json.loads(self.ssh(['cat', target + '/receipt.json'], read_only=True))
         if receipt.get('result') != 'passed' or receipt.get('release_id') != self.id:
             raise ReleaseError('Remote release has no successful receipt')
-        current = json.loads(self.ssh(['cat', self.config['remote_root'] + '/.rolling/state.json']))
-        if current.get('release_operation') != self.id or current.get('phase') != 'stable':
-            raise ReleaseError('Another operation changed the active production state')
+        self.require_own_stable_state()
         results = []
         for url in self.config.get('public_checks', []):
             # curl supports the deployed edge path where Python urllib may be blocked.
@@ -556,6 +764,10 @@ class Release:
             return
         self.step('switch', self.activate)
         self.step('acceptance', self.acceptance_or_rollback)
+        if PLUGIN_CHECK in plan['checks']:
+            # Only after the switch and smoke checks: the candidate serves,
+            # its embedded sources are stored, the old slot only drains.
+            self.step('plugin_bindings', self.upgrade_plugin_bindings)
         self.persist(phase='complete')
         self.prune()
         print('发布完成：' + self.id, flush=True)
@@ -563,6 +775,10 @@ class Release:
     def acceptance_or_rollback(self):
         try:
             self.acceptance()
+        except Unreachable as error:
+            # eflow: 连不上服务器说明不了新版本好坏，回滚同样要靠这条连接。停在原地，让人先看线上。
+            raise ReleaseError('无法确认线上状态，未回滚：' + str(error) + '。新版本可能已在服务，请先检查网站；'
+                               '连接恢复后用 resume 继续验收，或用 rollback 回到上一版') from error
         except BaseException as error:
             if self.state['plan']['mode'] != 'blue_green':
                 raise
@@ -623,19 +839,28 @@ def main():
     parser.add_argument('--baseline', help='Read-only plan against a local commit, without SSH')
     parser.add_argument('--maintenance', action='store_true',
                         help='Force a maintenance release, e.g. when the candidate needs a database migration')
+    parser.add_argument('--accept-plugin-change', default='',
+                        help='Comma-separated task plugin keys whose billing replay may differ (eflow)')
     args = parser.parse_args()
+    try:
+        accepted = task_plugins.parse_accepted(args.accept_plugin_change)
+    except task_plugins.PluginReleaseError as error:
+        raise ReleaseError(str(error)) from None
     if args.action == 'plan' and args.baseline:
-        print(json.dumps(make_plan(ROOT, args.baseline, force_maintenance=args.maintenance), ensure_ascii=False, indent=2))
+        plan = with_task_plugins(make_plan(ROOT, args.baseline, force_maintenance=args.maintenance), accepted)
+        print(json.dumps(plan, ensure_ascii=False, indent=2))
         return
     config = read(args.config)
     release = Release(config, args.release)
     if args.action == 'plan':
         baseline, remote = release.baseline()
-        print(json.dumps(release.plan(baseline, remote, args.maintenance), ensure_ascii=False, indent=2))
+        plan = release.plan(baseline, remote, args.maintenance, accepted)
+        print(json.dumps(plan, ensure_ascii=False, indent=2))
+        release.preview_task_plugins(plan)
     elif args.action == 'status':
         if args.release:
             print(json.dumps(release.state, ensure_ascii=False, indent=2))
-        print(release.ssh(['cat', config['remote_root'] + '/.rolling/state.json']))
+        print(release.ssh(['cat', config['remote_root'] + '/.rolling/state.json'], read_only=True))
     else:
         with release_lock():
             if args.action in ('recover', 'cleanup', 'rollback', 'retire-rollback'):
@@ -649,10 +874,15 @@ def main():
                         raise ReleaseError('Rollback retirement requires a completed published release')
                     command += ['--expected-revision', release.state['plan']['revision'],
                                 '--expected-image', release.state['candidate_image_id']]
+                if args.action == 'rollback':
+                    # eflow: put moved bindings back first. The new binary runs
+                    # the older stored source as well, so no channel is stale
+                    # while the web slot switches back.
+                    release.revert_plugin_bindings()
                 print(release.ssh(command, timeout=7200))
             else:
                 if not args.release and not release.create(local_only=args.action == 'verify',
-                                                           force_maintenance=args.maintenance):
+                                                           force_maintenance=args.maintenance, accepted=accepted):
                     return
                 release.execute(prepare_only=args.action == 'prepare', local_only=args.action == 'verify')
 

@@ -67,7 +67,7 @@ func TestClaudeMessagesRequestToOpenAIChatToolResultContent(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := ClaudeMessagesRequestToOpenAIChat(dto.ClaudeRequest{
+			got, err := ClaudeMessagesRequestToOpenAIChat(t.Context(), dto.ClaudeRequest{
 				Model:     "claude-test",
 				MaxTokens: lo.ToPtr(uint(64)),
 				Messages: []dto.ClaudeMessage{
@@ -110,7 +110,7 @@ func TestClaudeMessagesRequestToOpenAIChatToolResultContent(t *testing.T) {
 
 func TestClaudeMessagesRequestToOpenAIChatKeepsParallelToolResultsContiguous(t *testing.T) {
 	const dataURL = "data:image/png;base64,iVBORw0KGgo="
-	got, err := ClaudeMessagesRequestToOpenAIChat(dto.ClaudeRequest{
+	got, err := ClaudeMessagesRequestToOpenAIChat(t.Context(), dto.ClaudeRequest{
 		Model:     "claude-test",
 		MaxTokens: lo.ToPtr(uint(64)),
 		Messages: []dto.ClaudeMessage{

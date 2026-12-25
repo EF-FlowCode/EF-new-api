@@ -43,7 +43,7 @@ export function TicketMobileCard(props: TicketMobileCardProps) {
       )}
       <div className='min-w-0 flex-1 space-y-2'>
         <div className='flex items-start justify-between gap-3'>
-          <span className='line-clamp-2 text-sm font-medium'>
+          <span className='line-clamp-2 min-w-0 text-sm font-medium wrap-anywhere'>
             {ticket.subject}
           </span>
           <span className='text-muted-foreground shrink-0 font-mono text-xs'>

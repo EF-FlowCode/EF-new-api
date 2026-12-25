@@ -44,7 +44,10 @@ const WEEKDAYS: Record<string, number> = {
   Sat: 6,
 }
 
-function getZonedTimeParts(now: Date, timezone: string): ZonedTimeParts | null {
+export function getZonedTimeParts(
+  now: Date,
+  timezone: string
+): ZonedTimeParts | null {
   try {
     const parts = new Intl.DateTimeFormat('en-US', {
       timeZone: timezone,

@@ -14,6 +14,7 @@ import (
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/middleware"
 	"eflow.local/new-api/model"
+	"eflow.local/new-api/pkg/billingbreakdown"
 	"eflow.local/new-api/pkg/knowledge"
 	relaycommon "eflow.local/new-api/relay/common"
 	"eflow.local/new-api/relay/helper"
@@ -269,7 +270,7 @@ func CreateKnowledgeBatch(c *gin.Context) {
 	}
 	model.UpdateUserUsedQuotaAndRequestCount(t.UserId, reserved)
 	model.UpdateChannelUsedQuota(t.ChannelId, reserved)
-	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{UserId: t.UserId, LogType: model.LogTypeConsume, Content: "Batch File 预扣", ChannelId: t.ChannelId, ModelName: f.Model, Quota: reserved, TokenId: info.TokenId, Group: t.Group, Other: map[string]any{"task_id": t.TaskID, "billing_mode": "batch_file", "pre_consumed_quota": reserved}})
+	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{UserId: t.UserId, LogType: model.LogTypeConsume, Content: "Batch File 预扣", ContentParts: []*common.Message{common.NewMessage("Batch File pre-charge")}, ChannelId: t.ChannelId, ModelName: f.Model, Quota: reserved, TokenId: info.TokenId, Group: t.Group, Other: map[string]any{"task_id": t.TaskID, "billing_mode": "batch_file", "pre_consumed_quota": reserved, billingbreakdown.OtherKey: billingbreakdown.NewUnitemized(billingbreakdown.ModeBatchFile, "Batch file reserve", reserved, ratio, common.GetQuotaPerUnit())}})
 	c.JSON(200, response)
 }
 

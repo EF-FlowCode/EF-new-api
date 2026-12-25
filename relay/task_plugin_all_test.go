@@ -45,7 +45,7 @@ func TestAllPluginsUnifiedSubmission(t *testing.T) {
 			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(string(prices)))
 			channelType := model.TaskPluginChannelType(key)
 			m := durableTestManager(t, key, source, 1)
-			require.NoError(t, m.BindProduction(t.Context(), 1, management.ProductionBindingRequest{Key: key, Version: h.Identity().Version, Factory: true, Enabled: true}))
+			require.NoError(t, m.BindProduction(t.Context(), 1, management.ProductionBindingRequest{Key: key, Version: h.Identity().Version, Enabled: true}))
 			for _, status := range []int{200, 503} {
 				var calls atomic.Int32
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +127,7 @@ func TestSoraPluginRemixMySQL(t *testing.T) {
 	h, err := host.Compile(source)
 	require.NoError(t, err)
 	m := management.NewManager(model.SQLTaskPluginStore{DB: func() *gorm.DB { return db }}, map[string]string{"sora": source})
-	require.NoError(t, m.BindProduction(t.Context(), 1, management.ProductionBindingRequest{Key: "sora", Version: h.Identity().Version, Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 1, management.ProductionBindingRequest{Key: "sora", Version: h.Identity().Version, Enabled: true}))
 	_, err = m.CreatePluginTask(t.Context(), model.Task{TaskID: "public-origin", ChannelId: 1, UserId: 9, Platform: "1", Status: model.TaskStatusSuccess, Properties: model.Properties{OriginModelName: "sora-2", UpstreamModelName: "sora-2"}, PrivateData: model.TaskPrivateData{Key: "original-account", UpstreamTaskID: "real-origin", PluginContext: &model.TaskPluginContext{Usage: map[string]any{"seconds": float64(8), "size": "1792x1024"}}}}, management.TaskVersion{Key: "sora", Version: h.Identity().Version, Factory: true})
 	require.NoError(t, err)
 	calls := 0
@@ -194,7 +194,7 @@ func testSoraMultipart(t *testing.T, public bool) {
 	if public {
 		require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = 1").Updates(map[string]any{"models": "sora-2", "status": common.ChannelStatusEnabled}).Error)
 	}
-	require.NoError(t, m.BindProduction(t.Context(), 1, management.ProductionBindingRequest{Key: "sora", Version: h.Identity().Version, Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 1, management.ProductionBindingRequest{Key: "sora", Version: h.Identity().Version, Enabled: true}))
 	var payload bytes.Buffer
 	writer := multipart.NewWriter(&payload)
 	require.NoError(t, writer.WriteField("model", "sora-2"))

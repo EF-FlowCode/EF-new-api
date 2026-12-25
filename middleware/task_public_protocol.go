@@ -1,9 +1,11 @@
 package middleware
 
 import (
+	"errors"
+	"net/http"
+
 	management "eflow.local/new-api/service/taskplugin"
 	"github.com/gin-gonic/gin"
-	"net/http"
 )
 
 // Ownership inspection never rewrites BodyStorage or the original model.
@@ -19,6 +21,10 @@ func PinTaskPublicProtocol() gin.HandlerFunc {
 			return
 		}
 		route, err := management.Default.ResolvePublicRoute(c.Request.Context(), req.Model, c.Request.URL.Path)
+		if errors.Is(err, management.ErrBindingStale) {
+			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, management.BindingStaleMessage)
+			return
+		}
 		if err != nil {
 			abortWithOpenAiMessage(c, http.StatusConflict, "Task protocol routing is unavailable or ambiguous")
 			return

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"eflow.local/new-api/dto"
 	relaycommon "eflow.local/new-api/relay/common"
@@ -29,23 +30,34 @@ type ImageResponse struct {
 	TimeElapsed string `json:"time_elapsed"`
 }
 
-func responseJimeng2OpenAIImage(_ *gin.Context, response *ImageResponse, info *relaycommon.RelayInfo) *dto.ImageResponse {
+// 同一张图可能同时给出链接和 Base64，返回的张数取两者中较大的，不相加。
+func responseJimeng2OpenAIImage(_ *gin.Context, response *ImageResponse, info *relaycommon.RelayInfo) (*dto.ImageResponse, int) {
 	imageResponse := dto.ImageResponse{
 		Created: info.StartTime.Unix(),
+		Data:    []dto.ImageData{},
 	}
 
+	base64s, urls := 0, 0
 	for _, base64Data := range response.Data.BinaryDataBase64 {
+		if strings.TrimSpace(base64Data) == "" {
+			continue
+		}
+		base64s++
 		imageResponse.Data = append(imageResponse.Data, dto.ImageData{
 			B64Json: base64Data,
 		})
 	}
 	for _, imageUrl := range response.Data.ImageUrls {
+		if strings.TrimSpace(imageUrl) == "" {
+			continue
+		}
+		urls++
 		imageResponse.Data = append(imageResponse.Data, dto.ImageData{
 			Url: imageUrl,
 		})
 	}
 
-	return &imageResponse
+	return &imageResponse, max(base64s, urls)
 }
 
 // jimengImageHandler handles the Jimeng image generation response
@@ -73,7 +85,10 @@ func jimengImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.R
 	}
 
 	// Convert Jimeng response to OpenAI format
-	fullTextResponse := responseJimeng2OpenAIImage(c, &jimengResponse, info)
+	fullTextResponse, generatedImages := responseJimeng2OpenAIImage(c, &jimengResponse, info)
+	// eflow: 请求没有把 n 发给上游，按次定价按实际张数结算（参考上游 b373c5fee）。
+	// 只有图片生成接口会走到这里（见 Adaptor.DoResponse）。
+	info.ReconcileImageCount(generatedImages, c.Request.Context().Err() == nil)
 	jsonResponse, err := json.Marshal(fullTextResponse)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)

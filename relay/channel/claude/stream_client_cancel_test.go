@@ -67,6 +67,7 @@ func TestClaudeStreamHandlerClientCancelMidStream(t *testing.T) {
 		t.Fatal("handler did not return after client cancel")
 	}
 	require.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
+	require.Equal(t, false, claudeStreamLog(c, info)["suspected_truncation"])
 	_, err = io.WriteString(pw, "data: {}\n")
 	require.ErrorIs(t, err, io.ErrClosedPipe, "upstream body closed")
 }

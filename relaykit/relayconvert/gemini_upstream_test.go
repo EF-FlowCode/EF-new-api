@@ -56,13 +56,18 @@ func TestGeminiUpstreamDefaultsAndBudgetValidation(t *testing.T) {
 		})
 	}
 	meta := &convmeta.Values{OriginModelName: "gemini-2.5-flash", UpstreamModelName: "gemini-2.5-flash", ChannelMetaAttached: true, ConversionChain: []types.RelayFormat{types.RelayFormatOpenAI}}
-	for _, body := range []string{
-		`{"google":{"thinking_config":{"thinking_budget":3.5}}}`,
-		`{"google":{"thinking_config":{"thinking_budget":-2}}}`,
-		`{"google":{"thinking_config":{"thinking_budget":999999}}}`,
+	// 非整数预算仍是请求错误；越界预算按上游口径（8a11b4305）钳到模型支持的范围，不再本地拒绝。
+	_, err := OpenAIChatRequestToGeminiGenerateContent(t.Context(), dto.GeneralOpenAIRequest{Model: meta.UpstreamModelName, ExtraBody: []byte(`{"google":{"thinking_config":{"thinking_budget":3.5}}}`)}, meta)
+	require.Error(t, err)
+	for body, want := range map[string]int{
+		`{"google":{"thinking_config":{"thinking_budget":-2}}}`:     -1,
+		`{"google":{"thinking_config":{"thinking_budget":999999}}}`: 24576,
 	} {
-		_, err := OpenAIChatRequestToGeminiGenerateContent(t.Context(), dto.GeneralOpenAIRequest{Model: meta.UpstreamModelName, ExtraBody: []byte(body)}, meta)
-		require.Error(t, err)
+		out, err := OpenAIChatRequestToGeminiGenerateContent(t.Context(), dto.GeneralOpenAIRequest{Model: meta.UpstreamModelName, ExtraBody: []byte(body)}, meta)
+		require.NoError(t, err, body)
+		require.NotNil(t, out.GenerationConfig.ThinkingConfig, body)
+		require.NotNil(t, out.GenerationConfig.ThinkingConfig.ThinkingBudget, body)
+		require.Equal(t, want, *out.GenerationConfig.ThinkingConfig.ThinkingBudget, body)
 	}
 }
 

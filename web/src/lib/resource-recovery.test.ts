@@ -32,6 +32,7 @@ function setup(online = true, appReady = true) {
   const window = Object.assign(new EventTarget(), {
     __newApiResourceRecovery: undefined as Recovery | undefined,
     location: {
+      origin: 'https://app.test',
       reload: () => {
         throw new Error('Unexpected automatic reload')
       },
@@ -168,16 +169,64 @@ test('ordinary program and API errors reject immediately; only chunk/CSS downloa
   assert.equal(recovery.isResourceError(null), false)
 })
 
-test('entry fallback works without bundles or storage; app startup cancels slow-load warning', () => {
-  const failed = setup(true, false)
-  const script = Object.assign(new EventTarget(), {
+function resourceError(window: EventTarget, target: object) {
+  const event = new Event('error')
+  Object.defineProperty(event, 'target', { value: target })
+  window.dispatchEvent(event)
+}
+
+test('blocked analytics and unrelated styles never trigger the entry fallback', () => {
+  const { window, document, recovery } = setup(true, false)
+  resourceError(window, {
+    tagName: 'SCRIPT',
+    type: 'module',
+    src: 'https://static.cloudflareinsights.com/beacon.min.js',
+  })
+  resourceError(window, {
     tagName: 'SCRIPT',
     defer: true,
+    src: 'https://app.test/analytics.js',
   })
-  const event = new Event('error')
-  Object.defineProperty(event, 'target', { value: script })
-  failed.window.dispatchEvent(event)
-  assert.equal(failed.document.body.children[0].hidden, false)
+  resourceError(window, {
+    tagName: 'LINK',
+    rel: 'stylesheet',
+    href: 'https://other.test/static/css/theme.css',
+  })
+  resourceError(window, {
+    tagName: 'LINK',
+    rel: 'stylesheet',
+    href: 'https://app.test/static/css/async/route.css',
+  })
+  assert.equal(document.body.children.length, 0)
+  recovery.ready()
+  assert.equal(document.body.children.length, 0)
+})
+
+test('entry scripts and styles report failures even without storage', () => {
+  for (const target of [
+    {
+      tagName: 'SCRIPT',
+      defer: true,
+      src: 'https://app.test/static/js/app.js',
+    },
+    {
+      tagName: 'SCRIPT',
+      type: 'module',
+      src: 'https://app.test/static/js/m.js?v=1',
+    },
+    {
+      tagName: 'LINK',
+      rel: 'stylesheet',
+      href: 'https://app.test/static/css/index.css',
+    },
+  ]) {
+    const failed = setup(true, false)
+    resourceError(failed.window, target)
+    assert.equal(failed.document.body.children[0].hidden, false)
+  }
+})
+
+test('app startup cancels slow-load warning', () => {
   const ready = setup(true, false)
   ready.document.dispatchEvent(new Event('DOMContentLoaded'))
   assert.equal(ready.timers[0].ms, 20000)

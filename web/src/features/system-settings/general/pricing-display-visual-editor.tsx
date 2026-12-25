@@ -225,7 +225,7 @@ function EndpointOverrideEditor({ value, onChange }: VisualEditorProps) {
         </div>
       ) : (
         <div className='overflow-x-auto rounded-lg border'>
-          <Table className='min-w-[760px]'>
+          <Table pinActions className='min-w-[760px]'>
             <TableHeader>
               <TableRow>
                 <TableHead>{t('Group')}</TableHead>
@@ -457,7 +457,7 @@ export function ModelContextVisualEditor({
         </div>
       ) : (
         <div className='overflow-x-auto rounded-lg border'>
-          <Table className='min-w-[560px]'>
+          <Table pinActions className='min-w-[560px]'>
             <TableHeader>
               <TableRow>
                 <TableHead>{t('Model name')}</TableHead>

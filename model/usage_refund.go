@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"eflow.local/new-api/common"
+	"eflow.local/new-api/pkg/billingbreakdown"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -528,7 +529,8 @@ func ExecuteUsageRefund(ctx context.Context, id string, adminID, adminRole, expe
 			return err
 		}
 		for _, summary := range v.Users {
-			other, _ := json.Marshal(map[string]any{"usage_refund_batch_id": id, "refund_count": summary.Count, "reason": v.Reason, "admin_info": map[string]any{"admin_id": adminID}})
+			contentParts := []*common.Message{common.NewMessage("Usage balance refund ({{n}} requests): {{reason}}", map[string]any{"n": summary.Count, "reason": v.Reason})}
+			other, _ := json.Marshal(map[string]any{"usage_refund_batch_id": id, "refund_count": summary.Count, "reason": v.Reason, "admin_info": map[string]any{"admin_id": adminID}, billingbreakdown.OtherKey: billingbreakdown.NewRefund(summary.Quota, common.GetQuotaPerUnit()), LogOtherContentPartsKey: contentParts})
 			entry := Log{UserId: summary.UserID, Username: summary.Username, CreatedAt: now, Type: LogTypeRefund, Quota: summary.Quota, Content: fmt.Sprintf("消费余额返还（%d 笔）：%s", summary.Count, v.Reason), Other: string(other)}
 			payload, err := json.Marshal(entry)
 			if err != nil {

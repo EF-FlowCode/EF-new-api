@@ -102,9 +102,13 @@ export function useTicketsColumns(
     {
       accessorKey: 'subject',
       header: t('Subject'),
-      meta: { label: t('Subject') },
+      // 占满其余列剩下的宽度，放不下时折成两行
+      meta: { label: t('Subject'), className: 'w-full' },
       cell: ({ row }) => (
-        <div className='max-w-[280px] truncate' title={row.original.subject}>
+        <div
+          className='line-clamp-2 min-w-48 wrap-anywhere whitespace-normal'
+          title={row.original.subject}
+        >
           {row.original.subject}
         </div>
       ),

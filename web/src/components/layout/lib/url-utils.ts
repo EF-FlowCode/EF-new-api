@@ -45,6 +45,13 @@ export function checkIsActive(
   if (item.activeUrls?.some((url) => urlToString(url) === hrefWithoutQuery)) {
     return true
   }
+  if (
+    item.activePrefix &&
+    (hrefWithoutQuery === item.activePrefix ||
+      hrefWithoutQuery.startsWith(`${item.activePrefix}/`))
+  ) {
+    return true
+  }
 
   // For collapsible items (NavCollapsible), check sub-items first
   if ('items' in item && item.items) {

@@ -43,6 +43,6 @@ func TestTelegramLoginRejectsDisabledUser(t *testing.T) {
 	engine.ServeHTTP(res, httptest.NewRequest(http.MethodGet,
 		"/login?"+signedTelegramAuthorization(telegramBindTestToken, time.Now()).Encode(), nil))
 	require.Contains(t, res.Body.String(), `"success":false`)
-	require.Contains(t, res.Body.String(), "用户已被封禁")
+	require.Contains(t, res.Body.String(), `"message_key":"User has been banned"`)
 	require.Empty(t, res.Result().Cookies(), "no login session may be issued")
 }

@@ -71,6 +71,13 @@ func TestApplyUpstreamBodyMetadataHidesStorageCloser(t *testing.T) {
 	_, exposesStorage := req.Body.(rootcommon.BodyStorage)
 	require.False(t, exposesStorage)
 	require.NotNil(t, req.GetBody)
+	// The request body reads through its own cursor: moving the shared
+	// storage cursor, as GetBodyStorage does, must not cut the payload.
+	_, err = storage.Seek(0, io.SeekEnd)
+	require.NoError(t, err)
+	sent, err := io.ReadAll(req.Body)
+	require.NoError(t, err)
+	require.Equal(t, payload, sent)
 	require.NoError(t, req.Body.Close())
 
 	replay, err := req.GetBody()

@@ -1,11 +1,12 @@
 import {
   Children,
+  createContext,
   isValidElement,
+  useContext,
   useState,
   type ReactElement,
   type ReactNode,
 } from 'react'
-import { useTranslation } from 'react-i18next'
 import { useActiveWorkspaceId } from '@/hooks/use-active-workspace'
 import { WORKSPACE_IDS } from '../lib/workspace-registry'
 import { AppHeader } from './app-header'
@@ -13,6 +14,18 @@ import { Main } from './main'
 import { PageFooterProvider } from './page-footer'
 
 type SlotProps = { children?: ReactNode }
+
+// eflow: AdminPage 骨架自带 AppHeader/Main/页脚；嵌入其中的旧页面组件
+// 渲染 SectionPageLayout 时跳过外壳，只保留内容与自己的页脚 portal。
+const AdminEmbedContext = createContext(false)
+
+export function AdminPageEmbedProvider({ children }: { children: ReactNode }) {
+  return (
+    <AdminEmbedContext.Provider value={true}>
+      {children}
+    </AdminEmbedContext.Provider>
+  )
+}
 
 function SectionPageLayoutTitle(_props: SlotProps) {
   return null
@@ -44,15 +57,14 @@ export type SectionPageLayoutProps = {
 }
 
 export function SectionPageLayout(props: SectionPageLayoutProps) {
-  const { t } = useTranslation()
+  const embedded = useContext(AdminEmbedContext)
   const [footerContainer, setFooterContainer] = useState<HTMLDivElement | null>(
     null
   )
-  // 管理样式跟侧栏 workspace 走：侧栏切到「管理员」的页面才是管理面，
-  // 普通用户的 API 密钥 / 使用日志不再套管理后台的眉标和底色带。共用页面（日志、
-  // 看板等）从管理工作区进入时同样算管理面。
+  // 嵌入模式下 isAdminSurface 不用于渲染，但 hook 必须无条件调用
+  const workspaceId = useActiveWorkspaceId()
   const isAdminSurface =
-    useActiveWorkspaceId() === WORKSPACE_IDS.SYSTEM_SETTINGS
+    !embedded && workspaceId === WORKSPACE_IDS.SYSTEM_SETTINGS
 
   let title: ReactNode = null
   let description: ReactNode = null
@@ -74,6 +86,19 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
       breadcrumb = child.props.children
   })
 
+  if (embedded) {
+    // 在 AdminPage 骨架内：跳过 AppHeader/Main，只渲染内容块。
+    return (
+      <div className='space-y-4'>
+        {breadcrumb != null && <div>{breadcrumb}</div>}
+        {actions != null && (
+          <div className='flex flex-wrap items-center gap-1.5'>{actions}</div>
+        )}
+        <div>{content}</div>
+      </div>
+    )
+  }
+
   return (
     <PageFooterProvider container={footerContainer}>
       <AppHeader />
@@ -83,27 +108,24 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
           className={
             isAdminSurface
               ? 'bg-muted/20 shrink-0 border-b px-3 py-3 sm:px-5 sm:py-4'
-              : 'shrink-0 px-3 pt-3 pb-2.5 sm:px-5 sm:pt-6 sm:pb-4'
+              : 'shrink-0 px-3 pt-3 pb-1 sm:px-5 sm:pt-5'
           }
         >
           <div className='mx-auto w-full max-w-[1600px]'>
             {breadcrumb != null && <div className='mb-2'>{breadcrumb}</div>}
-            <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-2 sm:gap-x-4'>
+            <div className='flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5'>
               <div className='min-w-0'>
-                <div className='text-muted-foreground mb-1 text-[10px] font-semibold tracking-[0.18em] uppercase max-sm:hidden'>
-                  {isAdminSurface ? t('Admin console') : t('Console')}
-                </div>
-                <h2 className='truncate text-base font-bold tracking-tight sm:text-lg'>
+                <h1 className='text-lg font-bold tracking-tight break-words sm:text-xl'>
                   {title}
-                </h2>
+                </h1>
                 {description != null && (
-                  <p className='text-muted-foreground line-clamp-2 max-sm:text-xs sm:text-sm'>
+                  <p className='text-muted-foreground mt-0.5 text-sm'>
                     {description}
                   </p>
                 )}
               </div>
               {actions != null && (
-                <div className='flex shrink-0 flex-wrap items-center gap-1.5 sm:gap-2'>
+                <div className='flex max-w-full min-w-0 flex-wrap items-center gap-2'>
                   {actions}
                 </div>
               )}

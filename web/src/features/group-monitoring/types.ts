@@ -1,3 +1,5 @@
+import type { OutcomeRates } from '@/features/performance-metrics/types'
+
 // ----------------------------------------------------------------------------
 // Group monitoring types — mirrors backend /api/monitoring response shapes
 // ----------------------------------------------------------------------------
@@ -20,8 +22,9 @@ export type GroupSummary = {
   last_test_model?: string
   group_ratio?: number | null
   updated_at?: number
-  history?: HistoryPoint[]
-  aggregation_interval_minutes?: number
+  // eflow: admin only — streams interrupted after output and settled for the
+  // delivered part within the availability window (counted as successes).
+  interrupted_after_output?: number
 }
 
 // Mirrors model.ChannelMonitoringStat; rates are -1 when there is no data.
@@ -33,6 +36,7 @@ export type ChannelStat = {
   cache_hit_rate?: number | null
   avg_frt?: number | null
   is_online?: boolean
+  interrupted_after_output?: number
   updated_at?: number
 }
 
@@ -43,6 +47,12 @@ export type GroupDetail = GroupSummary & {
 export type HistoryResponse = {
   history?: HistoryPoint[]
   aggregation_interval_minutes?: number
+}
+
+export type GroupHistory = {
+  /** 按时间升序，最新的在最后 */
+  history: HistoryPoint[]
+  intervalMinutes: number
 }
 
 // eflow: 后端 admin / public 接口除了 data 之外还回传分类信息（all_groups 仅
@@ -71,7 +81,7 @@ export type GroupMonitoringSettingsPatch = {
   category_order: string[]
 }
 
-export type ModelPerformancePoint = {
+export type ModelPerformancePoint = OutcomeRates & {
   ts: number
   avg_ttft_ms: number
   avg_latency_ms: number

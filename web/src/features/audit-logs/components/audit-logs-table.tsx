@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { getRouteApi } from '@tanstack/react-router'
+import { useSearch, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import {
   ServerDataTable,
@@ -11,7 +11,7 @@ import { AUDIT_CATEGORIES, auditCategoryLabel } from '../lib/audit-labels'
 import { AuditLogDetailsDialog } from './audit-log-details-dialog'
 import { useAuditLogsColumns } from './audit-logs-columns'
 
-const route = getRouteApi('/_authenticated/audit-logs/')
+// eflow: 宽松读取 search，兼容旧 /audit-logs 与 /admin/logs/audit。
 
 type AuditLogsTableProps = {
   /** all：管理员看全站；self：只看自己（非管理员固定为 self） */
@@ -21,7 +21,7 @@ type AuditLogsTableProps = {
 export function AuditLogsTable({ scope }: AuditLogsTableProps) {
   const { t } = useTranslation()
   const showUser = scope === 'all'
-  const columns = useAuditLogsColumns(showUser)
+  const columns = useAuditLogsColumns(scope)
   const [selected, setSelected] = useState<AuditLog | null>(null)
 
   const controller = useServerTable<AuditLog>({
@@ -43,8 +43,8 @@ export function AuditLogsTable({ scope }: AuditLogsTableProps) {
       )
     },
     columns,
-    search: route.useSearch(),
-    navigate: route.useNavigate(),
+    search: useSearch({ strict: false }),
+    navigate: useNavigate() as never,
     defaultPageSize: 20,
     // 按用户名查只对全站视角有意义；只看自己时不显示搜索框
     searchKey: showUser ? 'username' : undefined,
@@ -68,19 +68,29 @@ export function AuditLogsTable({ scope }: AuditLogsTableProps) {
     ],
     dateRange: true,
     getRowId: (log) => log.event_id,
+    columnVisibilityKey: showUser ? 'admin-audit-logs' : 'audit-logs',
     errorMessage: t('Failed to load audit records'),
   })
+  const filtered =
+    controller.params.keyword !== '' ||
+    Object.keys(controller.params.filters).length > 0 ||
+    controller.hasAdditionalFilters
 
   return (
     <>
       <ServerDataTable
         controller={controller}
         searchPlaceholder={t('Exact username')}
-        emptyTitle={t('No audit records')}
+        showRefresh
+        emptyTitle={filtered ? t('No matching results') : t('No audit records')}
+        emptyDescription={
+          filtered ? t('Try a different keyword or filter.') : undefined
+        }
         onRowClick={setSelected}
       />
       <AuditLogDetailsDialog
         log={selected}
+        scope={scope}
         onOpenChange={(open) => {
           if (!open) setSelected(null)
         }}

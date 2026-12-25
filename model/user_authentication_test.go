@@ -11,6 +11,7 @@ import (
 
 	"eflow.local/new-api/common"
 	"github.com/go-redis/redis/v8"
+	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -171,4 +172,106 @@ func TestValidateBackupCodeCanOnlySucceedOnce(t *testing.T) {
 	remaining, err := GetUnusedBackupCodeCount(123)
 	require.NoError(t, err)
 	assert.Zero(t, remaining)
+}
+
+const totpTestSecret = "JBSWY3DPEHPK3PXP"
+
+// totpTestCode returns the code offset time steps from now, leaving enough of
+// the current step for the test to finish inside it.
+func totpTestCode(t *testing.T, offset int) string {
+	t.Helper()
+	if left := 30 - time.Now().Unix()%30; left <= 5 {
+		time.Sleep(time.Duration(left) * time.Second)
+	}
+	code, err := totp.GenerateCode(totpTestSecret, time.Now().Add(time.Duration(offset)*30*time.Second))
+	require.NoError(t, err)
+	return code
+}
+
+func createTOTPTestUser(t *testing.T) (load func() *TwoFA) {
+	t.Helper()
+	truncateTables(t)
+	user := User{Username: "totp-user", Password: "password", AffCode: "totp01"}
+	require.NoError(t, DB.Create(&user).Error)
+	require.NoError(t, DB.Create(&TwoFA{UserId: user.Id, Secret: totpTestSecret, IsEnabled: true}).Error)
+	return func() *TwoFA {
+		twoFA, err := GetTwoFAByUserId(user.Id)
+		require.NoError(t, err)
+		require.NotNil(t, twoFA)
+		return twoFA
+	}
+}
+
+func requireTOTP(t *testing.T, twoFA *TwoFA, code string, want bool) {
+	t.Helper()
+	valid, err := twoFA.ValidateTOTPAndUpdateUsage(code)
+	require.NoError(t, err)
+	require.Equal(t, want, valid)
+}
+
+func TestTOTPCodeCanOnlySucceedOnceConcurrently(t *testing.T) {
+	load := createTOTPTestUser(t)
+	code := totpTestCode(t, 0)
+	const attempts = 8
+	var wins atomic.Int32
+	var wg sync.WaitGroup
+	for range attempts {
+		// Every request holds a snapshot taken before any of them succeeds.
+		twoFA := load()
+		wg.Go(func() {
+			valid, err := twoFA.ValidateTOTPAndUpdateUsage(code)
+			assert.NoError(t, err)
+			if valid {
+				wins.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	require.EqualValues(t, 1, wins.Load())
+	require.Zero(t, load().FailedAttempts, "a correct code that was already used is not a wrong guess")
+	require.NotNil(t, load().LastUsedAt)
+}
+
+func TestTOTPAcceptsAdjacentStepsOnlyMovingForward(t *testing.T) {
+	load := createTOTPTestUser(t)
+	previous, current, next := totpTestCode(t, -1), totpTestCode(t, 0), totpTestCode(t, 1)
+	requireTOTP(t, load(), previous, true)
+	requireTOTP(t, load(), previous, false)
+	requireTOTP(t, load(), next, true)
+	requireTOTP(t, load(), current, false)
+	requireTOTP(t, load(), next, false)
+	requireTOTP(t, load(), totpTestCode(t, 3), false)
+	require.Equal(t, 1, load().FailedAttempts, "only the code outside the window is a wrong guess")
+}
+
+func TestUsedTOTPCodeStaysUsedAfterOtherUpdates(t *testing.T) {
+	load := createTOTPTestUser(t)
+	code := totpTestCode(t, 0)
+	const backupCode = "ABCD-1234"
+	stale := load()
+	require.NoError(t, CreateBackupCodes(stale.UserId, []string{backupCode}))
+	requireTOTP(t, load(), code, true)
+
+	require.NoError(t, stale.IncrementFailedAttempts())
+	valid, err := stale.ValidateBackupCodeAndUpdateUsage(backupCode)
+	require.NoError(t, err)
+	require.True(t, valid)
+	require.Zero(t, load().FailedAttempts, "a backup code still clears the failure count")
+	requireTOTP(t, load(), code, false)
+}
+
+// A snapshot read before the account was locked or 2FA was removed cannot sign in.
+func TestTOTPRechecksCurrentStateWhenConsumed(t *testing.T) {
+	for name, change := range map[string]map[string]any{
+		"locked":         {"locked_until": time.Now().Add(time.Minute)},
+		"disabled":       {"is_enabled": false},
+		"secret changed": {"secret": "KRSXG5CTMVRXEZLU"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			load := createTOTPTestUser(t)
+			stale := load()
+			require.NoError(t, DB.Model(&TwoFA{}).Where("id = ?", stale.Id).Updates(change).Error)
+			requireTOTP(t, stale, totpTestCode(t, 0), false)
+		})
+	}
 }

@@ -5,6 +5,7 @@ export type TopupRecord = {
   amount: number
   money: number
   payment_method?: string
+  payment_provider?: string
   status: string
   create_time: number
   // Optional fields the backend may or may not include

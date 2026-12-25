@@ -23,6 +23,9 @@ type ProductionPrepared struct {
 	Input         map[string]any
 	Descriptor    host.Descriptor
 	Facts         map[string]any
+	// source is the stored source Handle was compiled from (eflow); it is
+	// written with the accepted task.
+	source model.TaskPluginSourceSnapshot
 }
 
 func (m *Manager) CheckProductionEnabled(ctx context.Context, channelID int) error {
@@ -110,10 +113,14 @@ func (m *Manager) PrepareProductionSubmit(ctx context.Context, channelID int, in
 	if err := model.CheckTaskPluginEnabled(state, identity); err != nil {
 		return nil, err
 	}
-	handle, current, ok := m.ProductionHandle(channelID)
-	if !ok || current != binding {
+	entry := m.view.Load().production[channelID]
+	if entry == nil || entry.binding != binding {
+		if stale := m.view.Load().staleFor(channelID); stale != nil && stale.binding == binding {
+			return nil, ErrBindingStale
+		}
 		return nil, model.ErrTaskPluginDisabled
 	}
+	handle := entry.handle
 	upstream := stringValue(input["upstreamModel"])
 	name, declared, targetErr := declaredPricingTarget(handle, upstream, nil)
 	if targetErr != nil {
@@ -140,7 +147,7 @@ func (m *Manager) PrepareProductionSubmit(ctx context.Context, channelID int, in
 	if err != nil {
 		return nil, ErrTaskQueryHook
 	}
-	return &ProductionPrepared{manager: m, Handle: handle, Identity: handle.Identity(), Binding: binding, UpstreamModel: name, Input: cloneJSONMap(input), Descriptor: descriptor}, nil
+	return &ProductionPrepared{manager: m, Handle: handle, Identity: handle.Identity(), Binding: binding, UpstreamModel: name, Input: cloneJSONMap(input), Descriptor: descriptor, source: entry.source}, nil
 }
 
 func boundModelName(models []string, name string) (string, bool) {
@@ -194,11 +201,15 @@ func cloneJSONMap(input map[string]any) map[string]any {
 
 func stringValue(v any) string { s, _ := v.(string); return s }
 
+// ProductionBindingRequest pins a channel to one source. eflow: there is no
+// built-in/uploaded distinction; source_hash names any stored, embedded or
+// uploaded source of the key, version alone resolves the embedded or uploaded
+// source with that version (ambiguity requires the hash).
 type ProductionBindingRequest struct {
-	Key     string `json:"key"`
-	Version string `json:"version"`
-	Factory bool   `json:"factory"`
-	Enabled bool   `json:"enabled"`
+	Key        string `json:"key"`
+	Version    string `json:"version,omitempty"`
+	SourceHash string `json:"source_hash,omitempty"`
+	Enabled    bool   `json:"enabled"`
 }
 
 func (r *ProductionBindingRequest) UnmarshalJSON(data []byte) error {
@@ -214,34 +225,24 @@ func (r *ProductionBindingRequest) UnmarshalJSON(data []byte) error {
 }
 
 func (m *Manager) BindProduction(ctx context.Context, channelID int, req ProductionBindingRequest) error {
-	if channelID <= 0 || model.TaskPluginChannelType(req.Key) == 0 || req.Version == "" {
-		return errors.New("production binding requires a supported provider, channel and version")
+	if channelID <= 0 || model.TaskPluginChannelType(req.Key) == 0 || req.Version == "" && req.SourceHash == "" {
+		return errors.New("production binding requires a supported provider, channel and version or source_hash")
 	}
 	return m.update(ctx, func(s *model.TaskPluginSnapshot) error {
-		b := model.TaskPluginProductionBinding{ChannelID: channelID, Key: req.Key, Version: req.Version, Factory: req.Factory, Enabled: req.Enabled}
-		var source string
-		if req.Factory {
-			source = m.factories[req.Key]
-		} else {
-			for _, p := range s.Plugins {
-				if p.Key == req.Key && p.Version == req.Version {
-					source = p.Source
-					b.SourceHash = p.SourceHash
-					break
-				}
-			}
-		}
-		if source == "" {
-			return ErrNotFound
-		}
-		h, err := host.Compile(source)
+		source, err := m.resolveBindingSource(ctx, s, req.Key, req.Version, req.SourceHash)
 		if err != nil {
 			return err
 		}
-		if h.Identity().Version != req.Version {
+		// The source must run on this host before anyone is bound to it.
+		h, err := compileHandle(source.Source)
+		if err != nil {
+			return err
+		}
+		if h.Identity() != (host.Identity{Key: req.Key, Version: source.Version, SourceHash: source.SourceHash}) {
 			return ErrNotFound
 		}
-		b.SourceHash = h.Identity().SourceHash
+		b := model.TaskPluginProductionBinding{ChannelID: channelID, Key: req.Key, Version: source.Version, SourceHash: source.SourceHash, Enabled: req.Enabled,
+			Factory: legacyFactory(*s, req.Key, source.Version, source.SourceHash)}
 		for i, old := range s.Production {
 			if old.ChannelID == channelID {
 				s.Production[i] = b
@@ -268,12 +269,42 @@ func (m *Manager) UnbindProduction(ctx context.Context, channelID int) error {
 	})
 }
 
-func (m *Manager) ProductionBindings(ctx context.Context) ([]model.TaskPluginProductionBinding, error) {
+// ProductionBindings reads every binding with what this node knows about it:
+// whether its hash is stored, the embedded plugin of the same key and the
+// state this node applies. A binding this node has not refreshed to yet is
+// reported as "not_applied".
+func (m *Manager) ProductionBindings(ctx context.Context) ([]BindingStatus, error) {
 	s, err := m.read(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return append([]model.TaskPluginProductionBinding(nil), s.Production...), nil
+	stored := map[string]model.TaskPluginSourceSnapshot{}
+	if store, ok := m.store.(SourceStore); ok && len(s.Production) > 0 {
+		hashes := make([]string, 0, len(s.Production))
+		for _, b := range s.Production {
+			hashes = append(hashes, b.SourceHash)
+		}
+		if stored, err = store.ReadTaskPluginSources(ctx, hashes); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		}
+	}
+	out := m.bindingStatuses(s, stored)
+	v := m.view.Load()
+	for i := range out {
+		b := s.Production[i]
+		switch {
+		case v.production[b.ChannelID] != nil && v.production[b.ChannelID].binding == b:
+			out[i].State = "running"
+		case v.stale[b.ChannelID] != nil && v.stale[b.ChannelID].binding == b:
+			out[i].State, out[i].Reason = "stale", v.stale[b.ChannelID].reason
+			out[i].Hint = staleHint(out[i].Reason)
+		case v.revision == s.Revision:
+			out[i].State = "paused"
+		default:
+			out[i].State = "not_applied"
+		}
+	}
+	return out, nil
 }
 
 func (m *Manager) ProductionHandle(channelID int) (*host.Handle, model.TaskPluginProductionBinding, bool) {

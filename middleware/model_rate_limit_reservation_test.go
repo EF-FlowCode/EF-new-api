@@ -11,6 +11,7 @@ import (
 
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
+	"eflow.local/new-api/i18n"
 	relaycommon "eflow.local/new-api/relay/common"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
@@ -195,6 +196,7 @@ func TestModelSuccessLimitRetryUsesFinalAttempt(t *testing.T) {
 // 无 Redis 时内存限流与 Redis 限流给出同样的拒绝：OpenAI 错误体写明撞到的是
 // 总次数还是成功次数限制，而不是空的 429。
 func TestModelRateLimitRejectionsExplainLimit(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	for _, backend := range []string{"memory", "redis"} {
 		for _, tc := range []struct {
 			name           string
@@ -214,7 +216,10 @@ func TestModelRateLimitRejectionsExplainLimit(t *testing.T) {
 				require.Equal(t, http.StatusOK, doModelLimitRequest(router))
 
 				w := httptest.NewRecorder()
-				router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+				// 错误按读者语言返回：中文读者拿到中文原文。
+				req := httptest.NewRequest(http.MethodGet, "/", nil)
+				req.Header.Set("Accept-Language", "zh-CN")
+				router.ServeHTTP(w, req)
 				require.Equal(t, http.StatusTooManyRequests, w.Code)
 				want, err := common.Marshal(gin.H{"error": gin.H{
 					"message": common.MessageWithRequestId(tc.want, "req-limited"),

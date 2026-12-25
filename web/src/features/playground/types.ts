@@ -40,6 +40,9 @@ export interface MessageVersion {
   content: string
   // 非当前版本的回答状态（耗时、思考过程等），切换回来时恢复
   state?: MessageAnswerState
+  // 回答版本：它回答的是上一条用户消息的哪个版本。编辑并重发会给用户消息加一个
+  // 新版本，切换回答版本时用户消息跟着切到对应的问题（分支）。旧数据没有此字段
+  parentId?: string
 }
 
 export interface Message {

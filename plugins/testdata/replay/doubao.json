@@ -1,0 +1,49 @@
+{
+  "cases": [
+    {
+      "name": "Seedance 2.0 text-to-video 720p 5s, succeeded with Ark usage",
+      "model": "doubao-seedance-2-0-260128",
+      "input": {"requestBody": {"model": "doubao-seedance-2-0-260128", "prompt": "a fox in snow", "duration": 5, "metadata": {"resolution": "720p", "content": [{"type": "text", "text": "a fox in snow"}]}}},
+      "task": {"id": "cgt-replay-1", "model": "doubao-seedance-2-0-260128", "status": "succeeded", "content": {"video_url": "https://ark.example/v.mp4", "resolution": "720p"}, "usage": {"completion_tokens": 108900, "total_tokens": 108900}}
+    },
+    {
+      "name": "Seedance 2.0 reference video 1080p 10s (video_input ratio)",
+      "model": "doubao-seedance-2-0-260128",
+      "input": {"requestBody": {"model": "doubao-seedance-2-0-260128", "prompt": "same shot", "duration": 10, "metadata": {"resolution": "1080p", "content": [{"type": "text", "text": "same shot"}, {"type": "video_url", "video_url": {"url": "https://example.com/in.mp4"}, "role": "reference_video"}]}}},
+      "task": {"id": "cgt-replay-2", "status": "succeeded", "content": {"video_url": "https://ark.example/v2.mp4", "resolution": "1080p"}, "usage": {"completion_tokens": 0, "total_tokens": 486000}}
+    },
+    {
+      "name": "Seedance 2.0 fast default duration and resolution estimate",
+      "model": "doubao-seedance-2-0-fast-260128",
+      "input": {"requestBody": {"model": "doubao-seedance-2-0-fast-260128", "prompt": "city at night"}},
+      "task": {"id": "cgt-replay-3", "status": "running"}
+    },
+    {
+      "name": "Seedance 1.0 lite i2v 480p by frames",
+      "model": "doubao-seedance-1-0-lite-i2v",
+      "input": {"requestBody": {"model": "doubao-seedance-1-0-lite-i2v", "prompt": "wave", "metadata": {"frames": 121, "resolution": "480p"}}},
+      "task": {"id": "cgt-replay-4", "status": "succeeded", "content": {"video_url": "https://ark.example/v4.mp4"}, "usage": {"completion_tokens": 48038, "total_tokens": 48038}}
+    },
+    {
+      "name": "Ark-compatible reseller model through \"*\" needs integer duration and resolution",
+      "model": "seedance-2.5",
+      "input": {"requestBody": {"model": "seedance-2.5", "prompt": "mountain", "duration": 8, "metadata": {"resolution": "1080p"}}},
+      "task": {"id": "cgt-replay-5", "status": "succeeded", "content": {"video_url": "https://ark.example/v5.mp4", "resolution": "1080p"}, "usage": {"completion_tokens": 388800, "total_tokens": 388800}}
+    },
+    {
+      "name": "Reseller model without duration is refused before submission",
+      "model": "seedance-2.5",
+      "input": {"requestBody": {"model": "seedance-2.5", "prompt": "mountain", "metadata": {"resolution": "720p"}}}
+    },
+    {
+      "name": "Provider failure keeps its reason",
+      "model": "doubao-seedance-2-0-260128",
+      "task": {"id": "cgt-replay-6", "status": "failed", "error": {"code": "OutputVideoSensitiveContentDetected", "message": "The request failed because the output video may contain sensitive information."}}
+    },
+    {
+      "name": "Unknown provider status is never success",
+      "model": "doubao-seedance-2-0-260128",
+      "task": {"id": "cgt-replay-7", "status": "paused"}
+    }
+  ]
+}

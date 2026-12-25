@@ -22,11 +22,12 @@ import (
 	"gorm.io/gorm"
 )
 
-// 导出产物基线。固定数据集经同步导出 handler 生成 ZIP，逐文件核对字节数与 SHA-256。
+// 导出产物基线。固定数据集经同步导出 handler 生成 ZIP，逐文件核对四份 CSV 的字节数与 SHA-256。
 //
-// 基线值由「一次 Find 取回全部行 + [][]string 拼表」的旧实现生成（提交时原样记录），
-// 之后对导出读取与写出方式的任何改动都必须保持这些值不变：文件名、列顺序、行顺序、
-// 数字格式、汇总数值只要有一处不同，哈希就会变。
+// 基线值在 2026-12-06 导出改成四份 CSV（计费过程、充值明细、对账汇总、价格说明）时重新记录；
+// 分批读取与一次取回全部行的结果逐字节相同由 log_export_stream_test.go 核对。之后对导出读取与
+// 写出方式的任何改动都必须保持这些值不变：文件名、列顺序、行顺序、数字格式、汇总数值只要有一处
+// 不同，哈希就会变。
 
 const (
 	logExportFixtureUser  = 7001
@@ -104,8 +105,26 @@ func logExportFixtureRow(i int) model.Log {
 		ChannelId:        i%7 + 1,
 		TokenId:          i%5 + 1,
 		RequestId:        requestID,
-		Other:            fmt.Sprintf(`{"admin_info":{"use_channel":[%d]},"model_ratio":1.5,"n":%d}`, i%7+1, i),
+		Other:            logExportFixtureOtherJSON(i),
 	}
+}
+
+// logExportFixtureOtherJSON 给日志配不同形态的 other：只有模型倍率的旧日志、带补全 / 缓存 / 分组倍率的旧日志、
+// 带结算明细 billing_breakdown 与会话指纹的新日志；都带管理员字段（导出不能输出）。
+func logExportFixtureOtherJSON(i int) string {
+	switch i % 3 {
+	case 1:
+		return fmt.Sprintf(`{"admin_info":{"use_channel":[%d],"channel_affinity":{"rule_name":"r","key_source":"gjson","key_path":"prompt_cache_key","key_fp":"fp%06d"}},"model_ratio":1.25,"completion_ratio":8,"cache_tokens":%d,"cache_ratio":0.1,"group_ratio":0.5,"user_group_ratio":-1,"n":%d}`, i%7+1, i%1000, i%500, i)
+	case 2:
+		p := (i * 37) % 100000
+		quota := (i * 7717) % 3000000
+		if i%17 == 0 {
+			quota = 0
+		}
+		return fmt.Sprintf(`{"admin_info":{"use_channel":[%d]},"billing_breakdown":{"v":1,"mode":"ratio","model_ratio":1,"items":[{"key":"p","label":"Input","qty":%d,"unit":"tokens","price":2,"per":1000000,"ratio":1,"amount":%g}],"subtotal":%g,"group_ratio":1,"total":%g,"quota_per_unit":500000,"quota":%d,"session":{"fp":"bd%06d","source":"会话 ID"}},"n":%d}`,
+			i%7+1, p, float64(p)*2/1e6, float64(p)*2/1e6, float64(p)*2/1e6, quota, i%1000, i)
+	}
+	return fmt.Sprintf(`{"admin_info":{"use_channel":[%d]},"model_ratio":1.5,"n":%d}`, i%7+1, i)
 }
 
 // logExportFixtureReceipt 给部分日志配返还凭证：正常返还、返还额大于消费额、
@@ -132,11 +151,11 @@ func logExportFixtureReceipt(row model.Log) (model.UsageRefundReceipt, bool) {
 	return receipt, true
 }
 
-// useLogExportFixture 建隔离库并灌入 n 条固定日志（含别的用户的行）及返还凭证。
+// useLogExportFixture 建隔离库并灌入 n 条固定日志（含别的用户的行）、返还凭证与几笔支付订单。
 func useLogExportFixture(t *testing.T, n int) *gorm.DB {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	db := testdb.OpenMySQL8(t, &model.Log{}, &model.UsageRefundReceipt{})
+	db := testdb.OpenMySQL8(t, &model.Log{}, &model.UsageRefundReceipt{}, &model.TopUp{}, &model.Redemption{}, &model.User{})
 	oldDB, oldLogDB := model.DB, model.LOG_DB
 	oldLocal := time.Local
 	oldUnit := common.GetQuotaPerUnit()
@@ -164,6 +183,12 @@ func useLogExportFixture(t *testing.T, n int) *gorm.DB {
 	if len(receipts) > 0 {
 		require.NoError(t, db.CreateInBatches(&receipts, 2000).Error)
 	}
+	require.NoError(t, db.Create(&[]model.TopUp{
+		{UserId: logExportFixtureUser, Amount: 50, Money: 50, TradeNo: "fixture-1", PaymentMethod: "alipay", CreateTime: logExportFixtureBase + 10, CompleteTime: logExportFixtureBase + 11, Status: common.TopUpStatusSuccess},
+		{UserId: logExportFixtureUser, Amount: 20, Money: 20, TradeNo: "fixture-2", PaymentMethod: "wxpay", CreateTime: logExportFixtureBase + 3000, CompleteTime: logExportFixtureBase + 3001, Status: common.TopUpStatusSuccess},
+		{UserId: logExportFixtureUser, Amount: 30, Money: 30, TradeNo: "fixture-pending", PaymentMethod: "alipay", CreateTime: logExportFixtureBase + 20, Status: common.TopUpStatusPending},
+		{UserId: logExportFixtureOther, Amount: 40, Money: 40, TradeNo: "fixture-other", PaymentMethod: "alipay", CreateTime: logExportFixtureBase + 30, CompleteTime: logExportFixtureBase + 31, Status: common.TopUpStatusSuccess},
+	}).Error)
 	return db
 }
 
@@ -204,12 +229,15 @@ func runSyncLogExport(t *testing.T, filter model.UserLogExportFilter) *httptest.
 	return w
 }
 
-type logExportGolden struct {
-	detailBytes   int
-	detailSHA256  string
-	summaryBytes  int
-	summarySHA256 string
+type logExportGoldenFile struct {
+	bytes  int
+	sha256 string
 }
+
+// logExportGolden 是四份 CSV 的字节数与 SHA-256，顺序：使用明细、充值明细、对账汇总、价格说明。
+type logExportGolden [4]logExportGoldenFile
+
+var logExportEntryNames = []string{"使用明细.csv", "充值明细.csv", "对账汇总.csv", "价格说明.csv"}
 
 func requireLogExportGolden(t *testing.T, w *httptest.ResponseRecorder, want logExportGolden) []exportZipEntry {
 	t.Helper()
@@ -218,19 +246,18 @@ func requireLogExportGolden(t *testing.T, w *httptest.ResponseRecorder, want log
 	require.Equal(t, strconv.Itoa(w.Body.Len()), w.Header().Get("Content-Length"))
 
 	entries := readExportZipEntries(t, w.Body.Bytes())
-	require.Len(t, entries, 2)
-	require.Equal(t, "使用明细.csv", entries[0].name)
-	require.Equal(t, "消费汇总.csv", entries[1].name)
-	got := logExportGolden{
-		detailBytes:   len(entries[0].data),
-		detailSHA256:  sha256Hex(entries[0].data),
-		summaryBytes:  len(entries[1].data),
-		summarySHA256: sha256Hex(entries[1].data),
+	require.Len(t, entries, 4)
+	var got logExportGolden
+	for i, e := range entries {
+		require.Equal(t, logExportEntryNames[i], e.name)
+		got[i] = logExportGoldenFile{bytes: len(e.data), sha256: sha256Hex(e.data)}
 	}
 	require.Equal(t, want, got, "export output differs from the recorded baseline: %#v", got)
 	return entries
 }
 
+// 基线说明：2026-12-06 导出改为四份 CSV（计费过程、充值明细、对账、价格说明）时重新记录。
+// 之后对导出读取与写出方式的任何改动都必须保持这些值不变。
 func TestUserLogsExportMatchesRecordedBaselineMySQL(t *testing.T) {
 	// 112000 行里约 101800 行属于被导出的用户，超过同步导出的 10 万行上限。
 	useLogExportFixture(t, 112000)
@@ -242,13 +269,15 @@ func TestUserLogsExportMatchesRecordedBaselineMySQL(t *testing.T) {
 			EndTimestamp:   logExportFixtureBase + 1999,
 		})
 		entries := requireLogExportGolden(t, w, logExportGolden{
-			detailBytes:   3551805,
-			detailSHA256:  "c9bdfd8baf5bfd55d5638c394f66350350c3af25904e717de26887171a2bade9",
-			summaryBytes:  882,
-			summarySHA256: "ad5536c56aeda153724e0dec3ccc00b17f49efcd73c1c06df7283ebb7e808917",
+			{bytes: 12996020, sha256: "4b3199f10f928fae05998fc7d36e8dbd13b236540ff49b4cebae4b69361a2c07"},
+			{bytes: 190, sha256: "32d9bf850a0912d862769d0d97f385a8438281c862d7fa3bf0de8054905ef978"},
+			{bytes: 2039, sha256: "47d7544e29ab6455c5c5c4e5be5a4c78996b34aa32aa2b522dd55e2f6e96deff"},
+			{bytes: 9284, sha256: "236f23f140114dfe5d742517c363929a88d4d7dc1909aa0926868a3cb152ca6f"},
 		})
 		require.Equal(t, `attachment; filename="usage-logs-7001-20260101-20260101.zip"`, w.Header().Get("Content-Disposition"))
-		require.NotContains(t, string(entries[1].data), "单次上限")
+		require.NotContains(t, string(entries[2].data), "单次上限")
+		require.Contains(t, string(entries[1].data), "fixture-1")
+		require.NotContains(t, string(entries[1].data), "fixture-2")
 		detail := readExportCSV(t, mustZipReader(t, w.Body.Bytes()), "使用明细.csv")
 		// 表头 + 34435 条记录，其中约 2.5 万条落在同一秒内。
 		require.Len(t, detail, 34436)
@@ -261,15 +290,15 @@ func TestUserLogsExportMatchesRecordedBaselineMySQL(t *testing.T) {
 			EndTimestamp:   logExportFixtureBase + logExportFixtureSpread,
 		})
 		entries := requireLogExportGolden(t, w, logExportGolden{
-			detailBytes:   10325976,
-			detailSHA256:  "fe4a6f77e2b888745cfef7ecf914d48ab86ce7c9d64edfd3e4ad27aa67df2b2b",
-			summaryBytes:  1018,
-			summarySHA256: "f8771f49a3d8f8e6138fd0f90cf6d1c986f3e0f1d9be454e993d2c0f6d7ae430",
+			{bytes: 37722774, sha256: "a04969e5d967e8ce38e880b7b1cfd140ebee618390bb545ce008aa5027d4cfac"},
+			{bytes: 269, sha256: "11c88cc9274fd4b2cf53e87ee5bb76edb1ed1dcbaea226ec8ac1a4431573feef"},
+			{bytes: 2193, sha256: "1cf27db9a32cfd70fb402191153f242b6669b81088f299f5e7085388ae55a6e8"},
+			{bytes: 9708, sha256: "8cbdd56959703f0f5adf689c8f5ed5fe6dbdcc987ad22f238963d23c6d4cc6ad"},
 		})
 		// 表头 + 10 万条记录（模型名里有换行，按 CSV 记录数而不是按行数核对）。
 		detail := readExportCSV(t, mustZipReader(t, w.Body.Bytes()), "使用明细.csv")
 		require.Len(t, detail, 100001)
-		require.Contains(t, string(entries[1].data), "注：导出已达单次上限 100000 条，仅含时间最早的部分，请缩小时间范围分批导出")
+		require.Contains(t, string(entries[2].data), "注：导出已达单次上限 100000 条，仅含时间最早的部分，请缩小时间范围分批导出")
 	})
 }
 

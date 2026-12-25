@@ -53,10 +53,12 @@ func sweepTimedOutTasks(ctx context.Context) {
 		}
 
 		finalQuota := task.Quota
+		reasonPart := common.NewMessage("Task timed out (legacy task from the old system, not refunded; contact the administrator)")
 		if !isLegacy {
 			finalQuota = 0
+			reasonPart = common.NewMessage("Task timed out ({{minutes}} minutes)", map[string]any{"minutes": timeoutMinutes})
 		}
-		won, err := FinalizeTaskWithBilling(ctx, task, oldStatus, finalQuota, task.FailReason)
+		won, err := FinalizeTaskWithBilling(ctx, task, oldStatus, finalQuota, task.FailReason, reasonPart)
 		if err != nil {
 			logger.LogError(ctx, fmt.Sprintf("sweepTimedOutTasks CAS update error for task %s: %v", task.TaskID, err))
 			continue
@@ -335,20 +337,29 @@ func applyPluginTaskResult(ctx context.Context, task *model.Task, taskResult *re
 	if isDone && snap.Status != task.Status {
 		finalQuota := quota
 		reason := "任务完成，无差额调整"
+		// 失败原因可能是上游原文，没有结构化版本。
+		var reasonParts []*common.Message
 		if task.Status == model.TaskStatusFailure {
 			finalQuota = 0
 			reason = task.FailReason
-		} else if bc := task.PrivateData.BillingContext; bc == nil || !bc.PerCallBilling {
-			if calculated, ok := calculateTaskQuotaByTokens(task, taskResult.TotalTokens); ok {
-				finalQuota = calculated
-				reason = fmt.Sprintf("token重算：tokens=%d", taskResult.TotalTokens)
+		} else {
+			reasonParts = []*common.Message{common.NewMessage("Task completed; no difference to settle")}
+			if bc := task.PrivateData.BillingContext; bc == nil || !bc.PerCallBilling {
+				if calculated, ok := calculateTaskQuotaByTokens(task, taskResult.TotalTokens); ok {
+					finalQuota = calculated
+					reason = fmt.Sprintf("token重算：tokens=%d", taskResult.TotalTokens)
+					reasonParts = []*common.Message{common.NewMessage("Recalculated from tokens: tokens={{tokens}}", map[string]any{"tokens": taskResult.TotalTokens})}
+				}
 			}
 		}
-		won, err := FinalizeTaskWithBilling(ctx, task, snap.Status, finalQuota, reason)
+		won, err := FinalizeTaskWithBilling(ctx, task, snap.Status, finalQuota, reason, reasonParts...)
 		if err != nil {
 			return fmt.Errorf("finalize task %s with billing: %w", task.TaskID, err)
 		} else if !won {
 			logger.LogWarn(ctx, fmt.Sprintf("Task %s already transitioned by another process, skip billing", task.TaskID))
+		} else if task.Status == model.TaskStatusSuccess {
+			// eflow: 成功即后台把成片拉到本机缓存，下载时直接从本机发送
+			PrefetchTaskContent(task)
 		}
 	} else if !snap.Equal(task.Snapshot()) {
 		if _, err := task.UpdateWithStatus(snap.Status); err != nil {

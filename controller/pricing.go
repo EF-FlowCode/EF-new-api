@@ -2,6 +2,8 @@ package controller
 
 import (
 	"maps"
+	"net/http"
+	"strconv"
 	"strings"
 
 	"eflow.local/new-api/common"
@@ -23,18 +25,15 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 
 	filtered := make([]model.Pricing, 0, len(pricing))
 	for _, item := range pricing {
-		if common.StringsContains(item.EnableGroup, "all") {
-			filtered = append(filtered, item)
-			continue
-		}
 		// eflow: 不仅决定模型是否展示，还要把 EnableGroup 裁剪成用户实际可用
 		// 分组的交集，避免隐藏/无权限分组名经由 enable_groups 泄露到模型广场
 		// 卡片（前端 model-card 直接读该字段；分组下拉/详情用 usable_group 取
-		// 交集本身安全，此处对齐三者）。item 是 range 拷贝，重新赋值 slice 头不
+		// 交集本身安全，此处对齐三者）。含 all 的模型保留 all 本身，其余分组同样
+		// 只留可用的（上游 8542c9d64）。item 是 range 拷贝，重新赋值 slice 头不
 		// 会污染 GetPricing 的共享缓存。
 		visibleGroups := make([]string, 0, len(item.EnableGroup))
 		for _, group := range item.EnableGroup {
-			if _, ok := usableGroup[group]; ok {
+			if _, ok := usableGroup[group]; ok || group == "all" {
 				visibleGroups = append(visibleGroups, group)
 			}
 		}
@@ -42,6 +41,16 @@ func filterPricingByUsableGroups(pricing []model.Pricing, usableGroup map[string
 			continue
 		}
 		item.EnableGroup = visibleGroups
+		if item.Knowledge != nil {
+			knowledge := *item.Knowledge
+			knowledge.BatchGroups = nil
+			for _, group := range item.Knowledge.BatchGroups {
+				if _, ok := usableGroup[group]; ok {
+					knowledge.BatchGroups = append(knowledge.BatchGroups, group)
+				}
+			}
+			item.Knowledge = &knowledge
+		}
 		filtered = append(filtered, item)
 	}
 	return filtered
@@ -109,6 +118,12 @@ func GetPricing(c *gin.Context) {
 		}
 	}
 
+	autoGroups := make([]string, 0)
+	for _, name := range service.GetUserAutoGroup(group, additionalTiers) {
+		if _, ok := usableGroup[name]; ok {
+			autoGroups = append(autoGroups, name)
+		}
+	}
 	c.JSON(200, gin.H{
 		"success":                  true,
 		"data":                     pricing,
@@ -117,31 +132,74 @@ func GetPricing(c *gin.Context) {
 		"usable_group":             usableGroup,
 		"supported_endpoint":       model.GetSupportedEndpointMap(),
 		"group_endpoint_overrides": groupEndpointOverrides,
-		"auto_groups":              service.GetUserAutoGroup(group, additionalTiers),
-		"pricing_version":          "a42d372ccf0b5dd13ecf71203521f9d2",
+		"auto_groups":              autoGroups,
+		// eflow: 只有模型名的先后顺序、没有用量数值；pricing 已按访问者可见分组过滤，
+		// 私有分组的模型不会出现在顺序里（按上游 c27abf362）。
+		"model_order":     service.BuildModelSquareOrder(pricing),
+		"pricing_version": "a42d372ccf0b5dd13ecf71203521f9d2",
 	})
+}
+
+type modelSquareUsage struct {
+	ModelName  string `json:"model_name"`
+	Icon       string `json:"icon,omitempty"`
+	VendorName string `json:"vendor_name,omitempty"`
+	VendorIcon string `json:"vendor_icon,omitempty"`
+	Requests   int64  `json:"requests"`
+	Tokens     int64  `json:"tokens"`
+}
+
+// GetModelSquareUsage lists every model of the model square, whichever group
+// can see it, with its usage for the order preview（按上游 c27abf362）。
+// eflow: 返回全站绝对请求数与 token，路由只给 Root（router 里挂 RootAuth）。
+func GetModelSquareUsage(c *gin.Context) {
+	days := c.DefaultQuery("days", "7")
+	if err := operation_setting.ValidateModelSquareOption("model_square_setting.sort_days", days); err != nil {
+		common.ApiErrorStatus(c, http.StatusBadRequest, err)
+		return
+	}
+	dayCount, _ := strconv.Atoi(days)
+	totals, err := service.GetModelUsageTotals(dayCount)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	usage := make(map[string]model.ModelUsageTotal, len(totals))
+	for _, total := range totals {
+		usage[total.ModelName] = total
+	}
+	pricing := model.GetPricing()
+	vendors := make(map[int]model.PricingVendor)
+	for _, vendor := range model.GetVendors() {
+		vendors[vendor.ID] = vendor
+	}
+	rows := make([]modelSquareUsage, 0, len(pricing))
+	for _, item := range pricing {
+		vendor := vendors[item.VendorID]
+		total := usage[item.ModelName]
+		rows = append(rows, modelSquareUsage{
+			ModelName:  item.ModelName,
+			Icon:       item.Icon,
+			VendorName: vendor.Name,
+			VendorIcon: vendor.Icon,
+			Requests:   total.Requests,
+			Tokens:     total.Tokens,
+		})
+	}
+	common.ApiSuccess(c, rows)
 }
 
 func ResetModelRatio(c *gin.Context) {
 	defaultStr := ratio_setting.DefaultModelRatio2JSONString()
-	err := model.UpdateOption("ModelRatio", defaultStr)
+	err := model.UpdateOptionsByActor(c.GetInt("id"), map[string]string{"ModelRatio": defaultStr}, nil, nil)
 	if err != nil {
-		c.JSON(200, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		common.ApiError(c, err)
 		return
 	}
 	err = ratio_setting.UpdateModelRatioByJSONString(defaultStr)
 	if err != nil {
-		c.JSON(200, gin.H{
-			"success": false,
-			"message": err.Error(),
-		})
+		common.ApiError(c, err)
 		return
 	}
-	c.JSON(200, gin.H{
-		"success": true,
-		"message": "重置模型倍率成功",
-	})
+	common.ApiSuccessT(c, "Model ratios reset", nil)
 }

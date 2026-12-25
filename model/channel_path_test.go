@@ -6,6 +6,7 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
+	"eflow.local/new-api/internal/routingfixture"
 	"eflow.local/new-api/internal/testconfig"
 	"eflow.local/new-api/setting/model_setting"
 	"github.com/stretchr/testify/require"
@@ -13,9 +14,9 @@ import (
 
 func TestChannelSupportsRequestPathForAdvancedCustom(t *testing.T) {
 	settings, err := common.Marshal(dto.ChannelOtherSettings{
-		AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{
-			{IncomingPath: "/v1/chat/completions", UpstreamPath: "/chat", Models: []string{"gpt-test"}},
-		}},
+		ChannelRouting: routingfixture.ProxyTable(
+			dto.AdvancedCustomRoute{IncomingPath: "/v1/chat/completions", UpstreamPath: "/chat", Models: []string{"gpt-test"}},
+		),
 	})
 	require.NoError(t, err)
 	channel := &Channel{Type: constant.ChannelTypeCustom, OtherSettings: string(settings)}
@@ -26,23 +27,27 @@ func TestChannelSupportsRequestPathForAdvancedCustom(t *testing.T) {
 }
 
 func TestChannelSupportsRequestPathKeepsLegacyAndManagementOnlyCustom(t *testing.T) {
-	for _, config := range []*dto.AdvancedCustomConfig{
+	for _, routing := range []*dto.ChannelRouting{
 		nil,
-		{},
-		{Routes: []dto.AdvancedCustomRoute{{IncomingPath: dto.AdvancedCustomModelListPath, UpstreamPath: "/models"}}},
+		routingfixture.ProxyTable(),
+		routingfixture.ProxyTable(dto.AdvancedCustomRoute{IncomingPath: dto.AdvancedCustomModelListPath, UpstreamPath: "/models"}),
 	} {
-		settings, err := common.Marshal(dto.ChannelOtherSettings{AdvancedCustom: config})
+		settings, err := common.Marshal(dto.ChannelOtherSettings{ChannelRouting: routing})
 		require.NoError(t, err)
 		channel := &Channel{Type: constant.ChannelTypeCustom, OtherSettings: string(settings)}
 		require.True(t, ChannelSupportsRequestPath(channel, "/v1/chat/completions", "any-model"))
 	}
+	// A retired advanced_custom with relay routes no longer restricts a
+	// Custom channel without a stored table (phase 8).
+	retired := &Channel{Type: constant.ChannelTypeCustom, OtherSettings: `{"advanced_custom":{"advanced_routes":[{"incoming_path":"/v1/responses","upstream_path":"/r","converter":"none"}]}}`}
+	require.True(t, ChannelSupportsRequestPath(retired, "/v1/chat/completions", "any-model"))
 }
 
 func TestChannelSupportsRequestPathNormalizesPlaygroundPathAndQuery(t *testing.T) {
 	settings, err := common.Marshal(dto.ChannelOtherSettings{
-		AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{
-			{IncomingPath: "/v1/chat/completions", UpstreamPath: "/chat", Models: []string{"gpt-test"}},
-		}},
+		ChannelRouting: routingfixture.ProxyTable(
+			dto.AdvancedCustomRoute{IncomingPath: "/v1/chat/completions", UpstreamPath: "/chat", Models: []string{"gpt-test"}},
+		),
 	})
 	require.NoError(t, err)
 	channel := &Channel{Type: constant.ChannelTypeCustom, OtherSettings: string(settings)}
@@ -52,26 +57,22 @@ func TestChannelSupportsRequestPathNormalizesPlaygroundPathAndQuery(t *testing.T
 }
 
 func TestChannelSupportsRequestPathIgnoresAdvancedSettingsOnOtherTypes(t *testing.T) {
-	settings, err := common.Marshal(dto.ChannelOtherSettings{
-		AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{
-			{IncomingPath: "/v1/chat/completions", UpstreamPath: "/chat", Models: []string{"gpt-test"}},
-		}},
-	})
-	require.NoError(t, err)
-	channel := &Channel{Type: constant.ChannelTypeOpenAI, OtherSettings: string(settings)}
+	channel := &Channel{Type: constant.ChannelTypeOpenAI, OtherSettings: `{"advanced_custom":{"advanced_routes":[{"incoming_path":"/v1/chat/completions","upstream_path":"/chat","models":["gpt-test"]}]}}`}
 	require.True(t, ChannelSupportsRequestPath(channel, "/v1/responses", "gpt-test"))
 }
 
-func TestChannelSupportsRequestPathUsesOptionalEndpointAllowList(t *testing.T) {
-	settings, err := common.Marshal(dto.ChannelOtherSettings{
-		SupportedEndpointTypes: []string{"openai", "openai-response"},
-	})
-	require.NoError(t, err)
-	channel := &Channel{Type: constant.ChannelTypeAnthropic, OtherSettings: string(settings)}
+// The per-channel endpoint allow-list was removed; a leftover key in stored
+// settings must neither break parsing nor restrict routing.
+func TestChannelSupportsRequestPathIgnoresLegacyEndpointAllowList(t *testing.T) {
+	channel := &Channel{
+		Type:          constant.ChannelTypeAnthropic,
+		OtherSettings: `{"supported_endpoint_types":["openai-response"],"claude_beta_query":true}`,
+	}
 
+	require.True(t, channel.GetOtherSettings().ClaudeBetaQuery)
 	require.True(t, ChannelSupportsRequestPath(channel, "/v1/chat/completions", "shared-model"))
-	require.True(t, ChannelSupportsRequestPath(channel, "/v1/responses", "shared-model"))
-	require.False(t, ChannelSupportsRequestPath(channel, "/v1/messages", "shared-model"))
+	require.True(t, ChannelSupportsRequestPath(channel, "/v1/messages", "shared-model"))
+	require.False(t, ChannelSupportsRequestPath(channel, "/v1/responses", "shared-model"))
 }
 
 func TestChannelSupportsRequestPathUsesChannelTypeCapability(t *testing.T) {
@@ -89,17 +90,6 @@ func TestChannelSupportsRequestPathUsesChannelTypeCapability(t *testing.T) {
 	openAI := &Channel{Type: constant.ChannelTypeOpenAI}
 	require.True(t, ChannelSupportsRequestPath(openAI, "/v1/responses", "shared-model"))
 	require.True(t, ChannelSupportsRequestPath(anthropic, "/v1/audio/speech", "shared-model"))
-}
-
-func TestChannelSupportsRequestPathOverrideReplacesTypeCapability(t *testing.T) {
-	settings, err := common.Marshal(dto.ChannelOtherSettings{
-		SupportedEndpointTypes: []string{"openai-response"},
-	})
-	require.NoError(t, err)
-	channel := &Channel{Type: constant.ChannelTypeOpenAI, OtherSettings: string(settings)}
-
-	require.True(t, ChannelSupportsRequestPath(channel, "/v1/responses", "shared-model"))
-	require.False(t, ChannelSupportsRequestPath(channel, "/v1/chat/completions", "shared-model"))
 }
 
 func TestChannelSupportsRequestPathFollowsChatToResponsesPolicy(t *testing.T) {
@@ -121,10 +111,9 @@ func TestChannelSupportsRequestPathFollowsChatToResponsesPolicy(t *testing.T) {
 
 func TestChannelSupportsRequestPathKeepsAdvancedCustomRouteSemantics(t *testing.T) {
 	settings, err := common.Marshal(dto.ChannelOtherSettings{
-		SupportedEndpointTypes: []string{"anthropic"},
-		AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{
-			{IncomingPath: "/v1/chat/completions", UpstreamPath: "/chat", Models: []string{"shared-model"}},
-		}},
+		ChannelRouting: routingfixture.ProxyTable(
+			dto.AdvancedCustomRoute{IncomingPath: "/v1/chat/completions", UpstreamPath: "/chat", Models: []string{"shared-model"}},
+		),
 	})
 	require.NoError(t, err)
 	channel := &Channel{Type: constant.ChannelTypeCustom, OtherSettings: string(settings)}
@@ -155,9 +144,9 @@ func TestSelectAbilitiesAtRetryPriorityUsesFilteredPriorityOrder(t *testing.T) {
 }
 
 func TestGetPricingEndpointTypesForAbilityUsesAdvancedCustomRoutes(t *testing.T) {
-	settings, err := common.Marshal(dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{
-		{IncomingPath: "/v1/messages", UpstreamPath: "/messages", Models: []string{"claude-test"}},
-	}}})
+	settings, err := common.Marshal(dto.ChannelOtherSettings{ChannelRouting: routingfixture.ProxyTable(
+		dto.AdvancedCustomRoute{IncomingPath: "/v1/messages", UpstreamPath: "/messages", Models: []string{"claude-test"}},
+	)})
 	require.NoError(t, err)
 	channel := &Channel{Id: 42, Type: constant.ChannelTypeCustom, OtherSettings: string(settings)}
 	endpoints := getPricingEndpointTypesForAbility(

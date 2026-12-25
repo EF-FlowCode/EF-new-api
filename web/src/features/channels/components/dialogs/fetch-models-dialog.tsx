@@ -27,11 +27,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import {
-  fetchModels as fetchModelsPreview,
-  fetchUpstreamModels,
-  updateChannel,
-} from '../../api'
+import { fetchUpstreamModels, updateChannel } from '../../api'
 import {
   categorizeModels,
   channelsQueryKeys,
@@ -39,7 +35,6 @@ import {
   normalizeModelName,
   parseModelsString,
 } from '../../lib'
-import type { FetchModelsPreviewParams } from '../../types'
 import { useChannels } from '../channels-provider'
 
 function normalizeModelNameList(models: readonly string[]): string[] {
@@ -51,24 +46,23 @@ function normalizeModelNameList(models: readonly string[]): string[] {
 type FetchModelsDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
-  onModelsSelected?: (models: string[]) => void
   redirectModels?: string[]
   redirectSourceModels?: string[]
-  previewRequest?: FetchModelsPreviewParams | null
-  formModels?: string[]
 }
 
+/**
+ * Channel list row action: fetch the saved channel's upstream models, pick
+ * and save them to the channel. The editor drawer discovers models inline.
+ */
 export function FetchModelsDialog({
   open,
   onOpenChange,
-  onModelsSelected,
   redirectModels = [],
   redirectSourceModels = [],
-  previewRequest,
-  formModels,
 }: FetchModelsDialogProps) {
   const { t } = useTranslation()
   const { currentRow } = useChannels()
+  const canFetch = !!currentRow
   const queryClient = useQueryClient()
   const [isFetching, setIsFetching] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
@@ -78,8 +72,8 @@ export function FetchModelsDialog({
 
   // Parse existing models
   const existingModels = useMemo(
-    () => formModels ?? parseModelsString(currentRow?.models || ''),
-    [currentRow?.models, formModels]
+    () => parseModelsString(currentRow?.models || ''),
+    [currentRow?.models]
   )
 
   // Categorize models with redirect models
@@ -114,7 +108,7 @@ export function FetchModelsDialog({
   }, [fetchedModelSet, redirectSourceKeysSet, searchKeyword, selectedModels])
 
   useEffect(() => {
-    if (open && currentRow) {
+    if (open && canFetch) {
       handleFetchModels()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -125,9 +119,7 @@ export function FetchModelsDialog({
 
     setIsFetching(true)
     try {
-      const response = previewRequest
-        ? await fetchModelsPreview(previewRequest)
-        : await fetchUpstreamModels(currentRow.id)
+      const response = await fetchUpstreamModels(currentRow.id)
       if (response.success) {
         const list = Array.isArray(response.data) ? response.data : []
         setFetchedModels(list)
@@ -150,15 +142,6 @@ export function FetchModelsDialog({
   const handleSave = async () => {
     if (!currentRow) return
 
-    // If onModelsSelected callback is provided, use it (form filling mode)
-    if (onModelsSelected) {
-      onModelsSelected(selectedModels)
-      toast.success(t('Models filled to form'))
-      onOpenChange(false)
-      return
-    }
-
-    // Otherwise, directly save to API (standalone mode)
     setIsSaving(true)
     try {
       const modelsString = selectedModels.join(',')
@@ -322,7 +305,7 @@ export function FetchModelsDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {!currentRow ? (
+        {!canFetch ? (
           <div className='text-muted-foreground py-8 text-center'>
             {t('No channel selected')}
           </div>

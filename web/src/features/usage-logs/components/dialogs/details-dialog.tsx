@@ -42,17 +42,20 @@ import {
   isViolationFeeLog,
   getFirstResponseTimeColor,
   getResponseTimeColor,
-  buildBillingFormula,
+  getBreakdownPerLabel,
   getImageTokenDetails,
   getReasoningEffortVariant,
-  type BillingFormula,
+  billingItemLabel,
+  resolveBillingProcess,
+  renderLogContent,
+  type BillingProcess,
 } from '../../lib/format'
 import {
   getLogTypeConfig,
   isPerCallBilling,
   isTimingLogType,
 } from '../../lib/utils'
-import type { LogOtherData } from '../../types'
+import type { BillingBreakdownItem, LogOtherData } from '../../types'
 import { ResponseModelDetails } from '../model-badge'
 
 function timingTextColorClass(
@@ -358,11 +361,11 @@ function BillingBreakdown(props: {
 
   if (rows.length === 0) return null
 
-  // eflow: 在主表后面追加独立的「计费过程」区块。详见
-  // lib/format.ts::buildBillingFormula —— 纯前端从 other 字段重建账单项，
-  // 不动 expression engine。null 表示这条日志不适合渲染（per-call /
-  // audio_seconds / duration_seconds / 数据缺失等）。
-  const formula = buildBillingFormula(log, other)
+  // eflow: 在主表后面追加独立的「计费过程」区块。新日志读结算时写入的
+  // billing_breakdown（数据直接来自后端计费代码）；旧日志没有它时按日志里当时
+  // 存下的字段重建成同一种结构（lib/format.ts::resolveBillingProcess），新旧日志
+  // 用同一个组件展示。null 表示这条日志不适合渲染（旧日志的按次 / 按秒 / 数据缺失等）。
+  const process = resolveBillingProcess(log, other)
 
   return (
     <>
@@ -371,61 +374,119 @@ function BillingBreakdown(props: {
           <DetailRow key={idx} label={row.label} value={row.value} mono />
         ))}
       </DetailSection>
-      {formula && <BillingProcessBlock formula={formula} />}
+      {process && <BillingProcessBlock process={process} />}
     </>
   )
 }
 
+const BREAKDOWN_FLAG_LABELS: Record<string, string> = {
+  input_estimated: 'Input tokens were estimated locally',
+  output_estimated: 'Output tokens were estimated locally',
+  no_upstream_usage: 'Upstream returned no usage',
+  stream_interrupted_after_output:
+    'Stream interrupted; billed for delivered content',
+  unitemized: 'No itemized details for this billing method',
+}
+
+const BREAKDOWN_ADJUST_LABELS: Record<string, string> = {
+  min_one: 'Below the minimum charge; billed 1 quota unit',
+  no_usage: 'Upstream returned no usage; not charged',
+  clamped: 'Exceeded the quota limit; billed at the limit',
+}
+
 /**
- * Renders a bill-like cost expansion: one readable line per charged item,
- * followed by the group-ratio application and final monetary amount.
+ * eflow: 计费过程。结算明细与旧日志重建共用这一个组件：逐项「数量 × 单价 = 金额」，
+ * 最后一行按 ((小计 × 倍率) + 附加费用) × 分组倍率 × 参数倍率 = 合计 展开，
+ * 与导出「计费过程」列口径一致。
  */
-function BillingProcessBlock(props: { formula: BillingFormula }) {
+function BillingProcessBlock(props: { process: BillingProcess }) {
   const { t } = useTranslation()
-  const { formula } = props
-  const priceOpts = { digitsLarge: 4, digitsSmall: 6, abbreviate: false }
-  const fmtPrice = (usd: number) => formatBillingCurrencyFromUSD(usd, priceOpts)
+  const { breakdown, source, cacheHitRate } = props.process
+  const fmtPrice = (usd: number) =>
+    formatBillingCurrencyFromUSD(usd, {
+      digitsLarge: 4,
+      digitsSmall: 6,
+      abbreviate: false,
+    })
   const fmtRatePrice = (usd: number) =>
     formatBillingCurrencyFromUSD(usd, {
       digitsLarge: 2,
       digitsSmall: 4,
       abbreviate: false,
     })
-  const fmtTokens = (tokens: number) => tokens.toLocaleString()
+  const fmtNumber = (value: number) =>
+    value.toLocaleString(undefined, { maximumFractionDigits: 6 })
+  // 参数倍率的标签是 "Task parameter: seconds" 这类前缀 + 参数名，只翻译前缀。
+  const factorLabel = (label: string) => {
+    const match = /^(Task parameter|Price parameter): (.+)$/.exec(label)
+    return match ? `${t(match[1])} ${match[2]}` : t(label)
+  }
+  const unitLabel = (item: BillingBreakdownItem) => {
+    if (item.unit === 'tokens') return 'tokens'
+    if (item.unit === 'calls') return t('calls')
+    if (item.unit === 'seconds') return t('seconds')
+    return ''
+  }
+  const itemText = (item: BillingBreakdownItem) =>
+    item.unit === 'quota'
+      ? fmtPrice(item.amount)
+      : `${fmtNumber(item.qty)} ${unitLabel(item)} × ${fmtRatePrice(item.price)}${getBreakdownPerLabel(item.per)} = ${fmtPrice(item.amount)}`
 
-  const labelByVar = new Map(
-    formula.terms.map((term) => [term.varName, t(term.varLabel)])
+  const labelByKey = new Map(
+    breakdown.items.map((item) => [item.key, t(billingItemLabel(item.label))])
   )
-  const normalizationRows = formula.tokenNormalizations.map((normalization) => {
-    const rawLabel =
-      normalization.varName === 'p' ? t('Input Tokens') : t('Output Tokens')
-    const deductions = normalization.deductions
-      .map(
-        (deduction) =>
-          ` - ${labelByVar.get(deduction.varName) ?? deduction.varName} ${fmtTokens(deduction.tokens)}`
-      )
+  const normalizationRows = (breakdown.normalizations ?? []).map((n) => {
+    const raw = n.varName === 'p' ? t('Input Tokens') : t('Output Tokens')
+    const steps = n.deductions
+      .map((d) => {
+        const name = labelByKey.get(d.varName) ?? d.varName
+        return d.tokens < 0
+          ? ` + ${name} ${fmtNumber(-d.tokens)}`
+          : ` - ${name} ${fmtNumber(d.tokens)}`
+      })
       .join('')
     return {
-      label: rawLabel,
-      value: `${fmtTokens(normalization.rawTokens)}${deductions} = ${fmtTokens(normalization.normalizedTokens)} tokens`,
+      label: raw,
+      value: `${fmtNumber(n.rawTokens)}${steps} = ${fmtNumber(n.normalizedTokens)} tokens`,
     }
   })
 
-  const showGroupStep = formula.groupRatio !== null && formula.groupRatio !== 1
-  const fmtRatio = (ratio: number) =>
-    ratio.toLocaleString(undefined, { maximumFractionDigits: 6 })
-  const multiplierSteps: string[] = []
-  if (formula.timeMultiplier !== null) {
-    multiplierSteps.push(
-      `${t('Time-based pricing')} ${fmtRatio(formula.timeMultiplier)}`
-    )
+  let expression = fmtPrice(breakdown.subtotal)
+  let steps = 0
+  for (const m of breakdown.multipliers ?? []) {
+    expression += ` × ${factorLabel(m.label)} ${fmtNumber(m.value)}`
+    steps++
   }
-  const groupLabel = formula.groupRatioIsUserExclusive
-    ? t('User Exclusive Ratio')
-    : t('Group Ratio')
-  if (showGroupStep && formula.groupRatio !== null) {
-    multiplierSteps.push(`${groupLabel} ${fmtRatio(formula.groupRatio)}`)
+  const extras = breakdown.extras ?? []
+  if (extras.length > 0) {
+    if (steps > 0) expression = `(${expression})`
+    for (const e of extras) expression += ` + ${fmtPrice(e.amount)}`
+    steps++
   }
+  if (!breakdown.group_included && breakdown.group_ratio !== 1) {
+    if (steps > 0) expression = `(${expression})`
+    const label = breakdown.user_group_ratio
+      ? t('User Exclusive Ratio')
+      : t('Group Ratio')
+    expression += ` × ${label} ${fmtNumber(breakdown.group_ratio)}`
+    steps++
+  }
+  for (const p of breakdown.post ?? []) {
+    expression += ` × ${factorLabel(p.label)} ${fmtNumber(p.value)}`
+    steps++
+  }
+  const notes = [
+    ...(source === 'reconstructed'
+      ? [t('Rebuilt from the values recorded in this old log')]
+      : []),
+    ...(breakdown.flags ?? []).map((f) => t(BREAKDOWN_FLAG_LABELS[f] ?? f)),
+    ...(breakdown.adjust
+      ? [t(BREAKDOWN_ADJUST_LABELS[breakdown.adjust] ?? breakdown.adjust)]
+      : []),
+    ...(breakdown.group_included && breakdown.group_ratio !== 1
+      ? [t('Amounts already include the group ratio')]
+      : []),
+  ]
 
   return (
     <DetailSection label={t('Billing Process')}>
@@ -439,39 +500,48 @@ function BillingProcessBlock(props: { formula: BillingFormula }) {
             <span className='min-w-0 font-mono break-words'>{row.value}</span>
           </div>
         ))}
-
-        {formula.terms.map((term) => (
+        {[...breakdown.items, ...extras].map((item, index) => (
           <div
-            key={term.varName}
+            key={`${item.key}-${index}`}
             className='grid min-w-0 grid-cols-[5.25rem_minmax(0,1fr)] gap-2 text-xs sm:grid-cols-[7rem_minmax(0,1fr)] sm:gap-3'
           >
-            <span className='text-muted-foreground'>{t(term.varLabel)}:</span>
+            <span className='text-muted-foreground'>
+              {t(billingItemLabel(item.label))}:
+            </span>
             <span className='min-w-0 font-mono break-words'>
-              {fmtTokens(term.tokens)} tokens ×{' '}
-              {fmtRatePrice(term.pricePerMillionUSD)}/M ={' '}
-              <span className='font-semibold'>{fmtPrice(term.productUSD)}</span>
+              {itemText(item)}
             </span>
           </div>
         ))}
-
         <Separator className='my-1' />
         <div className='min-w-0 font-mono text-xs font-semibold break-words'>
-          {multiplierSteps.length > 0 ? (
+          {steps > 0 ? (
             <>
-              ({fmtPrice(formula.subtotalUSD)}) × {multiplierSteps.join(' × ')}{' '}
-              = {fmtPrice(formula.totalUSD)}
+              {expression} = {fmtPrice(breakdown.total)}
             </>
           ) : (
             <>
-              {t('Total Cost')}: {fmtPrice(formula.totalUSD)}
+              {t('Total Cost')}: {fmtPrice(breakdown.total)}
             </>
           )}
         </div>
+        {notes.map((note) => (
+          <div key={note} className='text-muted-foreground text-[11px]'>
+            {note}
+          </div>
+        ))}
       </div>
-      {formula.cacheHitRate !== null && (
+      {breakdown.session?.fp && (
+        <DetailRow
+          label={t('Session fingerprint')}
+          value={breakdown.session.fp}
+          mono
+        />
+      )}
+      {cacheHitRate !== null && (
         <DetailRow
           label={t('Cache Hit Rate')}
-          value={`${(formula.cacheHitRate * 100).toFixed(2)}%`}
+          value={`${(cacheHitRate * 100).toFixed(2)}%`}
           mono
         />
       )}
@@ -565,8 +635,10 @@ interface DetailsDialogProps {
 export function DetailsDialog(props: DetailsDialogProps) {
   const { t } = useTranslation()
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
-  const details = props.log.content ?? ''
   const other = parseLogOther(props.log.other)
+  // New rows carry structured content rendered in the viewer's language;
+  // older rows show the stored text.
+  const details = renderLogContent(other, t) ?? props.log.content ?? ''
   const typeConfig = getLogTypeConfig(props.log.type)
 
   const isViolation = isViolationFeeLog(other)
@@ -1027,13 +1099,14 @@ export function DetailsDialog(props: DetailsDialogProps) {
             )}
 
             {/* eflow: 上游声明了响应模型时展示请求/上游/响应三者对照（含不一致警示），
-                否则沿用旧的模型映射展示 */}
-            {other?.response_model && (
+                否则沿用旧的模型映射展示。两者都是上游信息，只给管理员看。 */}
+            {props.isAdmin && other?.response_model && (
               <DetailSection label={t('Response Model')}>
                 <ResponseModelDetails observation={other.response_model} />
               </DetailSection>
             )}
-            {!other?.response_model &&
+            {props.isAdmin &&
+              !other?.response_model &&
               other?.is_model_mapped &&
               other?.upstream_model_name && (
                 <DetailSection label={t('Model Mapping')}>

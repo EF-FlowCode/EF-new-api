@@ -134,7 +134,7 @@ export function RateLimitVisualEditor({
         </div>
       ) : (
         <div className='rounded-md border'>
-          <Table>
+          <Table pinActions>
             <TableHeader>
               <TableRow>
                 <TableHead>{t('Group Name')}</TableHead>

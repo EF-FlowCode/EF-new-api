@@ -13,8 +13,12 @@
 | Claude 原生请求 | `messages[].output_config` 与顶层 `safeguards` 使用 `json.RawMessage` 保留；不把原生字段强行映射到其他协议 |
 | OpenAI 模型能力 | `GetOpenAIChatCapabilities` 统一采样参数、developer role 与 `max_completion_tokens`；正式请求与显式/自动渠道测试共用规则。使用映射后的模型名，保留已有推理后缀保留名单 |
 | 工具结果媒体 | Responses 图片、文件、音频、视频与 Claude 图片结果转 Chat 时，文本留在 tool 消息，媒体移到后续 user 消息；同批 tool 结果保持连续。未知块保留原 JSON 回退 |
-| Responses custom tools | 一次性将工具定义、指定工具选择、调用历史和结果转换为目标协议支持的 function 工具，参数为必填字符串 `input`；Chat、Claude、Gemini 的响应及流式事件按请求级映射还原为 `custom_tool_call` |
-| Responses 流式 | 缓存晚到名称，最终无名调用不输出；自定义工具参数收齐后解包原始字符串，再发 input delta/done。中途 finish 后的新文字/推理产生独立 item，最终响应保留全部分段 |
+| Chat 原生 custom tools | Chat 转 Responses 时保留工具定义、指定工具选择、自由文本输入及对应的调用结果。Responses 返回的 `custom_tool_call` 转回 Chat 的 `custom.name` 和 `custom.input`，流式增量按调用索引归并，原生输入即使形似 JSON 也不拆包。 |
+| Responses custom tools | Responses 请求转 Chat、Claude 或 Gemini 时仍使用已有的 function 兼容路径，将输入包装成必填字符串 `input`。返回时按请求级映射还原为 `custom_tool_call`，也支持上游直接返回原生 custom 调用。 |
+| Gemini 原生代理流 | 高级自定义渠道的原生 Gemini 流将模板中的 `:generateContent` 切换为 `:streamGenerateContent`，保留已有查询并设置 `alt=sse`，关闭通用心跳。非流式请求保留原路径。 |
+| GPT-6.3 Astra | `gpt-6.3-astra` 与合法日期快照使用 `max_completion_tokens` 和 developer 角色，不发送不支持的采样参数。 |
+| DeepSeek | 保留原有预置并增加 `deepseek-flash`。该型号和 `deepseek-v4-*` 支持 `-none`、`-low`、`-max`。未带后缀时保留请求设置，后缀保留名单继续生效。未开放独立 Search、Fetch 接口。 |
+| Responses 流式 | 缓存晚到名称，最终无名调用不输出。仅对 function 包装的自定义工具在参数收齐后解包，再发 input delta/done。原生 custom 增量直接转发。中途 finish 后的新文字和推理产生独立 item，最终响应保留全部分段。 |
 | 宿主收敛 | Advanced Custom 与 Ali 的 Responses→Chat 响应共用 RelayKit 状态机；删除宿主重复状态机与无调用方 usage 映射。Ali 的字段过滤仅用于 Ali，Advanced Custom 保留通用字段 |
 
 已知标准 GPT-5.1/5.2/5.4 与 GPT-6 Sol/Luna（含合法日期快照）仅在无推理或

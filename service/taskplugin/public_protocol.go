@@ -51,10 +51,12 @@ func SupportsProtocol(meta jsplugin.Meta, name, protocol, mode string) bool {
 	return false
 }
 
-// compileHandle and listPublicChannels are test seams for the request path.
+// compileHandle, listPublicChannels and listTaskEntryChannels are test seams
+// for the request path.
 var (
-	compileHandle      = host.Compile
-	listPublicChannels = publicChannels
+	compileHandle         = host.Compile
+	listPublicChannels    = publicChannels
+	listTaskEntryChannels = taskEntryChannels
 )
 
 // publicChannels lists enabled channels advertising name (ASCII-folded) from
@@ -154,6 +156,9 @@ func (m *Manager) denialModels(ctx context.Context, v *runtimeView, channelID in
 	if b := v.production[channelID]; b != nil {
 		return b.handle.Meta().Models, nil
 	}
+	if v.staleFor(channelID) != nil {
+		return nil, ErrBindingStale
+	}
 	if f := v.fenced[channelID]; f != nil {
 		if f.unusable {
 			return nil, model.ErrTaskPluginDisabled
@@ -219,11 +224,21 @@ func (m *Manager) declaresModel(name string) bool {
 			return true
 		}
 	}
+	// Denial only: a stale binding's current source never routes.
+	for _, s := range v.stale {
+		if s.handle == nil {
+			continue
+		}
+		if _, found := boundModelName(s.handle.Meta().Models, name); found {
+			return true
+		}
+	}
 	return false
 }
 
 // fenceBindings records every snapshot binding that did not become routable.
-func (m *Manager) fenceBindings(v *runtimeView, s model.TaskPluginSnapshot) {
+// sources are the bound sources buildView resolved (eflow).
+func (m *Manager) fenceBindings(v *runtimeView, s model.TaskPluginSnapshot, sources map[string]model.TaskPluginSourceSnapshot) {
 	m.factoryModels("")
 	v.loaded, v.fenced = true, map[int]*fencedBinding{}
 	pending := s
@@ -236,7 +251,11 @@ func (m *Manager) fenceBindings(v *runtimeView, s model.TaskPluginSnapshot) {
 	if len(pending.Production) == 0 {
 		return
 	}
-	handles, _, _ := m.fixedPricingHandles(context.Background(), pending, nil)
+	rows := make([]model.TaskPluginSourceSnapshot, 0, len(sources))
+	for _, row := range sources {
+		rows = append(rows, row)
+	}
+	handles, _, _ := m.fixedPricingHandles(context.Background(), pending, rows)
 	for _, b := range pending.Production {
 		if h := handles[b.ChannelID]; h != nil {
 			v.fenced[b.ChannelID] = &fencedBinding{models: h.Meta().Models}

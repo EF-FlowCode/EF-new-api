@@ -224,6 +224,8 @@ def make_plan(root, baseline, config=None, now=None, live_contract=None, force_m
             checks += BILLING_CHECKS
         if any(p.startswith('scripts/backup') for p in rule_paths):
             checks += ['backup_chain_restore']
+        if 'scripts/release-ui.Dockerfile' in rule_paths or 'scripts/release_ui.py' in rule_paths:
+            checks += CLONE_CHECKS + ['api_and_ui', 'task_pricing_readiness']
         if 'scripts/release-ui.cjs' in rule_paths:
             checks += CLONE_CHECKS + ['api_and_ui']
     strategy = 'stopped_full'

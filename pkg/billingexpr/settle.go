@@ -44,5 +44,7 @@ func ComputeTieredQuotaWithRequest(snap *BillingSnapshot, params TokenParams, re
 		MatchedTier:            trace.MatchedTier,
 		CrossedTier:            crossed,
 		Clamp:                  clamp,
+		TierCost:               trace.Cost,
+		ExprOutput:             cost,
 	}, nil
 }

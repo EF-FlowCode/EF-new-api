@@ -145,30 +145,21 @@ func ClearDiskCache(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "不活跃的磁盘缓存已清理",
-	})
+	common.ApiSuccessT(c, "Inactive disk cache cleared", nil)
 }
 
 // ResetPerformanceStats 重置性能统计
 func ResetPerformanceStats(c *gin.Context) {
 	common.ResetDiskCacheStats()
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "统计信息已重置",
-	})
+	common.ApiSuccessT(c, "Statistics reset", nil)
 }
 
 // ForceGC 强制执行 GC
 func ForceGC(c *gin.Context) {
 	runtime.GC()
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "GC 已执行",
-	})
+	common.ApiSuccessT(c, "GC executed", nil)
 }
 
 // LogFileInfo 日志文件信息

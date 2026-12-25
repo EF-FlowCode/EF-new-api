@@ -67,7 +67,7 @@ func xAIStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			common.SysLog(err.Error())
 			sr.Error(err)
 		}
-	})
+	}, helper.WithFirstResponsePredicate(helper.HasOpenAIChatStreamOutput))
 
 	if !containStreamUsage {
 		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())

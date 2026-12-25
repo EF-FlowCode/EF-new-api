@@ -3,6 +3,7 @@ import { describe, test } from 'node:test'
 import type { Message } from '../../../types'
 import { buildChatCompletionPayload } from '../../streaming/payload-builder'
 import {
+  applyMessageEdit,
   createRegeneratedMessages,
   switchMessageVersionByKey,
 } from '../conversation-message-utils'
@@ -160,5 +161,104 @@ describe('regenerated answer versions', () => {
       ['u1', 'a1']
     )
     assert.equal(regenerated[1].versions.length, 2)
+    assert.equal(regenerated[1].versions[1].parentId, 'q')
+  })
+})
+
+describe('edit and resend keeps earlier answers as a branch', () => {
+  function editAndResend(messages: Message[], content: string) {
+    const result = applyMessageEdit(messages, 'u1', content, true)!
+    assert.equal(result.shouldSend, true)
+    return result.messages
+  }
+
+  test('the old question and answer stay reachable from the answer versions', () => {
+    const later = {
+      key: 'u2',
+      from: 'user',
+      versions: [{ id: 'q2', content: 'Later' }],
+    } satisfies Message
+    let messages = editAndResend([...conversation(), later], 'Better question')
+
+    // Later messages are dropped, as with regenerate.
+    assert.deepEqual(
+      messages.map((message) => message.key),
+      ['u1', 'a1']
+    )
+    assert.equal(getMessageContent(messages[0]), 'Better question')
+    assert.equal(messages[0].versions.length, 2)
+    assert.equal(messages[1].versions.length, 2)
+    assert.equal(messages[1].status, 'loading')
+
+    // Only the edited question is sent.
+    const payload = buildChatCompletionPayload(messages, CONFIG, PARAMETERS_OFF)
+    assert.deepEqual(payload.messages, [
+      { role: 'user', content: 'Better question' },
+    ])
+
+    messages = stream(messages, 'Better answer')
+    messages = switchMessageVersionByKey(messages, 'a1', 0)
+    assert.equal(getMessageContent(messages[1]), 'First answer')
+    assert.equal(getMessageContent(messages[0]), 'Question')
+    assert.equal(messages[1].reasoning?.content, 'First thought')
+
+    messages = switchMessageVersionByKey(messages, 'a1', 1)
+    assert.equal(getMessageContent(messages[1]), 'Better answer')
+    assert.equal(getMessageContent(messages[0]), 'Better question')
+  })
+
+  test('regenerated versions of the old question all stay with it', () => {
+    let messages = stream(
+      createRegeneratedMessages(conversation(), 'a1')!,
+      'Second answer'
+    )
+    messages = stream(editAndResend(messages, 'Edited'), 'Edited answer')
+    assert.equal(messages[1].versions.length, 3)
+
+    for (const index of [0, 1]) {
+      const shown = switchMessageVersionByKey(messages, 'a1', index)
+      assert.equal(getMessageContent(shown[0]), 'Question')
+    }
+    assert.equal(
+      getMessageContent(switchMessageVersionByKey(messages, 'a1', 2)[0]),
+      'Edited'
+    )
+  })
+
+  test('a failed answer is replaced together with its question', () => {
+    const failed = updateAssistantMessageWithError(
+      editAndResend(conversation(), 'Edited'),
+      'boom'
+    )
+    const retried = editAndResend(failed, 'Edited again')
+
+    // The failed branch is gone; the original branch is kept.
+    assert.deepEqual(
+      retried[0].versions.map((version) => version.content),
+      ['Question', 'Edited again']
+    )
+    assert.equal(retried[1].versions.length, 2)
+    assert.equal(
+      getMessageContent(switchMessageVersionByKey(retried, 'a1', 0)[0]),
+      'Question'
+    )
+  })
+
+  test('without an answer the question is simply replaced', () => {
+    const messages = editAndResend(conversation().slice(0, 1), 'Edited')
+    assert.deepEqual(
+      messages[0].versions.map((version) => version.content),
+      ['Edited']
+    )
+    assert.equal(messages[1].versions[0].parentId, messages[0].versions[0].id)
+  })
+
+  test('a plain save edits the shown version in place', () => {
+    const result = applyMessageEdit(conversation(), 'u1', 'Typo fixed', false)!
+    assert.equal(result.shouldSend, false)
+    assert.equal(result.messages.length, 2)
+    assert.deepEqual(result.messages[0].versions, [
+      { id: 'q', content: 'Typo fixed' },
+    ])
   })
 })

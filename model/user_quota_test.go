@@ -73,7 +73,7 @@ func TestSetUserQuotaReportsDatabaseAndCacheFailures(t *testing.T) {
 
 	server.SetError("ERR forced cache failure")
 	previous, applied, err := SetUserQuota(user.Id, 20)
-	require.ErrorContains(t, err, "用户额度已保存")
+	require.ErrorContains(t, err, "The quota was saved, but the balance cache could not be cleared")
 	require.True(t, applied, "a committed write must still be audited")
 	require.Equal(t, 10, previous)
 	require.NoError(t, DB.First(&user, user.Id).Error)

@@ -15,6 +15,7 @@ export function getApiKeyFormSchema(t: TFunction) {
       remain_quota_dollars: z.number().optional(),
       expired_time: z.date().nullable(),
       unlimited_quota: z.boolean(),
+      allow_user_quota_query: z.boolean().optional(),
       model_limits: z.array(z.string()),
       allow_ips: z.string().optional(),
       // eflow: 必须显式选分组，不允许空 / 'auto'，避免漏选导致按用户默认分组扣费
@@ -57,6 +58,7 @@ export const API_KEY_FORM_DEFAULT_VALUES: ApiKeyFormValues = {
   remain_quota_dollars: 10,
   expired_time: null,
   unlimited_quota: true,
+  allow_user_quota_query: false,
   model_limits: [],
   allow_ips: '',
   group: DEFAULT_GROUP,
@@ -95,6 +97,7 @@ export function transformFormDataToPayload(
       ? Math.floor(data.expired_time.getTime() / 1000)
       : -1,
     unlimited_quota: data.unlimited_quota,
+    allow_user_quota_query: data.allow_user_quota_query === true,
     model_limits_enabled: data.model_limits.length > 0,
     model_limits: data.model_limits.join(','),
     allow_ips: data.allow_ips || '',
@@ -117,6 +120,7 @@ export function transformApiKeyToFormDefaults(
     expired_time:
       apiKey.expired_time > 0 ? new Date(apiKey.expired_time * 1000) : null,
     unlimited_quota: apiKey.unlimited_quota,
+    allow_user_quota_query: apiKey.allow_user_quota_query === true,
     model_limits: apiKey.model_limits
       ? apiKey.model_limits.split(',').filter(Boolean)
       : [],

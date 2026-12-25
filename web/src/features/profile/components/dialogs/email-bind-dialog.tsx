@@ -181,7 +181,7 @@ export function EmailBindDialog({
         <DialogContent className='sm:max-w-md'>
           <DialogHeader>
             <DialogTitle>{t('Bind Email')}</DialogTitle>
-            <DialogDescription>
+            <DialogDescription className='wrap-anywhere'>
               {currentEmail
                 ? t('Current email: {{email}}. Enter a new email to change.', {
                     email: currentEmail,
@@ -256,7 +256,7 @@ export function EmailBindDialog({
                         : t('Send')}
                   </Button>
                 </div>
-                <p className='text-muted-foreground text-xs'>
+                <p className='text-muted-foreground text-xs wrap-anywhere'>
                   {t(
                     'To protect your account, confirm the change from {{email}} as well.',
                     { email: currentEmail }

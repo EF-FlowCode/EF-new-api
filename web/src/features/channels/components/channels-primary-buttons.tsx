@@ -228,6 +228,51 @@ export function ChannelsPrimaryButtons() {
       </div>
 
       <ConfirmDialog
+        open={!!upstream.batchPreview}
+        onOpenChange={(open) => {
+          if (!open && !upstream.applyAllLoading) upstream.setBatchPreview(null)
+        }}
+        title={t('Confirm Batch Update')}
+        desc={t(
+          'Channels with unpriced models or invalid groups will be skipped. Only the listed channel bindings will change.'
+        )}
+        confirmText={t('Apply selected changes')}
+        isLoading={upstream.applyAllLoading}
+        handleConfirm={() => upstream.applyAllUpdates(true)}
+        destructive={upstream.batchPreview?.changes.some(
+          (item) => !!item.remove?.length
+        )}
+      >
+        <div className='max-h-[50vh] overflow-auto text-sm break-all'>
+          {upstream.batchPreview?.changes.map((item) => (
+            <div key={item.id} className='space-y-1 border-b py-2'>
+              <strong>
+                #{item.id} {item.name}
+              </strong>{' '}
+              · {t('Groups')} · {item.group}
+              {!!item.add?.length && (
+                <p>
+                  {t('Add Models')} · {item.add.join(', ')}
+                </p>
+              )}
+              {!!item.remove?.length && (
+                <p>
+                  {t('Remove Models')} · {item.remove.join(', ')}
+                </p>
+              )}
+              {!!item.blocked?.length && (
+                <p className='text-destructive'>
+                  {t(
+                    'Configure pricing and channel groups before enabling these models.'
+                  )}{' '}
+                  {item.blocked.join(', ')}
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+      </ConfirmDialog>
+      <ConfirmDialog
         open={showDeleteDialog}
         onOpenChange={setShowDeleteDialog}
         title={t('Delete All Disabled Channels?')}

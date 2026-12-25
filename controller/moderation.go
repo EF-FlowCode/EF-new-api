@@ -2,7 +2,6 @@ package controller
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -49,10 +48,7 @@ type updateModerationConfigRequest struct {
 func UpdateModerationConfig(c *gin.Context) {
 	var req updateModerationConfigRequest
 	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": "无效的参数",
-		})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
 	current := operation_setting.GetModerationSetting()
@@ -90,7 +86,7 @@ func UpdateModerationConfig(c *gin.Context) {
 			}
 		}
 		if !slices.Equal(keys, current.APIKeys) {
-			return errors.New("审核密钥已更新，请刷新后重试")
+			return common.NewMessage("The moderation keys have been updated. Refresh and try again")
 		}
 		return nil
 	}); err != nil {
@@ -116,7 +112,7 @@ func mergePreservedModerationKeys(existing, incoming []string) ([]string, error)
 				out = append(out, real)
 				continue
 			}
-			return nil, errors.New("审核密钥掩码已失效或不唯一，请刷新或输入完整密钥")
+			return nil, common.NewMessage("A masked moderation key is stale or not unique. Refresh or enter the full key")
 		}
 		out = append(out, k)
 	}
@@ -154,10 +150,7 @@ type submitModerationDebugRequest struct {
 func SubmitModerationDebug(c *gin.Context) {
 	var req submitModerationDebugRequest
 	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": "无效的参数",
-		})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
 	requestID, err := service.SubmitModerationDebug(req.Text, req.Images, req.Group)
@@ -198,7 +191,7 @@ func GetModerationDebugResult(c *gin.Context) {
 func GetModerationIncidentDetail(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil || id <= 0 {
-		common.ApiErrorMsg(c, "无效的 ID")
+		common.ApiErrorT(c, "Invalid ID")
 		return
 	}
 	row, err := model.GetModerationIncident(id)
@@ -297,7 +290,7 @@ func CreateModerationRule(c *gin.Context) {
 func UpdateModerationRule(c *gin.Context) {
 	ruleID, err := strconv.Atoi(c.Param("id"))
 	if err != nil || ruleID <= 0 {
-		common.ApiErrorMsg(c, "无效的规则 ID")
+		common.ApiErrorT(c, "Invalid rule ID")
 		return
 	}
 	rule, err := bindModerationRuleRequest(c, ruleID)
@@ -316,7 +309,7 @@ func UpdateModerationRule(c *gin.Context) {
 func DeleteModerationRule(c *gin.Context) {
 	ruleID, err := strconv.Atoi(c.Param("id"))
 	if err != nil || ruleID <= 0 {
-		common.ApiErrorMsg(c, "无效的规则 ID")
+		common.ApiErrorT(c, "Invalid rule ID")
 		return
 	}
 	if err = service.DeleteModerationRule(ruleID); err != nil {

@@ -1,33 +1,15 @@
-import { createFileRoute, redirect, useParams } from '@tanstack/react-router'
-import { useAuthStore } from '@/stores/auth-store'
-import { AppHeader, Main } from '@/components/layout'
-import { TicketDetailPage } from '@/features/tickets/components/ticket-detail-page'
+import { createFileRoute, redirect } from '@tanstack/react-router'
 
-const STAFF_MIN_ROLE = 5
-
-function AdminTicketDetailRoute() {
-  const { id } = useParams({ from: '/_authenticated/admin-tickets/$id' })
-  const ticketId = Number(id)
-  return (
-    <>
-      <AppHeader />
-      <Main className='overflow-y-auto'>
-        <TicketDetailPage
-          ticketId={Number.isFinite(ticketId) ? ticketId : 0}
-          admin
-          backTo='/admin-tickets'
-        />
-      </Main>
-    </>
-  )
-}
-
+// eflow: 旧地址，通知邮件里的链接（service/ticket_notify.go）仍指向这里。
+// 工单详情在 /admin/tickets/list?ticket=<id>，权限由 /admin 路由检查。
 export const Route = createFileRoute('/_authenticated/admin-tickets/$id')({
-  beforeLoad: () => {
-    const { auth } = useAuthStore.getState()
-    if (!auth.user || (auth.user.role ?? 0) < STAFF_MIN_ROLE) {
-      throw redirect({ to: '/403' })
-    }
+  beforeLoad: ({ params }) => {
+    const ticket = Number(params.id)
+    throw redirect({
+      to: '/admin/$object/$tab',
+      params: { object: 'tickets', tab: 'list' },
+      search: Number.isInteger(ticket) && ticket > 0 ? { ticket } : {},
+      replace: true,
+    })
   },
-  component: AdminTicketDetailRoute,
 })

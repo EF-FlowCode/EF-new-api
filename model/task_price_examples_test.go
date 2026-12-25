@@ -46,11 +46,44 @@ func TestTaskUnitPricingPerSecondByResolution(t *testing.T) {
 	require.NotNil(t, unit)
 	require.Equal(t, []TaskUnitPrice{{Key: "480p", Amount: 0.5}, {Key: "720p", Amount: 0.9}, {Key: "1080p", Amount: 2}}, unit.Rows)
 
-	// A rule that is not proportional to seconds keeps the example list.
+	// A rule that does not depend on seconds is published as a per-call price
+	// per resolution.
 	flat := `v2:(u("resolution") == "480p" ? 3 : 5) + u("seconds") * 0`
-	require.Nil(t, taskUnitPricingForUsage(usage, map[string][]billing_setting.TaskBillingRule{"doubao": {amountRule(flat)}}))
+	call := taskUnitPricingForUsage(usage, map[string][]billing_setting.TaskBillingRule{"doubao": {amountRule(flat)}})
+	require.NotNil(t, call)
+	require.Equal(t, "call", call.Unit)
+	require.Equal(t, 1, call.SampleQuantity)
+	require.Equal(t, []TaskUnitPrice{{Key: "480p", Amount: 3}, {Key: "720p", Amount: 5}, {Key: "1080p", Amount: 5}, {Key: "4k", Amount: 5}}, call.Rows)
+
+	// A rule that mixes a fixed part and a per-second part keeps the examples.
 	fixedPart := `v2:1 + u("seconds") * 0.5`
 	require.Nil(t, taskUnitPricingForUsage(usage, map[string][]billing_setting.TaskBillingRule{"doubao": {amountRule(fixedPart)}}))
+}
+
+// Examples that only differ by duration and evaluate to the same price for
+// the same categorical facts are published once; duration-dependent rules
+// keep every example.
+func TestTaskPriceExamplesDedupeEquivalentDurations(t *testing.T) {
+	usage := seedanceUsage()
+	profile := usage.Plugins["doubao"]
+	profile.Examples = []jsplugin.UsageExample{
+		{Label: "480p · 5s", Facts: map[string]any{"resolution": "480p", "seconds": float64(5)}},
+		{Label: "720p · 5s", Facts: map[string]any{"resolution": "720p", "seconds": float64(5)}},
+		{Label: "720p · 10s", Facts: map[string]any{"resolution": "720p", "seconds": float64(10)}},
+		{Label: "1080p · 5s", Facts: map[string]any{"resolution": "1080p", "seconds": float64(5)}},
+	}
+	usage.Plugins["doubao"] = profile
+
+	flat := `v2:(u("resolution") == "480p" ? 3 : u("resolution") == "720p" ? 5 : 7)`
+	examples := taskPriceExamplesForUsage(usage, map[string][]billing_setting.TaskBillingRule{"doubao": {amountRule(flat)}})
+	labels := []string{}
+	for _, example := range examples["doubao"] {
+		labels = append(labels, example.Label)
+	}
+	require.Equal(t, []string{"480p · 5s", "720p · 5s", "1080p · 5s"}, labels)
+
+	perSecond := taskPriceExamplesForUsage(usage, map[string][]billing_setting.TaskBillingRule{"doubao": {amountRule(seedanceTaskExpr)}})
+	require.Len(t, perSecond["doubao"], 4)
 }
 
 // The market price of each example must equal what submission charges before

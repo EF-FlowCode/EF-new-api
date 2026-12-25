@@ -1,8 +1,6 @@
 package common
 
 import (
-	"strings"
-
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
@@ -10,98 +8,145 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// eflow: protocol routing.
+// eflow: unified channel routing on the relay side (settings.channel_routing).
 
 const (
 	ProtocolAttemptNative          = "native"
 	ProtocolAttemptChatFallback    = "chat_fallback"
 	ProtocolAttemptAdaptorFallback = "adaptor_fallback"
+	// ProtocolAttemptConversion is a proxy route converting a governed entry
+	// into a protocol other than Chat. Only a stored routing table can
+	// produce it.
+	ProtocolAttemptConversion = "conversion"
 )
 
-// applyProtocolRoute decides how this attempt reaches the upstream when the
-// channel has a confirmed protocol set. A native protocol the legacy adaptor
-// already forwards unchanged keeps that adaptor; any other native protocol and
-// every Chat fallback run through a synthesized Advanced Custom route. A channel
-// without Chat falls back to its adaptor's own conversion (Anthropic: Messages).
-func (info *RelayInfo) applyProtocolRoute(c *gin.Context, meta *ChannelMeta) {
+// applyChannelRouting decides how this attempt reaches the upstream from the
+// channel's routing table (stored, or derived from the legacy fields):
+//
+//   - proxy routes relay through the Advanced Custom adaptor with that route;
+//   - adapter routes keep the channel type's adaptor;
+//   - reject routes never get here through channel selection; a pinned
+//     request keeps the type adaptor (8 / 62 / 63: the Advanced Custom
+//     adaptor, which reports the unsupported route).
+//
+// On channel types with an adaptor it also sets the protocol attempt mode of
+// the governed entries (native / chat_fallback / adaptor_fallback), which the
+// same-channel Chat fallback and the protocol log use, and switches
+// conversions off under body pass-through. A requested fallback attempt
+// (after a failed native attempt whose route allows it) converts Messages /
+// Responses to Chat, and retries Chat through the type adaptor.
+func (info *RelayInfo) applyChannelRouting(c *gin.Context, meta *ChannelMeta) {
 	info.ProtocolAttemptMode = ""
-	if !model_setting.GetGlobalSettings().ProtocolRouting.Enabled ||
-		!constant.SupportsProtocolRouting(meta.ChannelType) ||
-		!meta.ChannelOtherSettings.DeclaresUpstreamProtocols() {
+	info.RouteProxy = false
+	info.RouteFallbackToChat = false
+	advancedCustomType := constant.SupportsAdvancedCustomRoutes(meta.ChannelType)
+	if !advancedCustomType && !model_setting.GetGlobalSettings().ProtocolRouting.Enabled {
 		return
 	}
-	requestPath := strings.TrimSpace(strings.Split(info.RequestURLPath, "?")[0])
-	if strings.HasPrefix(requestPath, "/pg/") {
-		requestPath = "/v1" + strings.TrimPrefix(requestPath, "/pg")
+	routing, _ := dto.ResolveChannelRouting(meta.ChannelType, &meta.ChannelOtherSettings)
+	requestPath := dto.CanonicalRelayPath(info.RequestURLPath)
+	target := routing.Target(requestPath, info.OriginModelName)
+
+	// A body-preserving proxy route may forward the client body unchanged
+	// even when the channel-wide pass-through switch is off.
+	if target.Mode == dto.ChannelRouteModeProxy && target.Route.PassThroughBodyEnabled &&
+		target.Route.SupportsPassThroughBody() {
+		meta.ChannelSetting.PassThroughBodyEnabled = true
 	}
+
+	if advancedCustomType {
+		// Types 8 / 62 / 63 relay only through routes: the Advanced Custom
+		// adaptor gets every proxy route and matches the request itself.
+		config := routing.ProxyConfig()
+		meta.ChannelOtherSettings.AdvancedCustom = config
+		info.RouteProxy = target.Mode != dto.ChannelRouteModeAdapter
+		if config != nil && config.HasRelayRoutes() {
+			meta.SupportStreamOptions = true
+		}
+		return
+	}
+
 	protocol := constant.RequestPathUpstreamProtocol(requestPath)
-	if protocol == "" {
-		return
-	}
-
-	settings := &meta.ChannelOtherSettings
 	passThrough := model_setting.GetGlobalSettings().PassThroughRequestEnabled || meta.ChannelSetting.PassThroughBodyEnabled
-	wantFallback := common.GetContextKeyBool(c, constant.ContextKeyProtocolFallback)
 
-	var route dto.AdvancedCustomRoute
-	switch {
-	case !wantFallback && settings.AllowsUpstreamProtocol(protocol):
-		info.ProtocolAttemptMode = ProtocolAttemptNative
-		if native, _ := constant.LegacyNativeUpstreamProtocol(meta.ChannelType, protocol); native {
+	if common.GetContextKeyBool(c, constant.ContextKeyProtocolFallback) {
+		if protocol == "" || target.Mode == dto.ChannelRouteModeReject || !target.Explicit ||
+			!target.Route.FallbackToChat || passThrough {
 			return
 		}
-		route = protocolNativeRoute(requestPath, protocol)
-	case settings.RejectsUpstreamProtocol(protocol):
-		// Selection never picks a channel for a rejected protocol.
-		return
-	case protocol != constant.UpstreamProtocolChat && settings.AllowsUpstreamProtocol(constant.UpstreamProtocolChat) && !passThrough:
+		if protocol == constant.UpstreamProtocolChat {
+			// The Chat entry falls back to the type adaptor's own handling.
+			return
+		}
 		info.ProtocolAttemptMode = ProtocolAttemptChatFallback
-		route = protocolChatFallbackRoute(requestPath, protocol)
-	case !wantFallback && !passThrough && settings.AllowsUpstreamProtocol(constant.LegacyConversionUpstreamProtocol(meta.ChannelType)):
+		info.useRoute(meta, dto.ProtocolChatFallbackRoute(requestPath, protocol))
+		return
+	}
+
+	switch target.Mode {
+	case dto.ChannelRouteModeProxy:
+		route := target.Route.AdvancedCustomRoute
+		if route.SupportsPassThroughBody() {
+			if protocol != "" {
+				info.ProtocolAttemptMode = ProtocolAttemptNative
+				info.RouteFallbackToChat = target.Route.FallbackToChat
+			}
+		} else {
+			if passThrough {
+				return
+			}
+			if protocol != "" {
+				info.ProtocolAttemptMode = conversionAttemptMode(route.Converter)
+			}
+		}
+		info.useRoute(meta, route)
+	case dto.ChannelRouteModeAdapter:
+		if !target.Explicit || protocol == "" {
+			return
+		}
+		if native, known := constant.LegacyNativeUpstreamProtocol(meta.ChannelType, protocol); known && native {
+			info.ProtocolAttemptMode = ProtocolAttemptNative
+			info.RouteFallbackToChat = target.Route.FallbackToChat
+			return
+		}
+		if passThrough {
+			return
+		}
 		info.ProtocolAttemptMode = ProtocolAttemptAdaptorFallback
-		return
-	default:
-		// Selection never picks such a channel; a pinned channel keeps the
-		// legacy adaptor and its error.
-		return
 	}
-	settings.AdvancedCustom = &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{route}}
+}
+
+// useRoute relays this attempt through a single proxy route.
+func (info *RelayInfo) useRoute(meta *ChannelMeta, route dto.AdvancedCustomRoute) {
+	meta.ChannelOtherSettings.AdvancedCustom = &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{route}}
 	meta.SupportStreamOptions = true
+	info.RouteProxy = true
 }
 
-// ProtocolRouteSynthesized reports whether this attempt uses a synthesized
-// Advanced Custom route instead of the channel type's adaptor.
-func (info *RelayInfo) ProtocolRouteSynthesized() bool {
-	return info != nil && info.ProtocolAttemptMode != "" && info.ChannelMeta != nil &&
-		info.ChannelOtherSettings.AdvancedCustom != nil &&
-		!constant.SupportsAdvancedCustomRoutes(info.ChannelType)
-}
-
-func protocolNativeRoute(requestPath string, protocol string) dto.AdvancedCustomRoute {
-	return dto.AdvancedCustomRoute{
-		IncomingPath: requestPath,
-		UpstreamPath: requestPath,
-		Converter:    dto.AdvancedCustomConverterNone,
-		Auth:         protocolAuth(protocol),
+func conversionAttemptMode(converter string) string {
+	switch converter {
+	case dto.AdvancedCustomConverterAnthropicMessagesToOpenAIChatCompletions,
+		dto.AdvancedCustomConverterOpenAIResponsesToOpenAIChatCompletions:
+		return ProtocolAttemptChatFallback
+	default:
+		return ProtocolAttemptConversion
 	}
 }
 
-func protocolChatFallbackRoute(requestPath string, protocol string) dto.AdvancedCustomRoute {
-	converter := dto.AdvancedCustomConverterOpenAIResponsesToOpenAIChatCompletions
-	if protocol == constant.UpstreamProtocolMessages {
-		converter = dto.AdvancedCustomConverterAnthropicMessagesToOpenAIChatCompletions
+// UsesRouteProxy reports whether this attempt relays through the Advanced
+// Custom adaptor instead of the channel type's adaptor. InitChannelMeta
+// decides it; for Advanced Custom types (8 / 62 / 63) it is also derived from
+// the channel meta, so a RelayInfo built without InitChannelMeta agrees.
+func (info *RelayInfo) UsesRouteProxy() bool {
+	if info == nil || info.ChannelMeta == nil {
+		return false
 	}
-	return dto.AdvancedCustomRoute{
-		IncomingPath: requestPath,
-		UpstreamPath: "/v1/chat/completions",
-		Converter:    converter,
-		Auth:         protocolAuth(constant.UpstreamProtocolChat),
+	if info.RouteProxy {
+		return true
 	}
-}
-
-func protocolAuth(protocol string) *dto.AdvancedCustomRouteAuth {
-	if protocol == constant.UpstreamProtocolMessages {
-		return &dto.AdvancedCustomRouteAuth{Type: dto.AdvancedCustomAuthTypeHeader, Name: "x-api-key", Value: "{api_key}"}
+	if !constant.SupportsAdvancedCustomRoutes(info.ChannelType) {
+		return false
 	}
-	return &dto.AdvancedCustomRouteAuth{Type: dto.AdvancedCustomAuthTypeHeader, Name: "Authorization", Value: "Bearer {api_key}"}
+	routing, _ := dto.ResolveChannelRouting(info.ChannelType, &info.ChannelOtherSettings)
+	return routing.Target(dto.CanonicalRelayPath(info.RequestURLPath), info.OriginModelName).Mode != dto.ChannelRouteModeAdapter
 }

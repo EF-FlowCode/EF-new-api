@@ -6,6 +6,7 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
+	"eflow.local/new-api/internal/routingfixture"
 	"github.com/stretchr/testify/require"
 )
 
@@ -13,16 +14,16 @@ func TestGetChannelForRequestFiltersPathBeforePrioritySelection(t *testing.T) {
 	db := useModelIntegrationTestDB(t, &Channel{}, &Ability{})
 
 	highSettings, err := common.Marshal(dto.ChannelOtherSettings{
-		AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{
-			{IncomingPath: "/v1/responses", UpstreamPath: "/responses", Models: []string{"path-model"}},
-		}},
+		ChannelRouting: routingfixture.ProxyTable(
+			dto.AdvancedCustomRoute{IncomingPath: "/v1/responses", UpstreamPath: "/responses", Models: []string{"path-model"}},
+		),
 	})
 	require.NoError(t, err)
 
 	lowSettings, err := common.Marshal(dto.ChannelOtherSettings{
-		AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{
-			{IncomingPath: "/v1/chat/completions", UpstreamPath: "/chat", Models: []string{"path-model"}},
-		}},
+		ChannelRouting: routingfixture.ProxyTable(
+			dto.AdvancedCustomRoute{IncomingPath: "/v1/chat/completions", UpstreamPath: "/chat", Models: []string{"path-model"}},
+		),
 	})
 	require.NoError(t, err)
 
@@ -72,42 +73,31 @@ func TestGetChannelForRequestFiltersPathBeforePrioritySelection(t *testing.T) {
 	require.Nil(t, selected)
 }
 
-func TestGetChannelForRequestFiltersConfiguredStandardEndpoints(t *testing.T) {
+func TestGetChannelForRequestFiltersStandardEndpointsByTypeCapability(t *testing.T) {
 	db := useModelIntegrationTestDB(t, &Channel{}, &Ability{})
-
-	responseSettings, err := common.Marshal(dto.ChannelOtherSettings{
-		SupportedEndpointTypes: []string{"openai", "openai-response"},
-	})
-	require.NoError(t, err)
-	messagesSettings, err := common.Marshal(dto.ChannelOtherSettings{
-		SupportedEndpointTypes: []string{"openai", "anthropic"},
-	})
-	require.NoError(t, err)
 
 	highPriority := int64(100)
 	lowPriority := int64(10)
 	weight := uint(100)
 	responseChannel := Channel{
-		Type:          constant.ChannelTypeOpenAI,
-		Key:           "response-key",
-		Status:        common.ChannelStatusEnabled,
-		Name:          "response-channel",
-		Models:        "shared-model",
-		Group:         "standard-path-group",
-		Priority:      &lowPriority,
-		Weight:        &weight,
-		OtherSettings: string(responseSettings),
+		Type:     constant.ChannelTypeOpenAI,
+		Key:      "response-key",
+		Status:   common.ChannelStatusEnabled,
+		Name:     "response-channel",
+		Models:   "shared-model",
+		Group:    "standard-path-group",
+		Priority: &lowPriority,
+		Weight:   &weight,
 	}
 	messagesChannel := Channel{
-		Type:          constant.ChannelTypeAnthropic,
-		Key:           "messages-key",
-		Status:        common.ChannelStatusEnabled,
-		Name:          "messages-channel",
-		Models:        "shared-model",
-		Group:         "standard-path-group",
-		Priority:      &highPriority,
-		Weight:        &weight,
-		OtherSettings: string(messagesSettings),
+		Type:     constant.ChannelTypeAnthropic,
+		Key:      "messages-key",
+		Status:   common.ChannelStatusEnabled,
+		Name:     "messages-channel",
+		Models:   "shared-model",
+		Group:    "standard-path-group",
+		Priority: &highPriority,
+		Weight:   &weight,
 	}
 	require.NoError(t, db.Create(&responseChannel).Error)
 	require.NoError(t, db.Create(&messagesChannel).Error)
@@ -129,12 +119,11 @@ func TestGetChannelForRequestSkipsRejectedProtocol(t *testing.T) {
 	db := useModelIntegrationTestDB(t, &Channel{}, &Ability{})
 
 	rejectingSettings, err := common.Marshal(dto.ChannelOtherSettings{
-		UpstreamProtocols: []string{"chat"},
-		RejectedProtocols: []string{"messages"},
+		ChannelRouting: routingfixture.ProtocolTable(constant.ChannelTypeOpenAI, []string{"chat"}, []string{"messages"}),
 	})
 	require.NoError(t, err)
 	fallbackSettings, err := common.Marshal(dto.ChannelOtherSettings{
-		UpstreamProtocols: []string{"chat"},
+		ChannelRouting: routingfixture.ProtocolTable(constant.ChannelTypeOpenAI, []string{"chat"}, nil),
 	})
 	require.NoError(t, err)
 

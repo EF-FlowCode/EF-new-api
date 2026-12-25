@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const mysql = require('mysql2/promise');
 const matrix = require('./task-pricing-matrix.cjs');
+const attachBindings = require('./task-pricing-bindings.cjs');
 assert(fs.existsSync('/.dockerenv'), 'Run through Docker release checks');
 const root = process.env.RELEASE_DIR;
 const state = JSON.parse(fs.readFileSync(path.join(root, 'state.json'), 'utf8'));
@@ -106,16 +107,9 @@ let db;
       assert.equal(provenance.source_hash, preview.source_hash);
       const recorded = provenance.entries.filter(e => priced.has(e.status) && e.rule);
       const expected = applyTaskEntries(JSON.parse(provenance.original), recorded);
-      // The baseline strips production channel IDs from audit entries; re-attach
-      // the clone's own fixed bindings, one per recorded entry.
-      const bound = await rows('SELECT b.channel_id, b.`key`, c.models FROM task_plugin_production_bindings b JOIN channels c ON c.id=b.channel_id ORDER BY b.channel_id');
-      const entries = [];
-      for (const key of new Set(recorded.map(e => e.model + '\u0000' + e.plugin))) {
-        const group = recorded.filter(e => e.model + '\u0000' + e.plugin === key);
-        const channels = bound.filter(b => b.key === group[0].plugin && b.models.split(',').includes(group[0].model));
-        assert.equal(channels.length, group.length, 'Clone bindings for ' + group[0].model + ' do not match the recorded migration entries');
-        channels.forEach((ch, i) => entries.push({...group[i], channel_id: ch.channel_id}));
-      }
+      const bound = await rows('SELECT b.channel_id, b.`key`, b.source_hash, b.version, c.id, c.models, c.model_mapping FROM task_plugin_production_bindings b LEFT JOIN channels c ON c.id=b.channel_id ORDER BY b.channel_id');
+      const {entries, reconciled} = attachBindings(recorded, bound);
+      report.reconciled_bindings = reconciled;
       for (const name of new Set(entries.map(e => e.model)))
         assert.deepEqual(document.models[name], expected.models[name],
           'Task model ' + name + ' price changed after migration; recorded rules no longer prove its billing, add a fixture');

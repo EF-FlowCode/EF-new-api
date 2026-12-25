@@ -9,8 +9,10 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 
 	"eflow.local/new-api/constant"
+	"github.com/andybalholm/brotli"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
 	"github.com/stretchr/testify/assert"
@@ -18,6 +20,53 @@ import (
 )
 
 var zstdMagic = []byte{0x28, 0xb5, 0x2f, 0xfd}
+
+func TestDecompressRequestBrotli(t *testing.T) {
+	previous := constant.MaxRequestBodyMB
+	constant.MaxRequestBodyMB = 1
+	t.Cleanup(func() { constant.MaxRequestBodyMB = previous })
+
+	const limit = 1 << 20
+	payload := bytes.Repeat([]byte("a"), limit+1)
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"exact decoded limit", limit},
+		{"one byte over the decoded limit", limit + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var encoded bytes.Buffer
+			writer := brotli.NewWriter(&encoded)
+			_, err := writer.Write(payload[:tc.size])
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+			require.Less(t, encoded.Len(), limit)
+
+			router := gin.New()
+			router.POST("/", DecompressRequestMiddleware(), func(c *gin.Context) {
+				require.Empty(t, c.GetHeader("Content-Encoding"))
+				body, readErr := io.ReadAll(c.Request.Body)
+				if tc.size > limit {
+					var limitErr *http.MaxBytesError
+					require.ErrorAs(t, readErr, &limitErr)
+					require.Equal(t, int64(limit), limitErr.Limit)
+				} else {
+					require.NoError(t, readErr)
+				}
+				require.Equal(t, payload[:limit], body)
+				c.Status(http.StatusNoContent)
+			})
+			// Exercise fragmented reads through the actual middleware.
+			req := httptest.NewRequest(http.MethodPost, "/", iotest.OneByteReader(&encoded))
+			req.Header.Set("Content-Encoding", "br")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			require.NoError(t, req.Body.Close())
+			require.Equal(t, http.StatusNoContent, rec.Code)
+		})
+	}
+}
 
 // zstdRLEBlock is a last block that repeats 'a' once.
 var zstdRLEBlock = []byte{0x0b, 0x00, 0x00, 'a'}

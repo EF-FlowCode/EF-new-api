@@ -38,12 +38,14 @@ export const DEFAULT_CONFIG: PlaygroundConfig = {
   stream: true,
 }
 
+// 采样参数默认全部不发送，用模型自己的默认值（新一代 Claude 等收到 temperature / top_p 会报错，
+// top_p=1 和两个惩罚 0 本来也等于模型默认）。用户在“设置”里逐项开启后才随请求发送。
 export const DEFAULT_PARAMETER_ENABLED: ParameterEnabled = {
-  temperature: true,
-  top_p: true,
+  temperature: false,
+  top_p: false,
   max_tokens: false,
-  frequency_penalty: true,
-  presence_penalty: true,
+  frequency_penalty: false,
+  presence_penalty: false,
   seed: false,
 }
 
@@ -52,11 +54,20 @@ export const STORAGE_KEYS = {
   CONFIG: 'playground_config',
   // 单会话时代的消息，仅用于迁移进第一个会话
   MESSAGES: 'playground_messages',
-  PARAMETER_ENABLED: 'playground_parameter_enabled',
+  // 参数开关。2026-12 改为“默认全关”时换了键名，旧键里的开关（多为当年默认开启）一次性作废，
+  // 所有人回到全关；旧键在 loadParameterEnabled 里按用户删除。
+  PARAMETER_ENABLED: 'playground_parameter_enabled_v2',
+  LEGACY_PARAMETER_ENABLED: 'playground_parameter_enabled',
+  // 所有会话存在一个键里的旧格式，仅用于迁移到按会话分键
   SESSIONS: 'playground_sessions',
+  // 按会话分键：playground_session:<用户 ID>:<会话 ID>
+  SESSION: 'playground_session',
   ACTIVE_SESSION: 'playground_active_session',
   SYSTEM_PRESETS: 'playground_system_presets',
 } as const
+
+// 本地最多保留的会话数；再新建会话时删除最早的一个并提示
+export const MAX_SESSIONS = 50
 
 // 会话标题未派生前的占位（展示时翻译）
 export const DEFAULT_SESSION_TITLE = 'New Chat'

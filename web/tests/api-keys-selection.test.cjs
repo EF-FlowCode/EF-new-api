@@ -121,6 +121,11 @@ let browser
     .waitFor({ state: 'detached' })
   await ready('key-2')
   await assertClear()
+  // The filter is applied by the server, not to the current page only.
+  assert.match(
+    await page.evaluate(() => document.documentElement.dataset.request),
+    /[?&]status=2(&|$)/
+  )
 
   // Background refresh locks selected rows and bulk actions while the visible
   // page is stale, including keyboard interaction through the inert subtree.

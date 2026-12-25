@@ -149,10 +149,11 @@ func TestRequestConverterRegistryListsSupportedTextConverters(t *testing.T) {
 			},
 		},
 		{
-			converter: requestConverterResponsesToClaude,
-			from:      types.RelayFormatOpenAIResponses,
-			to:        types.RelayFormatClaude,
-			quality:   RequestConverterQualityFair,
+			converter:      requestConverterResponsesToClaude,
+			from:           types.RelayFormatOpenAIResponses,
+			to:             types.RelayFormatClaude,
+			quality:        RequestConverterQualityFair,
+			advancedCustom: true,
 		},
 		{
 			converter:      ConverterOpenAIResponsesToGemini,
@@ -273,7 +274,7 @@ func TestGeminiThinkingLevelCaseInsensitiveAcrossPaths(t *testing.T) {
 		assert.Equal(t, "ULTRA", info.GetReasoningEffort())
 	})
 
-	t.Run("suffix state validates uppercase level against normalized effort", func(t *testing.T) {
+	t.Run("suffix state canonicalizes uppercase level", func(t *testing.T) {
 		info := &convmeta.Values{
 			OriginModelName:     "gemini-3.7-flash-thinking-medium",
 			UpstreamModelName:   "gemini-3.7-flash",
@@ -283,7 +284,8 @@ func TestGeminiThinkingLevelCaseInsensitiveAcrossPaths(t *testing.T) {
 		req := newRequest("MEDIUM")
 		require.NoError(t, ApplyGeminiThinkingConfigChecked(req, info))
 		assert.Equal(t, "medium", info.GetReasoningEffort())
-		assert.Equal(t, "MEDIUM", req.GenerationConfig.ThinkingConfig.ThinkingLevel)
+		// 带后缀的请求先按上游口径（8a11b4305）归一原生 thinkingConfig，发往上游的是规范写法。
+		assert.Equal(t, "medium", req.GenerationConfig.ThinkingConfig.ThinkingLevel)
 	})
 
 	t.Run("gemini to openai conversion accepts uppercase level", func(t *testing.T) {
@@ -300,15 +302,19 @@ func TestGeminiThinkingLevelCaseInsensitiveAcrossPaths(t *testing.T) {
 		assert.Equal(t, "medium", info.GetReasoningEffort())
 	})
 
-	t.Run("gemini to openai conversion still rejects unsupported level", func(t *testing.T) {
+	t.Run("gemini to openai conversion maps unsupported level to the nearest supported one", func(t *testing.T) {
 		info := &convmeta.Values{
 			OriginModelName:   "gemini-3-pro-preview",
 			UpstreamModelName: "gemini-3-pro-preview",
 			ConversionChain:   []types.RelayFormat{types.RelayFormatGemini},
 		}
-		_, err := ConvertRequest(nil, info, types.RelayFormatOpenAI, newRequest("MINIMAL"))
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "not supported by model")
+		req := newRequest("MINIMAL")
+		result, err := ConvertRequest(nil, info, types.RelayFormatOpenAI, req)
+		require.NoError(t, err)
+		openaiReq, ok := result.Value.(*dto.GeneralOpenAIRequest)
+		require.True(t, ok)
+		assert.Equal(t, "low", openaiReq.ReasoningEffort)
+		assert.Equal(t, "MINIMAL", req.GenerationConfig.ThinkingConfig.ThinkingLevel, "the client's request is not rewritten")
 	})
 }
 

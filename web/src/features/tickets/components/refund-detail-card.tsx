@@ -3,6 +3,7 @@ import { Copy } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { displayAmountToQuota, formatQuotaWithCurrency } from '@/lib/currency'
+import { quotaStat } from '@/lib/stat-value'
 import { cn } from '@/lib/utils'
 import { useIsAdmin } from '@/hooks/use-admin'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
@@ -20,6 +21,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Textarea } from '@/components/ui/textarea'
+import { StatGroup } from '@/components/stat-group'
 import { fetchUserQuota, postTicketReply, updateRefundStatus } from '../api'
 import { formatTicketTimestamp } from '../lib/ticket-utils'
 import {
@@ -96,7 +98,7 @@ type Props = {
 }
 
 export function RefundDetailCard({ ticket, refund, admin, onChanged }: Props) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const isPending = refund.refund_status === REFUND_STATUS.PENDING
   // eflow: 客服 (role>=5) 只能 write_off 批准 + 驳回；subtract/override 属于资金调账，
   // 仅 admin 以上可见可改。后端 controller/ticket.go::UpdateRefundStatus 会兜底拒绝。
@@ -257,15 +259,10 @@ export function RefundDetailCard({ ticket, refund, admin, onChanged }: Props) {
   }
 
   const statusMeta = REFUND_STATUS_META[refund.refund_status]
-  const requestedAmount = formatQuotaWithCurrency(refund.refund_quota)
-  const frozenAmount = formatQuotaWithCurrency(
-    refund.frozen_quota || refund.refund_quota
-  )
-  const snapshotAmount = formatQuotaWithCurrency(refund.user_quota_snapshot)
 
   return (
-    <div className='bg-card rounded-2xl border p-4 sm:p-5'>
-      <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
+    <div className='rounded-lg border p-4 sm:p-5'>
+      <div className='flex flex-wrap items-center justify-between gap-3'>
         <div className='flex items-center gap-2'>
           <h3 className='text-base font-semibold'>{t('Refund details')}</h3>
           {statusMeta && (
@@ -297,49 +294,40 @@ export function RefundDetailCard({ ticket, refund, admin, onChanged }: Props) {
         )}
       </div>
 
-      {/* Highlight cards */}
-      <div className='mt-4 grid grid-cols-1 gap-3 md:grid-cols-3'>
-        <div className='bg-primary/5 rounded-xl p-4'>
-          <div className='text-muted-foreground text-xs'>
-            {t('Requested refund amount')}
-          </div>
-          <div className='text-primary mt-1 text-xl font-semibold'>
-            {requestedAmount}
-          </div>
-        </div>
-        <div
-          className={cn(
-            'rounded-xl p-4',
-            isPending ? 'bg-amber-500/10' : 'bg-muted/40'
-          )}
-        >
-          <div className='text-muted-foreground text-xs'>
-            {isPending ? t('Currently frozen') : t('Frozen at submission')}
-          </div>
-          <div
-            className={cn(
-              'mt-1 text-lg font-semibold',
-              isPending && 'text-amber-700 dark:text-amber-400'
-            )}
-          >
-            {frozenAmount}
-          </div>
-          <div className='text-muted-foreground mt-0.5 text-xs'>
-            {isPending
+      <StatGroup
+        className='mt-4'
+        aria-label={t('Refund details')}
+        items={[
+          {
+            key: 'requested',
+            label: t('Requested refund amount'),
+            value: quotaStat(refund.refund_quota, i18n.language),
+          },
+          {
+            key: 'frozen',
+            label: isPending
+              ? t('Currently frozen')
+              : t('Frozen at submission'),
+            value: quotaStat(
+              refund.frozen_quota || refund.refund_quota,
+              i18n.language
+            ),
+            hint: isPending
               ? t('Already deducted from the user balance')
-              : t('Freeze released after the ticket closed')}
-          </div>
-        </div>
-        <div className='bg-muted/40 rounded-xl p-4'>
-          <div className='text-muted-foreground text-xs'>
-            {t('Available at submission')}
-          </div>
-          <div className='mt-1 text-lg font-semibold'>{snapshotAmount}</div>
-        </div>
-      </div>
+              : t('Freeze released after the ticket closed'),
+          },
+        ]}
+        secondary={[
+          {
+            key: 'available',
+            label: t('Available at submission'),
+            value: quotaStat(refund.user_quota_snapshot, i18n.language),
+          },
+        ]}
+      />
 
       {/* Payee details */}
-      <div className='mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2'>
+      <div className='mt-4 grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-3'>
         <div>
           <div className='text-muted-foreground text-xs'>{t('Payee type')}</div>
           <div className='mt-0.5 text-sm'>
@@ -383,7 +371,7 @@ export function RefundDetailCard({ ticket, refund, admin, onChanged }: Props) {
         <div className='text-muted-foreground text-xs'>
           {t('Refund reason')}
         </div>
-        <div className='bg-muted/40 mt-1 rounded-lg p-3 text-sm whitespace-pre-wrap'>
+        <div className='bg-muted/40 mt-1 rounded-lg p-3 text-sm wrap-anywhere whitespace-pre-wrap'>
           {refund.reason || (
             <span className='text-muted-foreground'>
               {t('No reason provided')}

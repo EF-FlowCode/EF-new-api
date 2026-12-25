@@ -18,9 +18,10 @@ import (
 // The caller MUST invoke closer.Close() once the upstream call has finished
 // (typically via defer) to release the disk file / memory accounting.
 //
-// The returned body exposes replay metadata without exposing io.Closer to the
-// transport. The caller owns the returned closer and must release it after the
-// upstream request finishes.
+// The returned body reads through its own cursor and exposes its size and
+// replay capability. Closing the body, as the transport does, releases only
+// that cursor; the caller owns the returned closer and must release it after
+// the upstream request finishes.
 func NewOutboundJSONBody(data []byte) (body common.ReplayableBody, closer io.Closer, err error) {
 	storage, err := common.CreateBodyStorage(data)
 	if err != nil {

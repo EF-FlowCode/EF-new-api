@@ -11,20 +11,18 @@ import (
 )
 
 func TestProductionPreparedRechecksSwitches(t *testing.T) {
-	for _, change := range []string{"total", "factory", "provider", "binding", "unbind", "rebind", "storage"} {
+	for _, change := range []string{"total", "provider", "binding", "unbind", "rebind", "storage"} {
 		t.Run(change, func(t *testing.T) {
 			source, err := plugins.Source("happyhorse")
 			require.NoError(t, err)
 			store := &memoryStore{state: model.TaskPluginSnapshot{Revision: 1, Enabled: true, FactoryEnabled: true}}
 			m := NewManager(store, map[string]string{"happyhorse": source})
-			require.NoError(t, m.BindProduction(t.Context(), 58, ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Factory: true, Enabled: true}))
+			require.NoError(t, m.BindProduction(t.Context(), 58, ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Enabled: true}))
 			prepared, err := m.PrepareProductionSubmit(t.Context(), 58, map[string]any{"model": "local-video", "upstreamModel": "HAPPYHORSE-1.0-T2V", "baseUrl": "https://provider.example", "requestBody": map[string]any{"prompt": "test"}})
 			require.NoError(t, err)
 			switch change {
 			case "total":
 				store.state.Enabled = false
-			case "factory":
-				store.state.FactoryEnabled = false
 			case "provider":
 				store.state.DisabledFactory = []string{"happyhorse"}
 			case "binding":
@@ -61,7 +59,7 @@ func TestProductionBoundModelNormalization(t *testing.T) {
 			localSource := strings.ReplaceAll(source, "happyhorse-1.0", tc.prefix+"-1.0")
 			store := &memoryStore{state: model.TaskPluginSnapshot{Revision: 1, Enabled: true, FactoryEnabled: true}}
 			m := NewManager(store, map[string]string{"happyhorse": localSource})
-			require.NoError(t, m.BindProduction(t.Context(), 58, ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Factory: true, Enabled: true}))
+			require.NoError(t, m.BindProduction(t.Context(), 58, ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Enabled: true}))
 			body := map[string]any{"model": "local-video", "prompt": "test", "seconds": 5}
 			input := map[string]any{"model": "local-video", "upstreamModel": tc.requested, "baseUrl": "https://provider.example", "requestBody": body}
 			prepared, err := m.PrepareProductionSubmit(t.Context(), 58, input)
@@ -91,7 +89,7 @@ func TestProductionModelUsesBoundVersion(t *testing.T) {
 	require.NoError(t, err)
 	store := &memoryStore{state: model.TaskPluginSnapshot{Revision: 1, Enabled: true, FactoryEnabled: true}}
 	m := NewManager(store, map[string]string{"happyhorse": source})
-	require.NoError(t, m.BindProduction(t.Context(), 58, ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 58, ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Enabled: true}))
 	newSource := strings.Replace(source, `version: "1.0.0"`, `version: "2.0.0"`, 1)
 	newSource = strings.ReplaceAll(newSource, "happyhorse-1.0-t2v", "second-version-t2v")
 	_, err = m.Upload(t.Context(), UploadRequest{Source: newSource})
@@ -123,7 +121,7 @@ func TestProductionRejectsModelDeclarationCollision(t *testing.T) {
 	source = strings.Replace(source, `"happyhorse-1.0-i2v"`, `"HAPPYHORSE-1.0-T2V"`, 1)
 	store := &memoryStore{state: model.TaskPluginSnapshot{Revision: 1, Enabled: true, FactoryEnabled: true}}
 	m := NewManager(store, map[string]string{"happyhorse": source})
-	require.Error(t, m.BindProduction(t.Context(), 58, ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Factory: true, Enabled: true}))
+	require.Error(t, m.BindProduction(t.Context(), 58, ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Enabled: true}))
 	require.Empty(t, store.state.Production)
 }
 
@@ -132,7 +130,7 @@ func TestProductionWANCompletionModels(t *testing.T) {
 	require.NoError(t, err)
 	store := &memoryStore{state: model.TaskPluginSnapshot{Revision: 1, Enabled: true, FactoryEnabled: true}}
 	m := NewManager(store, map[string]string{"alibaba": source})
-	require.NoError(t, m.BindProduction(t.Context(), 17, ProductionBindingRequest{Key: "alibaba", Version: "1.3.0", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 17, ProductionBindingRequest{Key: "alibaba", Version: "1.3.0", Enabled: true}))
 	for _, name := range []string{"wan2.2-s2v", "wan3.0-video", "wan3.0-video-prime", "not-declared"} {
 		p, err := m.PrepareProductionSubmit(t.Context(), 17, map[string]any{"upstreamModel": name, "baseUrl": "https://provider.example", "requestBody": map[string]any{"prompt": "test", "image_url": "https://input.example/image.png", "audio_url": "https://input.example/audio.mp3"}})
 		if name == "not-declared" {

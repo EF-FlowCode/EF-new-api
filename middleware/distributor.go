@@ -64,7 +64,7 @@ func Distribute() func(c *gin.Context) {
 				return
 			}
 			if !model.ChannelSupportsRequestPath(channel, c.Request.URL.Path, modelRequest.Model) || !service.AllowsTaskPublicChannel(c, channel) {
-				abortWithOpenAiMessage(c, http.StatusBadRequest, "指定渠道不支持当前请求路径", types.ErrorCodeModelNotFound)
+				abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorChannelPathUnsupported), types.ErrorCodeModelNotFound)
 				return
 			}
 		} else {
@@ -176,7 +176,8 @@ func Distribute() func(c *gin.Context) {
 						return
 					}
 					if channel == nil {
-						abortWithOpenAiMessage(c, http.StatusServiceUnavailable, i18n.T(c, i18n.MsgDistributorNoAvailableChannel, map[string]any{"Group": usingGroup, "Model": modelRequest.Model}), types.ErrorCodeModelNotFound)
+						status, messageID := noChannelStatus(c, usingGroup, modelRequest.Model, userAdditionalTiers, relayRuntimePolicy)
+						abortWithOpenAiMessage(c, status, i18n.T(c, messageID, map[string]any{"Group": usingGroup, "Model": modelRequest.Model}), types.ErrorCodeModelNotFound)
 						return
 					}
 				}
@@ -199,6 +200,27 @@ func Distribute() func(c *gin.Context) {
 	}
 }
 
+// noChannelStatus 区分选不到渠道的两种情况：这次请求可用的所有分组（auto 时为用户可用的
+// auto 分组）的渠道能力里——含已禁用渠道——都没有该模型时返回 404「未配置」；配置了但当前
+// 没有可用渠道（被禁用、协议路由不接、任务公开路由过滤等）仍是 503（移植上游 50a976702）。
+// 查询只发生在失败路径；查询出错时保守按 503。
+func noChannelStatus(c *gin.Context, usingGroup, modelName string, additionalTiers []string, policy service.RelayRuntimePolicy) (int, string) {
+	groups := []string{usingGroup}
+	if usingGroup == "auto" {
+		userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+		groups = service.GetUserAutoGroupWithPolicy(userGroup, additionalTiers, policy.AutoGroupPolicy)
+	}
+	routingModel := modelName
+	if route := service.TaskPublicRoute(c); route != nil && route.RoutingModel != "" {
+		routingModel = route.RoutingModel
+	}
+	configured, err := model.IsModelConfiguredForGroups(groups, routingModel)
+	if err != nil || configured {
+		return http.StatusServiceUnavailable, i18n.MsgDistributorNoAvailableChannel
+	}
+	return http.StatusNotFound, i18n.MsgDistributorModelNotFound
+}
+
 // getModelFromRequest 从请求中读取模型信息
 // 根据 Content-Type 自动处理：
 // - application/json
@@ -208,6 +230,9 @@ func getModelFromRequest(c *gin.Context) (*ModelRequest, error) {
 	if strings.HasPrefix(c.Request.Header.Get("Content-Type"), "application/json") {
 		// Callers add the "invalid request" prefix once when they report it.
 		return getModelFromJSONBody(c)
+	}
+	if count, err := formModelValueCount(c); err == nil && count > 1 {
+		return nil, errModelProvidedTwice
 	}
 
 	var modelRequest ModelRequest
@@ -223,22 +248,48 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	requestBody, err := storage.Bytes()
-	if err != nil {
-		return nil, err
-	}
-	if !gjson.ValidBytes(requestBody) {
-		return nil, errors.New("invalid JSON request body")
-	}
-
-	values := gjson.GetManyBytes(requestBody, "model", "group")
-	model, err := getJSONStringValue(values[0], "model")
-	if err != nil {
-		return nil, err
-	}
-	group, err := getJSONStringValue(values[1], "group")
-	if err != nil {
-		return nil, err
+	var keys jsonModelKeyCounter
+	var model, group string
+	if storage.IsDisk() {
+		// Stream a disk-cached body instead of reading it back into memory.
+		reader, err := storage.NewReader()
+		if err != nil {
+			return nil, err
+		}
+		modelField, groupField, scanErr := scanJSONBodyModelFields(reader, &keys)
+		_ = reader.Close()
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		if keys.count > 1 {
+			return nil, errModelProvidedTwice
+		}
+		if modelField.typeErr != nil {
+			return nil, modelField.typeErr
+		}
+		if groupField.typeErr != nil {
+			return nil, groupField.typeErr
+		}
+		model, group = modelField.value, groupField.value
+	} else {
+		requestBody, err := storage.Bytes()
+		if err != nil {
+			return nil, err
+		}
+		if !gjson.ValidBytes(requestBody) {
+			return nil, errInvalidJSONBody
+		}
+		_, _ = keys.Write(requestBody)
+		if keys.count > 1 {
+			return nil, errModelProvidedTwice
+		}
+		values := gjson.GetManyBytes(requestBody, "model", "group")
+		if model, err = getJSONStringValue(values[0], "model"); err != nil {
+			return nil, err
+		}
+		if group, err = getJSONStringValue(values[1], "group"); err != nil {
+			return nil, err
+		}
 	}
 
 	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
@@ -388,6 +439,9 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		contentType := c.ContentType()
 		if slices.Contains([]string{gin.MIMEPOSTForm, gin.MIMEMultipartPOSTForm}, contentType) {
 			req, err := getModelFromRequest(c)
+			if errors.Is(err, errModelProvidedTwice) {
+				return nil, false, err
+			}
 			if err == nil && req.Model != "" {
 				modelRequest.Model = req.Model
 			}
@@ -400,14 +454,22 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "tts-1")
 		} else if strings.HasPrefix(c.Request.URL.Path, "/v1/audio/translations") {
 			// 先尝试从请求读取
-			if req, err := getModelFromRequest(c); err == nil && req.Model != "" {
+			req, err := getModelFromRequest(c)
+			if errors.Is(err, errModelProvidedTwice) {
+				return nil, false, err
+			}
+			if err == nil && req.Model != "" {
 				modelRequest.Model = req.Model
 			}
 			modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "whisper-1")
 			relayMode = relayconstant.RelayModeAudioTranslation
 		} else if strings.HasPrefix(c.Request.URL.Path, "/v1/audio/transcriptions") {
 			// 先尝试从请求读取
-			if req, err := getModelFromRequest(c); err == nil && req.Model != "" {
+			req, err := getModelFromRequest(c)
+			if errors.Is(err, errModelProvidedTwice) {
+				return nil, false, err
+			}
+			if err == nil && req.Model != "" {
 				modelRequest.Model = req.Model
 			}
 			modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "whisper-1")

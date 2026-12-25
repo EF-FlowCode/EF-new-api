@@ -23,10 +23,12 @@ func TestRelayKitGeminiLevelUsesSourceModel(t *testing.T) {
 		ChannelMeta:     &relaycommon.ChannelMeta{UpstreamModelName: "gpt-target"},
 	}
 	req := &dto.GeminiChatRequest{GenerationConfig: dto.GeminiChatGenerationConfig{ThinkingConfig: &dto.GeminiThinkingConfig{ThinkingLevel: " MEDIUM "}}}
-	_, err := ConvertGeminiRequestToOpenAI(context.Background(), info, req)
-	require.ErrorContains(t, err, "not supported by model")
-	info.OriginModelName = "gemini-3.7-flash"
+	// gemini-3-pro 不支持 medium：按上游口径（8a11b4305）改写为 high，不再本地报错。
 	out, err := ConvertGeminiRequestToOpenAI(context.Background(), info, req)
+	require.NoError(t, err)
+	require.Equal(t, "high", out.ReasoningEffort)
+	info.OriginModelName = "gemini-3.7-flash"
+	out, err = ConvertGeminiRequestToOpenAI(context.Background(), info, req)
 	require.NoError(t, err)
 	require.Equal(t, "gpt-target", out.Model)
 	require.Equal(t, "medium", out.ReasoningEffort)
@@ -194,8 +196,10 @@ func TestConvertOpenAIRequestToGeminiAppliesHostSettings(t *testing.T) {
 	assert.Equal(t, "OFF", converted.SafetySettings[0].Threshold)
 	require.Nil(t, converted.GenerationConfig.ThinkingConfig)
 	request.ExtraBody = []byte(`{"google":{"thinking_config":{"thinking_budget":0,"include_thoughts":false}}}`)
-	_, err = ConvertOpenAIRequestToGemini(context.Background(), &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-2.5-flash-image"}}, request)
-	require.ErrorContains(t, err, "does not support configurable thinking")
+	// 不支持思考配置的模型按上游口径（8a11b4305）丢弃 thinkingConfig，请求照常发出。
+	converted, err = ConvertOpenAIRequestToGemini(context.Background(), &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-2.5-flash-image"}}, request)
+	require.NoError(t, err)
+	require.Nil(t, converted.GenerationConfig.ThinkingConfig)
 	request.Model = "gemini-2.5-flash"
 	converted, err = ConvertOpenAIRequestToGemini(context.Background(), &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: request.Model}}, request)
 	require.NoError(t, err)

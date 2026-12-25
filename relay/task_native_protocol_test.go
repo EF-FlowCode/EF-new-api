@@ -29,7 +29,7 @@ func TestTaskEntryDurableMySQL(t *testing.T) {
 			require.NoError(t, err)
 			m := durableTestManager(t, "doubao", source, 54)
 			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = 54").Updates(map[string]any{"status": common.ChannelStatusEnabled, "models": "Movie", "model_mapping": `{"Movie":"doubao-seedance-1-0-lite-t2v"}`}).Error)
-			require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2-eflow.1", Factory: true, Enabled: true}))
+			require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.3-eflow.1", Enabled: true}))
 			old := ratio_setting.ModelPrice2JSONString()
 			t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(old)) })
 			require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"Movie":0.0123,"doubao-seedance-1-0-lite-t2v":0.00001}`))
@@ -110,7 +110,7 @@ func TestTaskEntryAnyModelMySQL(t *testing.T) {
 	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{"billing_setting.task_expressions": rules}))
 	m := durableTestManager(t, "doubao", source, 54)
 	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = 54").Updates(map[string]any{"status": common.ChannelStatusEnabled, "models": "seedance-2.5"}).Error)
-	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.2-eflow.1", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 54, management.ProductionBindingRequest{Key: "doubao", Version: "1.0.3-eflow.1", Enabled: true}))
 	path := "/doubao/api/v3/contents/generations/tasks"
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -171,7 +171,7 @@ func TestTaskEntrySunoMismatchDoesNotDebit(t *testing.T) {
 	require.NoError(t, err)
 	m := durableTestManager(t, "sunoapi", source, 36)
 	require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = 36").Updates(map[string]any{"status": common.ChannelStatusEnabled, "models": "suno_lyrics"}).Error)
-	require.NoError(t, m.BindProduction(t.Context(), 36, management.ProductionBindingRequest{Key: "sunoapi", Version: "1.0.3", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 36, management.ProductionBindingRequest{Key: "sunoapi", Version: "1.0.3", Enabled: true}))
 	pin, err := m.ResolveGenericRoute(t.Context(), "sunoapi", "suno_lyrics")
 	require.NoError(t, err)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())

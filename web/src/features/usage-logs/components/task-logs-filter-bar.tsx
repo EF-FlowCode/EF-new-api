@@ -1,18 +1,18 @@
 import { useState, useEffect, useCallback, type ReactNode } from 'react'
 import { useQueryClient, useIsFetching } from '@tanstack/react-query'
-import { useNavigate, getRouteApi } from '@tanstack/react-router'
+import { useNavigate, useSearch } from '@tanstack/react-router'
 import { Loader2, RotateCcw, Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { useIsAdmin } from '@/hooks/use-admin'
+import { useAdminView } from '@/hooks/use-admin-view'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { CompactDateTimeRangePicker } from '@/components/compact-date-time-range-picker'
 import { buildSearchParams } from '../lib/filter'
-import { getDefaultTimeRange } from '../lib/utils'
+import { getDefaultTaskTimeRange } from '../lib/utils'
 import type { DrawingLogFilters, LogCategory, TaskLogFilters } from '../types'
 import { TaskReviewQueue } from './dialogs/task-review-dialog'
 
-const route = getRouteApi('/_authenticated/usage-logs/$section')
+// eflow: 宽松读取 search，兼容 /usage-logs/$section 与 /admin/logs/*。
 
 type TaskLikeLogCategory = Extract<LogCategory, 'drawing' | 'task'>
 type TaskLogsFilters = DrawingLogFilters | TaskLogFilters
@@ -51,24 +51,25 @@ function setFilterValue(
 
 export function TaskLogsFilterBar(props: TaskLogsFilterBarProps) {
   const { t } = useTranslation()
-  const navigate = useNavigate()
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const navigate = useNavigate() as unknown as (opts: any) => void
   const queryClient = useQueryClient()
-  const searchParams = route.useSearch()
-  const isAdmin = useIsAdmin()
+  const searchParams = useSearch({ strict: false }) as Record<string, unknown>
+  const isAdmin = useAdminView()
   const fetchingLogs = useIsFetching({ queryKey: ['logs'] })
 
   const [filters, setFilters] = useState<TaskLogsFilters>(() => {
-    const { start, end } = getDefaultTimeRange()
+    const { start, end } = getDefaultTaskTimeRange()
     return { startTime: start, endTime: end }
   })
 
   useEffect(() => {
-    const { start, end } = getDefaultTimeRange()
+    const { start, end } = getDefaultTaskTimeRange()
     const baseFilters = {
       startTime: searchParams.startTime
-        ? new Date(searchParams.startTime)
+        ? new Date(searchParams.startTime as string)
         : start,
-      endTime: searchParams.endTime ? new Date(searchParams.endTime) : end,
+      endTime: searchParams.endTime ? new Date(searchParams.endTime as string) : end,
       ...(searchParams.channel
         ? { channel: String(searchParams.channel) }
         : {}),
@@ -105,8 +106,7 @@ export function TaskLogsFilterBar(props: TaskLogsFilterBarProps) {
   const handleApply = useCallback(() => {
     const filterParams = buildSearchParams(filters, props.logCategory)
     navigate({
-      to: '/usage-logs/$section',
-      params: { section: props.logCategory },
+      to: '.',
       search: {
         ...filterParams,
         page: 1,
@@ -116,13 +116,12 @@ export function TaskLogsFilterBar(props: TaskLogsFilterBarProps) {
   }, [filters, navigate, props.logCategory, queryClient])
 
   const handleReset = useCallback(() => {
-    const { start, end } = getDefaultTimeRange()
+    const { start, end } = getDefaultTaskTimeRange()
     const resetFilters: TaskLogsFilters = { startTime: start, endTime: end }
     setFilters(resetFilters)
 
     navigate({
-      to: '/usage-logs/$section',
-      params: { section: props.logCategory },
+      to: '.',
       search: {
         page: 1,
         startTime: start.getTime(),
@@ -130,7 +129,7 @@ export function TaskLogsFilterBar(props: TaskLogsFilterBarProps) {
       },
     })
     queryClient.invalidateQueries({ queryKey: ['logs'] })
-  }, [navigate, props.logCategory, queryClient])
+  }, [navigate, queryClient])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -198,7 +197,7 @@ export function TaskLogsFilterBar(props: TaskLogsFilterBarProps) {
             )}
             {t('Search')}
           </Button>
-          {props.logCategory === 'task' && <TaskReviewQueue />}
+          {isAdmin && props.logCategory === 'task' && <TaskReviewQueue />}
           {props.viewOptions}
         </div>
       </div>

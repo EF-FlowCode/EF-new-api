@@ -67,6 +67,16 @@ export function getDefaultTimeRange(): { start: Date; end: Date } {
 }
 
 /**
+ * eflow: async tasks are few and run for minutes; a task stuck since yesterday
+ * must still be visible, so their default window is the last 7 days.
+ */
+export function getDefaultTaskTimeRange(): { start: Date; end: Date } {
+  const { start, end } = getDefaultTimeRange()
+  start.setDate(start.getDate() - 6)
+  return { start, end }
+}
+
+/**
  * Convert milliseconds timestamp to seconds for API
  */
 function timestampToSeconds(ms: number): number {
@@ -97,10 +107,11 @@ export function buildQueryParams(
  */
 function buildTimeRangeParams(
   searchParams: Record<string, unknown>,
-  useMilliseconds: boolean
+  useMilliseconds: boolean,
+  defaultRange: () => { start: Date; end: Date } = getDefaultTimeRange
 ): { start_timestamp?: number; end_timestamp?: number } {
   const hasTimeParams = searchParams.startTime ?? searchParams.endTime
-  const defaultTimeRange = !hasTimeParams ? getDefaultTimeRange() : null
+  const defaultTimeRange = !hasTimeParams ? defaultRange() : null
 
   const convertTimestamp = (timestamp: number) =>
     useMilliseconds ? timestamp : timestampToSeconds(timestamp)
@@ -145,7 +156,11 @@ export function buildBaseParams(config: {
           channel_id: String(searchParams.channel),
         }
       : {}),
-    ...buildTimeRangeParams(searchParams, useMilliseconds),
+    ...buildTimeRangeParams(
+      searchParams,
+      useMilliseconds,
+      getDefaultTaskTimeRange
+    ),
   }
 }
 

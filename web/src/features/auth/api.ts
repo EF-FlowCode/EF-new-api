@@ -101,10 +101,11 @@ export async function acknowledgeRiskWarning(): Promise<void> {
 
 // Send password reset email
 export async function sendPasswordResetEmail(
-  email: string
+  email: string,
+  turnstile?: string
 ): Promise<ApiResponse> {
   const res = await api.get('/api/reset_password', {
-    params: { email },
+    params: { email, turnstile },
   })
   return res.data
 }

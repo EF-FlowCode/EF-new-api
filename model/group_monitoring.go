@@ -21,7 +21,10 @@ type ChannelMonitoringStat struct {
 	LastTestTime     int64   `json:"last_test_time" gorm:"bigint;default:0"`
 	LastTestModel    string  `json:"last_test_model" gorm:"type:varchar(255);default:''"`
 	IsOnline         bool    `json:"is_online" gorm:"default:false"`
-	UpdatedAt        int64   `json:"updated_at" gorm:"bigint"`
+	// InterruptedAfterOutput（eflow）：可用率窗口内「已送达内容后中途中断、按已交付部分
+	// 结算」的流请求数。这些请求按成功计入可用率，这里只单独计数，仅管理员接口返回。
+	InterruptedAfterOutput int64 `json:"interrupted_after_output" gorm:"bigint;default:0"`
+	UpdatedAt              int64 `json:"updated_at" gorm:"bigint"`
 }
 
 type GroupMonitoringStat struct {
@@ -35,7 +38,9 @@ type GroupMonitoringStat struct {
 	TotalChannels    int     `json:"total_channels" gorm:"default:0"`
 	GroupRatio       float64 `json:"group_ratio" gorm:"type:decimal(10,4);default:1"`
 	LastTestModel    string  `json:"last_test_model" gorm:"type:varchar(255);default:''"`
-	UpdatedAt        int64   `json:"updated_at" gorm:"bigint"`
+	// InterruptedAfterOutput（eflow）：见 ChannelMonitoringStat，分组内各渠道之和。
+	InterruptedAfterOutput int64 `json:"interrupted_after_output" gorm:"bigint;default:0"`
+	UpdatedAt              int64 `json:"updated_at" gorm:"bigint"`
 }
 
 type MonitoringHistory struct {
@@ -96,7 +101,7 @@ func UpsertGroupMonitoringStat(stat *GroupMonitoringStat) error {
 		Columns: []clause.Column{{Name: "group_name"}},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"availability_rate", "cache_hit_rate", "avg_response_time", "avg_frt",
-			"online_channels", "total_channels", "group_ratio", "last_test_model", "updated_at",
+			"online_channels", "total_channels", "group_ratio", "last_test_model", "interrupted_after_output", "updated_at",
 		}),
 	}).Create(stat).Error
 }
@@ -284,13 +289,14 @@ func ResetStaleChannelMonitoringStats(groups []string, cycleStart int64) error {
 	}
 	return DB.Model(&ChannelMonitoringStat{}).
 		Where("group_name IN ? AND updated_at < ?", groups, cycleStart).
-		Where("availability_rate <> -1 OR cache_hit_rate <> -1 OR is_online = ? OR avg_response_time <> 0 OR avg_frt <> 0", true).
+		Where("availability_rate <> -1 OR cache_hit_rate <> -1 OR is_online = ? OR avg_response_time <> 0 OR avg_frt <> 0 OR interrupted_after_output <> 0", true).
 		UpdateColumns(map[string]any{
-			"availability_rate": -1,
-			"cache_hit_rate":    -1,
-			"avg_response_time": 0,
-			"avg_frt":           0,
-			"is_online":         false,
+			"availability_rate":        -1,
+			"cache_hit_rate":           -1,
+			"avg_response_time":        0,
+			"avg_frt":                  0,
+			"is_online":                false,
+			"interrupted_after_output": 0,
 		}).Error
 }
 
@@ -302,7 +308,7 @@ func BatchUpsertChannelMonitoringStats(stats []*ChannelMonitoringStat) error {
 				Columns: []clause.Column{{Name: "group_name"}, {Name: "channel_id"}},
 				DoUpdates: clause.AssignmentColumns([]string{
 					"availability_rate", "cache_hit_rate", "avg_response_time", "avg_frt",
-					"last_test_time", "last_test_model", "is_online", "updated_at",
+					"last_test_time", "last_test_model", "is_online", "interrupted_after_output", "updated_at",
 				}),
 			}).Create(stat).Error; err != nil {
 				return err

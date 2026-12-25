@@ -325,7 +325,7 @@ export function WaffoSettingsSection(props: Props) {
         </div>
 
         <div className='rounded-md border'>
-          <Table>
+          <Table pinActions>
             <TableHeader>
               <TableRow>
                 <TableHead>{t('Display name')}</TableHead>

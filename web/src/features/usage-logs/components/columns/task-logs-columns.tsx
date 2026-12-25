@@ -3,12 +3,18 @@ import { useState, useMemo } from 'react'
 import type { ColumnDef } from '@tanstack/react-table'
 import { Music } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { formatQuotaWithCurrency } from '@/lib/currency'
 import { formatTimestampToDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { DataTableColumnHeader } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
-import { TASK_ACTIONS, TASK_STATUS } from '../../constants'
+import {
+  ACTIVE_TASK_STATUSES,
+  REVIEWABLE_TASK_STATUSES,
+  TASK_STATUS,
+  VIDEO_TASK_ACTIONS,
+} from '../../constants'
 import { getLogAvatarStyle } from '../../lib/avatar-color'
 import { taskActionMapper, taskStatusMapper } from '../../lib/mappers'
 import type { TaskLog } from '../../types'
@@ -18,6 +24,7 @@ import {
 } from '../dialogs/audio-preview-dialog'
 import { FailReasonDialog } from '../dialogs/fail-reason-dialog'
 import { TaskReviewButton } from '../dialogs/task-review-dialog'
+import { ModelBadge } from '../model-badge'
 import { useUsageLogsContext } from '../usage-logs-provider'
 import {
   createDurationColumn,
@@ -72,7 +79,10 @@ function AudioPreviewCell({ log }: { log: TaskLog }) {
   )
 }
 
-export function useTaskLogsColumns(isAdmin: boolean): ColumnDef<TaskLog>[] {
+export function useTaskLogsColumns(
+  isAdmin: boolean,
+  showReview = false
+): ColumnDef<TaskLog>[] {
   const { t } = useTranslation()
   const columns: ColumnDef<TaskLog>[] = [
     {
@@ -177,6 +187,62 @@ export function useTaskLogsColumns(isAdmin: boolean): ColumnDef<TaskLog>[] {
       },
       meta: { label: t('Task ID'), mobileTitle: true },
     },
+    {
+      id: 'model',
+      header: ({ column }) => (
+        <DataTableColumnHeader column={column} title={t('Model')} />
+      ),
+      cell: ({ row }) => {
+        const log = row.original
+        const model = log.properties?.origin_model_name
+        const prompt = log.properties?.input?.trim()
+        if (!model && !prompt) {
+          return <span className='text-muted-foreground/60 text-xs'>-</span>
+        }
+        return (
+          <div className='flex max-w-[220px] flex-col gap-0.5'>
+            {model ? <ModelBadge modelName={model} /> : null}
+            {prompt ? (
+              <span
+                className='text-muted-foreground/70 truncate text-[11px]'
+                title={prompt}
+              >
+                {prompt}
+              </span>
+            ) : null}
+          </div>
+        )
+      },
+      meta: { label: t('Model'), mobileHidden: true },
+    },
+    {
+      accessorKey: 'quota',
+      header: ({ column }) => (
+        <DataTableColumnHeader column={column} title={t('Cost')} />
+      ),
+      cell: ({ row }) => {
+        const log = row.original
+        if (log.quota == null) {
+          return <span className='text-muted-foreground/60 text-xs'>-</span>
+        }
+        const pending =
+          ACTIVE_TASK_STATUSES.includes(log.status) ||
+          log.status === TASK_STATUS.SUBMIT_UNKNOWN
+        return (
+          <div className='flex flex-col gap-0.5'>
+            <span className='font-mono text-xs tabular-nums'>
+              {formatQuotaWithCurrency(log.quota)}
+            </span>
+            {pending && log.quota > 0 ? (
+              <span className='text-muted-foreground/60 text-[11px]'>
+                {t('Reserved')}
+              </span>
+            ) : null}
+          </div>
+        )
+      },
+      meta: { label: t('Cost') },
+    },
     createDurationColumn<TaskLog>({
       submitTimeKey: 'submit_time',
       finishTimeKey: 'finish_time',
@@ -243,16 +309,12 @@ export function useTaskLogsColumns(isAdmin: boolean): ColumnDef<TaskLog>[] {
           }
         }
 
-        const isVideoTask =
-          log.action === TASK_ACTIONS.GENERATE ||
-          log.action === TASK_ACTIONS.TEXT_GENERATE ||
-          log.action === TASK_ACTIONS.FIRST_TAIL_GENERATE ||
-          log.action === TASK_ACTIONS.REFERENCE_GENERATE ||
-          log.action === TASK_ACTIONS.REMIX_GENERATE
+        const isVideoTask = VIDEO_TASK_ACTIONS.includes(log.action)
         const isSuccess = status === TASK_STATUS.SUCCESS
-        const isUrl = failReason?.startsWith('http')
 
-        if (isSuccess && isVideoTask && isUrl) {
+        // The content route resolves every video task's result (plugin cache,
+        // provider proxy or the legacy URL kept server-side).
+        if (isSuccess && isVideoTask) {
           const videoUrl = `/v1/videos/${log.task_id}/content`
           return (
             <a
@@ -267,6 +329,15 @@ export function useTaskLogsColumns(isAdmin: boolean): ColumnDef<TaskLog>[] {
         }
 
         if (!failReason) {
+          if (status === TASK_STATUS.SUBMIT_UNKNOWN) {
+            return (
+              <span className='text-xs text-amber-600 dark:text-amber-400'>
+                {t(
+                  'Submission is being verified; the reserved amount is refunded if the upstream did not accept it'
+                )}
+              </span>
+            )
+          }
           return <span className='text-muted-foreground/60 text-xs'>-</span>
         }
 
@@ -274,11 +345,11 @@ export function useTaskLogsColumns(isAdmin: boolean): ColumnDef<TaskLog>[] {
           <>
             <button
               type='button'
-              className='group flex max-w-[200px] items-center gap-1 text-left text-xs'
+              className='group flex max-w-[min(200px,100%)] items-center gap-1 text-left text-xs'
               onClick={() => setDialogOpen(true)}
               title={t('Click to view full error message')}
             >
-              <span className='truncate leading-snug text-red-600 group-hover:underline dark:text-red-400'>
+              <span className='min-w-0 truncate leading-snug text-red-600 group-hover:underline dark:text-red-400'>
                 {failReason}
               </span>
             </button>
@@ -296,14 +367,14 @@ export function useTaskLogsColumns(isAdmin: boolean): ColumnDef<TaskLog>[] {
     }
   )
 
-  if (isAdmin)
+  // eflow: only when this page has a task that needs a review; otherwise the
+  // column is empty on every row.
+  if (isAdmin && showReview)
     columns.push({
       id: 'review',
       header: t('Review task'),
       cell: ({ row }) =>
-        ['SUBMITTING', 'SUBMIT_UNKNOWN', 'BILLING_PENDING'].includes(
-          row.original.status
-        ) ? (
+        REVIEWABLE_TASK_STATUSES.includes(row.original.status) ? (
           <TaskReviewButton id={row.original.id} />
         ) : null,
     })

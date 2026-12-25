@@ -1,10 +1,10 @@
 # Backend-only build for frontend development
 # Skips frontend build, uses a placeholder for //go:embed web/dist
 
-FROM golang:1.26.10-alpine AS builder
+FROM golang:1.26.12-alpine@sha256:b82b693a5d1505a9addd21e8ffdd78df3911b2d2189f355418aa5cd13f3a7031 AS builder
 
 ARG BUILD_VERSION=v0.0.0
-ENV GO111MODULE=on CGO_ENABLED=0
+ENV GO111MODULE=on CGO_ENABLED=0 GOTOOLCHAIN=local
 ARG TARGETOS
 ARG TARGETARCH
 ENV GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64}
@@ -25,7 +25,7 @@ RUN VERSION_FROM_FILE="$(tr -d '\r\n' < VERSION)" \
     && RESOLVED_VERSION="${VERSION_FROM_FILE:-${BUILD_VERSION:-v0.0.0}}" \
     && go build -ldflags "-s -w -X 'eflow.local/new-api/common.Version=${RESOLVED_VERSION}'" -o new-api
 
-FROM debian:bookworm-slim
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tzdata wget \

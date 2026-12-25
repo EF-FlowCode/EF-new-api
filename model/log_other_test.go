@@ -103,6 +103,41 @@ func TestLogOtherRoleProjection(t *testing.T) {
 	require.Zero(t, logs[0].BillingAnomaly)
 }
 
+// eflow: /api/log/self 不给普通用户返回上游字段（映射后的上游模型名、上游错误类型 / 代码、
+// 渠道参数覆盖审计），管理员照常可见；计费明细与计费需要的字段对用户保留。
+func TestLogOtherHidesUpstreamFieldsFromUsers(t *testing.T) {
+	value := `{"is_model_mapped":true,"upstream_model_name":"vendor-secret-model","upstream_error_type":"vendor_error","upstream_error_code":"vendor_code","po":["set model vendor"],"request_conversion":["OpenAI Responses","vendor Chat"],"stream_status":{"status":"error","end_reason":"timeout","error_count":2,"end_error":"vendor gateway 502 at 10.0.0.9","errors":["vendor quota exhausted"]},"claude":true,"model_ratio":1.5,"billing_breakdown":{"v":1,"mode":"ratio"},"request_path":"/v1/messages"}`
+	user := []*Log{{Other: value}}
+	formatUserLogs(user, 0)
+	admin := []*Log{{Other: value}}
+	FormatAdminLogs(admin, common.RoleAdminUser)
+
+	var userFields, adminFields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(user[0].Other), &userFields))
+	require.NoError(t, json.Unmarshal([]byte(admin[0].Other), &adminFields))
+	for _, key := range []string{"is_model_mapped", "upstream_model_name", "upstream_error_type", "upstream_error_code", "po", "request_conversion"} {
+		require.NotContains(t, userFields, key)
+		require.Contains(t, adminFields, key, "admins keep %s for diagnosis", key)
+	}
+	require.NotContains(t, user[0].Other, "vendor")
+	require.NotContains(t, user[0].Other, "10.0.0.9")
+	for _, key := range []string{"claude", "model_ratio", "billing_breakdown", "request_path"} {
+		require.Contains(t, userFields, key)
+	}
+
+	// 流式状态：用户只看通用状态，不看上游报错原文；管理员保留全部。
+	var userStream, adminStream map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(userFields["stream_status"], &userStream))
+	require.NoError(t, json.Unmarshal(adminFields["stream_status"], &adminStream))
+	for _, key := range []string{"status", "end_reason", "error_count"} {
+		require.Contains(t, userStream, key)
+	}
+	for _, key := range []string{"end_error", "errors"} {
+		require.NotContains(t, userStream, key)
+		require.Contains(t, adminStream, key)
+	}
+}
+
 func TestLogOtherStorageMovesPrivateFields(t *testing.T) {
 	original := map[string]any{"channel_id": 9, "reject_reason": "private", "reasoning_effort": "high"}
 	stored := marshalLogOther(original)

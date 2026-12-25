@@ -622,7 +622,7 @@ export const ModelGroupSelector: React.FC<ModelGroupSelectorProps> = ({
         {currentModel?.label || t('Model')}
       </span>
       <span
-        className='bg-muted text-muted-foreground hidden max-w-28 min-w-0 shrink truncate rounded px-1.5 py-0.5 text-[10px] sm:inline-block'
+        className='bg-muted text-muted-foreground inline-block max-w-20 min-w-0 shrink truncate rounded px-1.5 py-0.5 text-[10px] sm:max-w-28'
         title={currentGroup?.value}
       >
         {currentGroup?.label || t('Group')}

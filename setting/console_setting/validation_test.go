@@ -18,5 +18,5 @@ func TestExceedsMaxCharactersUsesUTF16CodeUnits(t *testing.T) {
 func TestValidateAnnouncementsUsesUTF16Length(t *testing.T) {
 	content := strings.Repeat("😀", 251) // 502 UTF-16 code units
 	settings := `[{"content":"` + content + `","publishDate":"2026-01-01T00:00:00Z"}]`
-	require.ErrorContains(t, validateAnnouncements(settings), "内容长度不能超过500")
+	require.ErrorContains(t, validateAnnouncements(settings), "content cannot exceed 500 characters")
 }

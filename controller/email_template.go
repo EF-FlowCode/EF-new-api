@@ -74,16 +74,16 @@ type previewEmailTemplateRequest struct {
 func PreviewEmailTemplate(c *gin.Context) {
 	var req previewEmailTemplateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorMsg(c, "参数错误")
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if req.Key == "" {
-		common.ApiErrorMsg(c, "缺少 key")
+		common.ApiErrorT(c, "Missing key")
 		return
 	}
 	subject, body, err := service.PreviewEmailTemplate(req.Key, req.Subject, req.Body)
 	if err != nil {
-		common.ApiErrorMsg(c, err.Error())
+		common.ApiError(c, err)
 		return
 	}
 	common.ApiSuccess(c, gin.H{
@@ -100,12 +100,12 @@ type resetEmailTemplateRequest struct {
 func ResetEmailTemplate(c *gin.Context) {
 	var req resetEmailTemplateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.ApiErrorMsg(c, "参数错误")
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	spec, ok := constant.FindEmailTemplateSpec(req.Key)
 	if !ok {
-		common.ApiErrorMsg(c, "未知的模板")
+		common.ApiErrorT(c, "Unknown template")
 		return
 	}
 	if err := model.UpdateOptionsBulk(map[string]string{

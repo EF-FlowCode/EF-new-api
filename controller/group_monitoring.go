@@ -1,11 +1,13 @@
 package controller
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
 	"time"
 
+	"eflow.local/new-api/common"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/service"
 	"eflow.local/new-api/setting/operation_setting"
@@ -39,10 +41,7 @@ func GetAdminMonitoringGroups(c *gin.Context) {
 		var err error
 		stats, err = model.GetGroupMonitoringStatsByNames(monitoringGroups)
 		if err != nil {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "获取监控数据失败: " + err.Error(),
-			})
+			common.ApiErrorT(c, "Failed to get monitoring data: {{error}}", map[string]any{"error": err.Error()})
 			return
 		}
 	}
@@ -73,28 +72,19 @@ func GetAdminMonitoringGroups(c *gin.Context) {
 func GetAdminMonitoringGroupDetail(c *gin.Context) {
 	groupName := c.Param("group")
 	if groupName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": "分组名称不能为空",
-		})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Group name cannot be empty"))
 		return
 	}
 
 	groupStat, err := model.GetGroupMonitoringStatByName(groupName)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "分组不存在或无监控数据",
-		})
+		common.ApiErrorT(c, "The group does not exist or has no monitoring data")
 		return
 	}
 
 	channelStats, err := model.GetChannelMonitoringStatsByGroup(groupName)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "获取渠道监控数据失败: " + err.Error(),
-		})
+		common.ApiErrorT(c, "Failed to get channel monitoring data: {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
 
@@ -144,10 +134,7 @@ func GetAdminMonitoringGroupDetail(c *gin.Context) {
 func GetAdminMonitoringGroupHistory(c *gin.Context) {
 	groupName := c.Param("group")
 	if groupName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": "分组名称不能为空",
-		})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Group name cannot be empty"))
 		return
 	}
 
@@ -157,10 +144,7 @@ func GetAdminMonitoringGroupHistory(c *gin.Context) {
 
 	history, err := model.GetMonitoringHistory(groupName, startTime, endTime)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "获取历史数据失败: " + err.Error(),
-		})
+		common.ApiErrorT(c, "Failed to get history data: {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
 
@@ -182,44 +166,31 @@ func RefreshMonitoringData(c *gin.Context) {
 		return
 	}
 	if !ok {
-		c.JSON(http.StatusTooManyRequests, gin.H{
-			"success": false,
-			"message": "聚合正在运行中，请稍后再试",
-		})
+		common.ApiErrorStatus(c, http.StatusTooManyRequests, common.NewMessage("Aggregation is already running, please try again later"))
 		return
 	}
 
-	c.JSON(http.StatusAccepted, gin.H{
-		"success": true,
-		"message": "刷新已触发，数据将在几秒后更新",
-	})
+	message := common.NewMessage("Refresh triggered, data will update in a few seconds")
+	body := gin.H{"success": true, "message": message.Error()}
+	maps.Copy(body, message.Fields())
+	c.JSON(http.StatusAccepted, body)
 }
 
 func DeleteMonitoringGroupRecords(c *gin.Context) {
 	groupName := c.Param("group")
 	if groupName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": "分组名称不能为空",
-		})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Group name cannot be empty"))
 		return
 	}
 
 	totalDeleted, err := model.DeleteAllMonitoringDataForGroup(groupName)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "清空记录失败: " + err.Error(),
-		})
+		common.ApiErrorT(c, "Failed to clear records: {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "清空成功",
-		"data": gin.H{
-			"deleted_rows": totalDeleted,
-		},
+	common.ApiSuccessT(c, "Cleared successfully", gin.H{
+		"deleted_rows": totalDeleted,
 	})
 }
 
@@ -238,10 +209,7 @@ func GetPublicMonitoringGroups(c *gin.Context) {
 
 	stats, err := model.GetGroupMonitoringStatsForPublic(monitoringGroups)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "获取监控数据失败",
-		})
+		common.ApiErrorT(c, "Failed to get monitoring data")
 		return
 	}
 
@@ -278,20 +246,14 @@ func GetPublicMonitoringGroupHistory(c *gin.Context) {
 
 	groupName := c.Param("group")
 	if groupName == "" {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": "分组名称不能为空",
-		})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Group name cannot be empty"))
 		return
 	}
 
 	monitoringGroups := service.MonitoredGroups(setting)
 	found := slices.Contains(monitoringGroups, groupName)
 	if !found {
-		c.JSON(http.StatusForbidden, gin.H{
-			"success": false,
-			"message": "该分组不在监控列表中",
-		})
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("This group is not in the monitoring list"))
 		return
 	}
 
@@ -300,10 +262,7 @@ func GetPublicMonitoringGroupHistory(c *gin.Context) {
 
 	history, err := model.GetMonitoringHistory(groupName, startTime, endTime)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "获取历史数据失败",
-		})
+		common.ApiErrorT(c, "Failed to get history data")
 		return
 	}
 

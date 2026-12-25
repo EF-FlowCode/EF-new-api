@@ -157,7 +157,7 @@ func (invitationCode *InvitationCode) Update() error {
 
 func GetInvitationCodeById(id int) (*InvitationCode, error) {
 	if id == 0 {
-		return nil, errors.New("id 为空！")
+		return nil, common.NewMessage("ID is empty")
 	}
 	invitationCode := &InvitationCode{}
 	if err := DB.First(invitationCode, "id = ?", id).Error; err != nil {
@@ -205,7 +205,7 @@ func GetInvitationCodeUsages(invitationCodeId int) ([]*InvitationCodeUsage, erro
 
 func DeleteInvitationCodeById(id int) error {
 	if id == 0 {
-		return errors.New("id 为空！")
+		return common.NewMessage("ID is empty")
 	}
 	return DB.Delete(&InvitationCode{}, "id = ?", id).Error
 }

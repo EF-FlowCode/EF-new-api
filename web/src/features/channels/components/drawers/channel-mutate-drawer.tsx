@@ -1,70 +1,16 @@
-import {
-  type ReactNode,
-  useEffect,
-  useState,
-  useMemo,
-  useCallback,
-  useRef,
-} from 'react'
-import { useForm } from 'react-hook-form'
+import { useEffect, useState, useMemo, useCallback, useRef } from 'react'
+import { useForm, type FieldErrors } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  ArrowRight,
-  HelpCircle,
-  Loader2,
-  Sparkles,
-  Trash2,
-  Copy,
-  FileText,
-  Eraser,
-  Plus,
-  Eye,
-  Link2,
-  RefreshCw,
-  ChevronDown,
-  Code,
-  Boxes,
-  KeyRound,
-  Route,
-  Server,
-  Settings,
-  SlidersHorizontal,
-  ShieldCheck,
-  Wand2,
-} from 'lucide-react'
+import { ArrowLeft, ChevronDown, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useHiddenClickUnlock } from '@/hooks/use-hidden-click-unlock'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '@/components/ui/collapsible'
-import { Combobox } from '@/components/ui/combobox'
-import {
-  Form,
-  FormControl,
-  FormDescription,
-  FormField,
-  FormItem,
-  FormLabel,
-  FormMessage,
-} from '@/components/ui/form'
-import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Form } from '@/components/ui/form'
 import {
   Sheet,
   SheetClose,
@@ -74,16 +20,10 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import { Skeleton } from '@/components/ui/skeleton'
-import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
-import { JsonEditor } from '@/components/json-editor'
-import { MultiSelect } from '@/components/multi-select'
+import { Tabs, TabsContent } from '@/components/ui/tabs'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
 import {
   SecureVerificationDialog,
   useSecureVerification,
@@ -91,7 +31,6 @@ import {
 } from '@/features/auth/secure-verification'
 import {
   createChannel,
-  fetchModels,
   getAllModels,
   getChannel,
   getChannelDefaultBaseURLs,
@@ -102,66 +41,85 @@ import {
   updateChannel,
 } from '../../api'
 import {
-  ADD_MODE_OPTIONS,
-  CLAUDE_FIELD_PASSTHROUGH_TYPES,
-  CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_OPTIONS,
-  CHANNEL_TYPE_WARNINGS,
   ERROR_MESSAGES,
-  FIELD_DESCRIPTIONS,
   FIELD_PLACEHOLDERS,
-  FIELD_PASSTHROUGH_TYPES,
-  isModelFetchableChannel,
-  OPENAI_FIELD_PASSTHROUGH_TYPES,
+  canManuallyFetchModels,
   SUCCESS_MESSAGES,
 } from '../../constants'
+import { useModelMappingSync } from '../../hooks/use-model-mapping-sync'
+import { useModelRedirectWorkbench } from '../../hooks/use-model-redirect-workbench'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
   channelFormSchema,
   channelsQueryKeys,
+  type ChannelEditorSection,
   type ChannelFormValues,
   deduplicateKeys,
+  firstInvalidField,
   getChannelTypeIcon,
-  getKeyPromptForType,
   parseModelsString,
   formatModelsArray,
-  HTTP_PROTOCOL_HTTP1,
-  extractRedirectModels,
-  extractMappingSourceModels,
   getChannelEndpointSupport,
-  endpointOverrideOptions,
-  getGovernedEndpointSummary,
-  legacyGovernedOverrideBlocks,
-  parseChannelOtherSettings,
-  visibleEndpointOverride,
+  routingPresetFixed,
+  sectionOfField,
 } from '../../lib'
 import {
   cancelPendingChannelMutationConfirmations,
   createChannelKeyRequestGuard,
   executeChannelMutation,
-  executeModelDiscovery,
   hydrateChannelMutation,
   loadUnlockedChannelKey,
-  planModelDiscovery,
   settlePendingConfirmation,
 } from '../../lib/channel-mutation-workflow'
-import type { Channel, FetchModelsPreviewParams } from '../../types'
+import {
+  getModelMappingAliases,
+  withRedirectHints,
+} from '../../lib/model-mapping-aliases'
+import type { Channel } from '../../types'
+import { ChannelQuickOptions } from '../channel-quick-options'
 import { useChannels } from '../channels-provider'
-import { AdvancedCustomEditorDialog } from '../dialogs/advanced-custom-editor-dialog'
-import { CodexOAuthDialog } from '../dialogs/codex-oauth-dialog'
-import { FetchModelsDialog } from '../dialogs/fetch-models-dialog'
 import {
   MissingModelsConfirmationDialog,
   type MissingModelsAction,
 } from '../dialogs/missing-models-confirmation-dialog'
 import { ParamOverrideEditorDialog } from '../dialogs/param-override-editor-dialog'
-import { PassthroughWarningDialog } from '../dialogs/passthrough-warning-dialog'
+import {
+  PassthroughWarningDialog,
+  type PassthroughKind,
+} from '../dialogs/passthrough-warning-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
-import { ChannelRateLimitEditor } from '../editors/channel-rate-limit-editor'
-import { ErrorFilterRulesEditor } from '../editors/error-filter-rules-editor'
-import { RiskControlHeadersEditor } from '../editors/risk-control-headers-editor'
-import { ModelMappingEditor } from '../model-mapping-editor'
-import { EndpointSupportSummary } from './endpoint-support-summary'
+import { ModelMappingBatchDialog } from '../model-mapping-batch-dialog'
+import { ModelRedirectPanel } from '../model-redirect-panel'
+import { ChannelEditorTabsList } from './channel-editor-tabs'
+import { ChannelProviderPicker } from './channel-provider-picker'
+import { ApiAccessSection } from './sections/api-access-section'
+import { AuthenticationSection } from './sections/authentication-section'
+import { BasicInfoSection } from './sections/basic-info-section'
+import { ChannelRoutingSection } from './sections/channel-routing-section'
+import { useModelMappingGuardrail } from './sections/model-mapping-guardrail'
+import { ModelsSection } from './sections/models-section'
+import {
+  ConnectionExtraSection,
+  InternalNotesSection,
+  PriceSyncSection,
+  UpstreamModelDetectionSection,
+} from './sections/other-sections'
+import {
+  FieldPassthroughSection,
+  OverrideRulesSection,
+  RequestProcessingSection,
+} from './sections/request-sections'
+import {
+  EndpointSupportSection,
+  ModelMappingSection,
+  RoutingResilienceSection,
+  RoutingStrategySection,
+} from './sections/routing-sections'
+import {
+  TaskContentDownloadSection,
+  TaskPluginBindingSection,
+} from './sections/task-content-sections'
 
 type ChannelMutateDrawerProps = {
   open: boolean
@@ -169,15 +127,22 @@ type ChannelMutateDrawerProps = {
   currentRow?: Channel | null
 }
 
-type ModelMappingGuardrail = {
-  invalidJson: boolean
-  entries: Array<{ source: string; target: string }>
-  missingSourceModels: string[]
-  exposedTargetModels: string[]
-}
+const TAB_CONTENT_CLASS = 'space-y-4 data-[state=inactive]:hidden sm:space-y-5'
+// The drawer is up to 6xl wide; from lg the connection tab uses two columns.
+const CONNECTION_GRID_CLASS = 'grid items-start gap-4 sm:gap-5 lg:grid-cols-2'
+const CONNECTION_COLUMN_CLASS = 'min-w-0 space-y-4 sm:space-y-5'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
+}
+
+function isExpandedComboboxFocused(): boolean {
+  const active = document.activeElement
+  return (
+    active instanceof HTMLElement &&
+    active.getAttribute('role') === 'combobox' &&
+    active.getAttribute('aria-expanded') === 'true'
+  )
 }
 
 function getErrorMessage(error: unknown): string | undefined {
@@ -201,108 +166,6 @@ function getErrorMessage(error: unknown): string | undefined {
   return undefined
 }
 
-// Helper functions
-const createEmptyModelMappingGuardrail = (): ModelMappingGuardrail => ({
-  invalidJson: false,
-  entries: [],
-  missingSourceModels: [],
-  exposedTargetModels: [],
-})
-
-const formatModelNames = (models: string[]): string =>
-  models.map((model) => `"${model}"`).join(', ')
-
-const MODEL_MAPPING_PREVIEW_FALLBACK: Array<{
-  source: string
-  target: string
-}> = [{ source: 'client-model', target: 'upstream-model' }]
-
-const ADVANCED_SETTINGS_EXPANDED_KEY = 'channel-advanced-settings-expanded'
-const UPSTREAM_DETECTED_MODEL_PREVIEW_LIMIT = 8
-
-function readAdvancedSettingsPreference(): boolean {
-  if (typeof window === 'undefined') return false
-  return window.localStorage.getItem(ADVANCED_SETTINGS_EXPANDED_KEY) === 'true'
-}
-
-function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
-  return Boolean(
-    values.model_mapping?.trim() ||
-    values.param_override?.trim() ||
-    values.header_override?.trim() ||
-    values.status_code_mapping?.trim() ||
-    values.tag?.trim() ||
-    values.remark?.trim() ||
-    values.priority ||
-    values.weight ||
-    values.proxy?.trim() ||
-    values.http_protocol === HTTP_PROTOCOL_HTTP1 ||
-    (values.http2_connection_shards ?? 1) > 1 ||
-    values.system_prompt?.trim() ||
-    values.force_format ||
-    values.thinking_to_content ||
-    values.pass_through_body_enabled ||
-    values.system_prompt_override ||
-    (values.supported_endpoint_types &&
-      values.supported_endpoint_types.length > 0) ||
-    values.claude_beta_query ||
-    (values.type === CHANNEL_TYPE_OLLAMA && values.ollama_openai_chat) ||
-    values.upstream_model_update_check_enabled ||
-    values.upstream_model_update_auto_sync_enabled ||
-    values.upstream_model_update_ignored_models?.trim() ||
-    values.ratio_sync_access_token?.trim() ||
-    values.ratio_sync_user_id ||
-    values.rate_limit?.enabled ||
-    (values.risk_control_headers && values.risk_control_headers.length > 0) ||
-    (values.error_filter_rules && values.error_filter_rules.length > 0)
-  )
-}
-
-function parseSettingsRecord(
-  settings: string | undefined
-): Record<string, unknown> {
-  if (!settings?.trim()) return {}
-  try {
-    const parsed = JSON.parse(settings)
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed as Record<string, unknown>
-    }
-  } catch {
-    return {}
-  }
-  return {}
-}
-
-function formatUnixTime(timestamp: unknown): string {
-  const seconds = Number(timestamp)
-  if (!Number.isFinite(seconds) || seconds <= 0) return '-'
-  return new Date(seconds * 1000).toLocaleString()
-}
-
-function CardHeading({ title, icon }: { title: string; icon?: ReactNode }) {
-  return (
-    <div className='flex items-center gap-2.5'>
-      {icon && (
-        <span className='bg-primary/10 text-primary flex h-8 w-8 items-center justify-center rounded-lg'>
-          {icon}
-        </span>
-      )}
-      <h3 className='text-sm font-semibold tracking-tight'>{title}</h3>
-    </div>
-  )
-}
-
-function SubHeading({ title, icon }: { title: string; icon?: ReactNode }) {
-  return (
-    <div className='flex items-center gap-2'>
-      {icon && <span className='text-muted-foreground'>{icon}</span>}
-      <h4 className='text-muted-foreground text-xs font-medium tracking-wide uppercase'>
-        {title}
-      </h4>
-    </div>
-  )
-}
-
 export function ChannelMutateDrawer({
   open,
   onOpenChange,
@@ -312,13 +175,11 @@ export function ChannelMutateDrawer({
   const queryClient = useQueryClient()
   const { setOpen } = useChannels()
   const [isSubmitting, setIsSubmitting] = useState(false)
-  const [bodyPassthroughWarningOpen, setBodyPassthroughWarningOpen] =
-    useState(false)
-  const [customModel, setCustomModel] = useState('')
-  const [isFetchingModels, setIsFetchingModels] = useState(false)
-  const [fetchModelsDialogOpen, setFetchModelsDialogOpen] = useState(false)
-  const [fetchModelsPreviewRequest, setFetchModelsPreviewRequest] =
-    useState<FetchModelsPreviewParams | null>(null)
+  const [typeReview, setTypeReview] = useState<{
+    id: number
+    from: number
+    data: ChannelFormValues
+  } | null>(null)
   const [channelKey, setChannelKey] = useState<string | null>(null)
   const [isChannelKeyLoading, setIsChannelKeyLoading] = useState(false)
   const channelKeyRequestGuardRef = useRef<ReturnType<
@@ -327,7 +188,6 @@ export function ChannelMutateDrawer({
   if (!channelKeyRequestGuardRef.current) {
     channelKeyRequestGuardRef.current = createChannelKeyRequestGuard()
   }
-  const [codexOAuthDialogOpen, setCodexOAuthDialogOpen] = useState(false)
   const [isCodexCredentialRefreshing, setIsCodexCredentialRefreshing] =
     useState(false)
   const initialModelsRef = useRef<string[]>([])
@@ -346,29 +206,91 @@ export function ChannelMutateDrawer({
   const missingModelsResolveRef = useRef<
     ((action: MissingModelsAction) => void) | null
   >(null)
-  const [advancedSettingsOpen, setAdvancedSettingsOpen] = useState(false)
   const [paramOverrideEditorOpen, setParamOverrideEditorOpen] = useState(false)
-  const [advancedCustomEditorOpen, setAdvancedCustomEditorOpen] =
-    useState(false)
+  // One passthrough confirmation for every control that turns passthrough on
+  // (quick options, Request Processing, the header passthrough template).
+  const [passthroughWarningKind, setPassthroughWarningKind] =
+    useState<PassthroughKind | null>(null)
+  const passthroughWarningResolveRef = useRef<
+    ((confirmed: boolean) => void) | null
+  >(null)
+  // Tabs: the active one, the ones already rendered (a tab renders on its
+  // first visit and then stays mounted), and a field to focus after a jump.
+  const [activeSection, setActiveSection] =
+    useState<ChannelEditorSection>('connection')
+  const [visitedSections, setVisitedSections] = useState<
+    ReadonlySet<ChannelEditorSection>
+  >(() => new Set(['connection']))
+  const [pendingFocusField, setPendingFocusField] = useState<
+    keyof ChannelFormValues | null
+  >(null)
+  const scrollAreaRef = useRef<HTMLDivElement | null>(null)
+  // Which channel the form currently holds ('create' or 'edit:<id>'). The
+  // editor renders only once the form holds the channel being opened, so no
+  // control mounts with placeholder values that the hydration then replaces.
+  const [hydratedFor, setHydratedFor] = useState<string | null>(null)
 
   const isEditing = Boolean(currentRow)
   const channelId = currentRow?.id ?? null
   const channelKeyOwnerId = open ? channelId : null
   channelKeyRequestGuardRef.current.setOwner(channelKeyOwnerId)
+  const formKey = isEditing ? `edit:${channelId}` : 'create'
+
+  // Provider picker: a new channel starts in it; an existing one opens it
+  // from the header. `providerChosen` is false until a new channel has a type.
+  const [choosingProvider, setChoosingProvider] = useState(!isEditing)
+  const [providerChosen, setProviderChosen] = useState(isEditing)
+  const showProviderPicker = choosingProvider
+  const providerButtonRef = useRef<HTMLButtonElement | null>(null)
+  const wasShowingProviderPicker = useRef(showProviderPicker)
+
+  useEffect(() => {
+    setChoosingProvider(formKey === 'create')
+    setProviderChosen(formKey !== 'create')
+  }, [open, formKey])
+
+  // Back from the picker: return focus to the control that opened it.
+  useEffect(() => {
+    if (open && wasShowingProviderPicker.current && !showProviderPicker) {
+      providerButtonRef.current?.focus({ preventScroll: true })
+    }
+    wasShowingProviderPicker.current = showProviderPicker
+  }, [open, showProviderPicker])
 
   const cancelPendingConfirmations = useCallback(() => {
     cancelPendingChannelMutationConfirmations(
       missingModelsResolveRef,
       statusCodeRiskResolveRef
     )
+    settlePendingConfirmation(passthroughWarningResolveRef, false)
     setMissingModelsDialogOpen(false)
     setMissingModelsList([])
     setStatusCodeRiskOpen(false)
     setStatusCodeRiskDetailItems([])
+    setPassthroughWarningKind(null)
+  }, [])
+
+  const confirmEnablePassthrough = useCallback(
+    (kind: PassthroughKind): Promise<boolean> =>
+      new Promise((resolve) => {
+        settlePendingConfirmation(passthroughWarningResolveRef, false)
+        passthroughWarningResolveRef.current = resolve
+        setPassthroughWarningKind(kind)
+      }),
+    []
+  )
+
+  const handlePassthroughWarningAction = useCallback((confirmed: boolean) => {
+    setPassthroughWarningKind(null)
+    settlePendingConfirmation(passthroughWarningResolveRef, confirmed)
   }, [])
 
   // Fetch channel details if editing
-  const { data: channelData } = useQuery({
+  const {
+    data: channelData,
+    isError: isChannelLoadError,
+    refetch: refetchChannel,
+  } = useQuery({
     queryKey: channelsQueryKeys.detail(currentRow?.id || 0),
     queryFn: () => getChannel(currentRow!.id),
     enabled: isEditing && Boolean(currentRow?.id),
@@ -430,46 +352,39 @@ export function ChannelMutateDrawer({
     resolver: zodResolver(channelFormSchema),
     defaultValues: CHANNEL_FORM_DEFAULT_VALUES,
   })
+  // Model-list sync for redirects (off by default; see the hook).
+  const mappingSync = useModelMappingSync(form)
+  const { resetTo: resetMappingSync } = mappingSync
+  // Redirect workbench: batch mapping dialog, floating redirect panel.
+  const formRef = useRef<HTMLFormElement | null>(null)
+  const showRoutingTab = useCallback(() => {
+    setVisitedSections((visited) =>
+      visited.has('routing') ? visited : new Set([...visited, 'routing'])
+    )
+    setActiveSection('routing')
+  }, [])
+  const workbench = useModelRedirectWorkbench({
+    form,
+    mappingSync,
+    anchorRef: formRef,
+    showRoutingTab,
+  })
+  const { reset: resetWorkbench } = workbench
 
-  // Watch form values for conditional rendering
+  // Watch form values used by the container
   const multiKeyMode = form.watch('multi_key_mode')
-  const multiKeyType = form.watch('multi_key_type')
-  const keyMode = form.watch('key_mode')
   const currentGroups = form.watch('group')
   const currentType = form.watch('type')
-  const currentAdvancedCustom = form.watch('advanced_custom')
-  const currentSupportedEndpointTypes = form.watch('supported_endpoint_types')
+  const currentRouting = form.watch('channel_routing')
   const endpointSupport = useMemo(
-    () => getChannelEndpointSupport(currentType, currentAdvancedCustom),
-    [currentType, currentAdvancedCustom]
+    () => getChannelEndpointSupport(currentType, currentRouting),
+    [currentType, currentRouting]
   )
   const currentBaseUrl = form.watch('base_url')
   const baseUrlPlaceholder =
     defaultBaseURLs?.[currentType] || t(FIELD_PLACEHOLDERS.BASE_URL)
   const currentModels = form.watch('models')
   const currentModelMapping = form.watch('model_mapping')
-  const currentHttpProtocol = form.watch('http_protocol')
-  const awsKeyType = form.watch('aws_key_type')
-  const upstreamModelUpdateCheckEnabled = form.watch(
-    'upstream_model_update_check_enabled'
-  )
-  const currentSettings = form.watch('settings')
-  const currentPassThroughBody = form.watch('pass_through_body_enabled')
-  // OpenAI / Anthropic: the confirmed protocol states decide the governed
-  // endpoints; the manual override only covers the other endpoints.
-  const governedEndpointSummary = useMemo(
-    () =>
-      getGovernedEndpointSummary(
-        currentType,
-        parseChannelOtherSettings(currentSettings),
-        Boolean(currentPassThroughBody)
-      ),
-    [currentType, currentSettings, currentPassThroughBody]
-  )
-  const visibleSupportedEndpointTypes = visibleEndpointOverride(
-    currentType,
-    currentSupportedEndpointTypes
-  )
   const {
     unlocked: doubaoApiEditUnlocked,
     handleClick: handleApiConfigSecretClick,
@@ -532,39 +447,18 @@ export function ChannelMutateDrawer({
     [currentModels]
   )
 
+  // Models the channel was opened with (same as the hydration baseline)
+  const savedModels = channelData?.data?.models
+  const baselineModels = useMemo(
+    () => (isEditing ? parseModelsString(savedModels || '') : []),
+    [isEditing, savedModels]
+  )
+
   const currentTypeLabel = useMemo(
     () =>
       CHANNEL_TYPE_OPTIONS.find((option) => option.value === currentType)
         ?.label || `#${currentType}`,
     [currentType]
-  )
-
-  const channelTypeOptions = useMemo(() => {
-    const options = CHANNEL_TYPE_OPTIONS.map((option) => ({
-      value: String(option.value),
-      label: t(option.label),
-      icon: getLobeIcon(`${getChannelTypeIcon(option.value)}.Color`, 16),
-    }))
-    if (!options.some((option) => Number(option.value) === currentType)) {
-      options.push({
-        value: String(currentType),
-        label: `#${currentType}`,
-        icon: getLobeIcon(`${getChannelTypeIcon(currentType)}.Color`, 16),
-      })
-    }
-    return options
-  }, [currentType, t])
-
-  // Extract redirect models from model_mapping (target values)
-  const redirectModelList = useMemo(
-    () => extractRedirectModels(currentModelMapping || ''),
-    [currentModelMapping]
-  )
-
-  // Extract source keys from model_mapping (models being remapped FROM)
-  const redirectModelKeyList = useMemo(
-    () => extractMappingSourceModels(currentModelMapping || ''),
-    [currentModelMapping]
   )
 
   // Transform models to multi-select options
@@ -576,122 +470,111 @@ export function ChannelMutateDrawer({
     }))
   }, [allModelsList, currentModelsArray])
 
-  const modelMappingGuardrail = useMemo<ModelMappingGuardrail>(() => {
-    if (!currentModelMapping?.trim()) {
-      return createEmptyModelMappingGuardrail()
-    }
-
-    try {
-      const parsed = JSON.parse(currentModelMapping)
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return { ...createEmptyModelMappingGuardrail(), invalidJson: true }
-      }
-
-      const entries = Object.entries(parsed).reduce<
-        Array<{ source: string; target: string }>
-      >((acc, [rawSource, rawTarget]) => {
-        const source = String(rawSource).trim()
-        const target = String(rawTarget ?? '').trim()
-
-        if (!source || !target) {
-          return acc
-        }
-
-        acc.push({ source, target })
-        return acc
-      }, [])
-
-      const missingSourceModels = Array.from(
-        new Set(
-          entries
-            .filter(
-              (entry) =>
-                Boolean(entry.source) &&
-                !currentModelsArray.includes(entry.source)
-            )
-            .map((entry) => entry.source)
-        )
-      )
-
-      const exposedTargetModels = Array.from(
-        new Set(
-          entries
-            .filter(
-              (entry) =>
-                Boolean(entry.target) &&
-                currentModelsArray.includes(entry.target)
-            )
-            .map((entry) => entry.target)
-        )
-      )
-
-      return {
-        invalidJson: false,
-        entries,
-        missingSourceModels,
-        exposedTargetModels,
-      }
-    } catch {
-      return { ...createEmptyModelMappingGuardrail(), invalidJson: true }
-    }
-  }, [currentModelMapping, currentModelsArray])
-
-  const mappingPreviewPairs =
-    modelMappingGuardrail.entries.length > 0
-      ? modelMappingGuardrail.entries.slice(0, 3)
-      : MODEL_MAPPING_PREVIEW_FALLBACK
-  const remainingMappingCount =
-    modelMappingGuardrail.entries.length > 3
-      ? modelMappingGuardrail.entries.length - 3
-      : 0
-
-  const upstreamUpdateMeta = useMemo(() => {
-    const settings = parseSettingsRecord(currentSettings)
-    const detectedModels = Array.isArray(
-      settings.upstream_model_update_last_detected_models
-    )
-      ? settings.upstream_model_update_last_detected_models
-          .map((model) => String(model || '').trim())
-          .filter(Boolean)
-      : []
-
-    return {
-      lastCheckTime: settings.upstream_model_update_last_check_time,
-      detectedModels: Array.from(new Set(detectedModels)),
-    }
-  }, [currentSettings])
-
-  const upstreamDetectedModelsPreview = upstreamUpdateMeta.detectedModels.slice(
-    0,
-    UPSTREAM_DETECTED_MODEL_PREVIEW_LIMIT
+  // Redirect lookups from the mapping: hints on redirected request names in
+  // the models picker, alias badges on fetched upstream models.
+  const mappingAliases = useMemo(
+    () => getModelMappingAliases(currentModelMapping),
+    [currentModelMapping]
   )
-  const upstreamDetectedModelsOmittedCount =
-    upstreamUpdateMeta.detectedModels.length -
-    upstreamDetectedModelsPreview.length
+  const hintedModelOptions = useMemo(
+    () =>
+      withRedirectHints(modelOptions, mappingAliases.targetBySource, (target) =>
+        t('Redirects to {{model}}', { model: target })
+      ),
+    [modelOptions, mappingAliases, t]
+  )
+
+  // Upstream models from the last successful fetch in the models section.
+  const [upstreamModels, setUpstreamModels] = useState<string[]>([])
+
+  // Upstream names offered by the mapping editor: known models plus the
+  // fetched upstream list.
+  const mappingTargetOptions = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...modelOptions.map((option) => option.value),
+          ...upstreamModels,
+        ])
+      ),
+    [modelOptions, upstreamModels]
+  )
+
+  // Batch mapping starts from the upstream list when one was fetched.
+  const { openBatch, requestMappingDraft } = workbench
+  const openBatchRedirect = useMemo(
+    () =>
+      currentModelsArray.length > 0 || upstreamModels.length > 0
+        ? () => openBatch(upstreamModels.length > 0 ? 'upstream' : 'channel')
+        : undefined,
+    [currentModelsArray.length, upstreamModels.length, openBatch]
+  )
+  // A channel model picked in the configure dialog becomes the request name.
+  const redirectConfiguredModel = useCallback(
+    (model: string) => requestMappingDraft(model, ''),
+    [requestMappingDraft]
+  )
+
+  const modelMappingGuardrail = useModelMappingGuardrail(
+    currentModelMapping,
+    currentModelsArray
+  )
+
+  const resetSections = useCallback(() => {
+    setActiveSection('connection')
+    setVisitedSections(new Set(['connection']))
+    setPendingFocusField(null)
+    resetWorkbench()
+  }, [resetWorkbench])
 
   // Load channel data into form when editing
   useEffect(() => {
     if (isEditing && channelData?.data) {
       const hydration = hydrateChannelMutation(channelData.data)
       form.reset(hydration.formValues)
-      setAdvancedSettingsOpen(
-        readAdvancedSettingsPreference() ||
-          hasAdvancedSettingsValues(hydration.formValues)
-      )
       initialModelsRef.current = hydration.baseline.models
       initialModelMappingRef.current = hydration.baseline.modelMapping
       initialStatusCodeMappingRef.current = hydration.baseline.statusCodeMapping
       initialStatusRef.current = hydration.baseline.status
+      resetMappingSync(hydration.redirectSync)
+      setHydratedFor(`edit:${channelData.data.id}`)
     } else if (!isEditing) {
       const hydration = hydrateChannelMutation()
       form.reset(hydration.formValues)
-      setAdvancedSettingsOpen(false)
       initialModelsRef.current = hydration.baseline.models
       initialModelMappingRef.current = hydration.baseline.modelMapping
       initialStatusCodeMappingRef.current = hydration.baseline.statusCodeMapping
       initialStatusRef.current = hydration.baseline.status
+      resetMappingSync(hydration.redirectSync)
+      setHydratedFor('create')
     }
-  }, [isEditing, channelData, form])
+  }, [isEditing, channelData, form, resetMappingSync])
+
+  // A different channel (or a fresh create) starts on the first tab.
+  useEffect(() => {
+    resetSections()
+  }, [formKey, resetSections])
+
+  const isFormReady = hydratedFor === formKey
+
+  const selectProvider = useCallback(
+    (type: number) => {
+      if (!Number.isSafeInteger(type) || type <= 0) return
+      if (type !== form.getValues('type')) {
+        form.setValue('type', type, { shouldDirty: true })
+      }
+      // A new channel without a name is named after its first provider.
+      if (!isEditing && !providerChosen && !form.getValues('name').trim()) {
+        const label = CHANNEL_TYPE_OPTIONS.find(
+          (option) => option.value === type
+        )?.label
+        form.setValue('name', label ? t(label) : `#${type}`)
+      }
+      setProviderChosen(true)
+      setChoosingProvider(false)
+    },
+    [form, isEditing, providerChosen, t]
+  )
 
   // Handle type change - set default values for specific types
   useEffect(() => {
@@ -731,6 +614,52 @@ export function ChannelMutateDrawer({
     return () => clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentBaseUrl])
+
+  const selectSection = useCallback((value: string) => {
+    const section = value as ChannelEditorSection
+    setVisitedSections((visited) =>
+      visited.has(section) ? visited : new Set([...visited, section])
+    )
+    setActiveSection(section)
+    scrollAreaRef.current?.scrollTo?.({ top: 0 })
+  }, [])
+
+  // Show the tab that owns `field` and focus the field once it is rendered.
+  const jumpToField = useCallback(
+    (field: keyof ChannelFormValues) => {
+      selectSection(sectionOfField(field))
+      setPendingFocusField(field)
+    },
+    [selectSection]
+  )
+
+  useEffect(() => {
+    if (!pendingFocusField) return
+    if (sectionOfField(pendingFocusField) !== activeSection) return
+    const field = pendingFocusField
+    const timer = setTimeout(() => {
+      try {
+        form.setFocus(field)
+      } catch {
+        /* controls without a focusable ref (e.g. multi-selects) */
+      }
+    }, 0)
+    setPendingFocusField(null)
+    return () => clearTimeout(timer)
+  }, [pendingFocusField, activeSection, form])
+
+  const handleInvalid = useCallback(
+    (errors: FieldErrors<ChannelFormValues>) => {
+      const field = firstInvalidField(errors)
+      if (!field) return
+      // The raw JSON carriers have no control of their own to show the error.
+      if (field === 'setting' || field === 'settings') {
+        toast.error(`${field}: ${t(String(errors[field]?.message ?? ''))}`)
+      }
+      jumpToField(field)
+    },
+    [jumpToField, t]
+  )
 
   // Handle key deduplication
   const handleDeduplicateKeys = () => {
@@ -808,6 +737,12 @@ export function ChannelMutateDrawer({
     }
   }, [channelId, startVerification, fetchChannelKey])
 
+  const handleCopyChannelKey = useCallback(async () => {
+    if (channelKey) {
+      await copyToClipboard(channelKey)
+    }
+  }, [channelKey, copyToClipboard])
+
   const handleRefreshCodexCredential = useCallback(async () => {
     if (!channelId) return
     setIsCodexCredentialRefreshing(true)
@@ -838,64 +773,6 @@ export function ChannelMutateDrawer({
     },
     [currentModelsArray, form]
   )
-
-  // Handle fetching models from upstream
-  const handleFetchModels = useCallback(async () => {
-    const plan = planModelDiscovery({
-      formValues: form.getValues(),
-      currentChannel: isEditing ? currentRow : null,
-    })
-
-    if (plan.kind === 'blocked') {
-      if (plan.reason === 'unsupported-channel') {
-        toast.error(t('This channel type does not support fetching models'))
-      } else if (plan.reason === 'changed-connection-key-required') {
-        toast.error(
-          t(
-            'Enter a new API key to fetch models with unsaved connection settings'
-          )
-        )
-      } else {
-        toast.error(t('Please enter API key first'))
-      }
-      return
-    }
-
-    if (plan.kind === 'preview') {
-      setFetchModelsPreviewRequest(plan.request)
-      setFetchModelsDialogOpen(true)
-      return
-    }
-
-    setIsFetchingModels(true)
-    try {
-      const result = await executeModelDiscovery(plan, fetchModels)
-      if (result.kind === 'fetched') {
-        updateModels(result.models, true)
-        toast.success(
-          t('Fetched {{count}} model(s) from upstream', {
-            count: result.models.length,
-          })
-        )
-      } else {
-        toast.error(t('No models fetched from upstream'))
-      }
-    } catch (error: unknown) {
-      toast.error(getErrorMessage(error) || t('Failed to fetch models'))
-    } finally {
-      setIsFetchingModels(false)
-    }
-  }, [isEditing, currentRow, form, t, updateModels])
-
-  // Handle adding custom models
-  const handleAddCustomModels = useCallback(() => {
-    if (!customModel?.trim()) return
-
-    const modelArray = parseModelsString(customModel)
-    const count = updateModels(modelArray, true)
-    setCustomModel('')
-    toast.success(t('Added {{count}} custom model(s)', { count }))
-  }, [customModel, t, updateModels])
 
   // Handle model operations
   const handleFillRelatedModels = useCallback(() => {
@@ -1057,6 +934,7 @@ export function ChannelMutateDrawer({
           type: 'manual',
           message: outcome.message,
         })
+        jumpToField(outcome.field)
       } else if (
         outcome.status === 'validation-error' &&
         outcome.reason === 'invalid-status-code-mapping'
@@ -1066,8 +944,10 @@ export function ChannelMutateDrawer({
             entries: outcome.entries.join(', '),
           })
         )
+        jumpToField(outcome.field)
       } else if (outcome.status === 'validation-error') {
         toast.error(t(outcome.message))
+        jumpToField(outcome.field)
       } else if (outcome.status === 'rejected') {
         toast.error(
           outcome.message ||
@@ -1102,6 +982,7 @@ export function ChannelMutateDrawer({
       handleSuccess,
       confirmMissingModelMappings,
       confirmStatusCodeRisk,
+      jumpToField,
       queryClient,
       t,
     ]
@@ -1114,2663 +995,407 @@ export function ChannelMutateDrawer({
       if (!v) {
         cancelPendingConfirmations()
         form.reset(CHANNEL_FORM_DEFAULT_VALUES)
-        setAdvancedSettingsOpen(false)
+        resetSections()
       }
     },
-    [onOpenChange, form, cancelPendingConfirmations]
+    [onOpenChange, form, cancelPendingConfirmations, resetSections]
   )
 
-  const handleAdvancedSettingsOpenChange = useCallback((nextOpen: boolean) => {
-    setAdvancedSettingsOpen(nextOpen)
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem(
-        ADVANCED_SETTINGS_EXPANDED_KEY,
-        String(nextOpen)
-      )
+  // Routing (Advanced Custom routes included) is edited on the routing tab;
+  // probing there acts on the saved channel and its stored type.
+  const savedChannel = isEditing ? (channelData?.data ?? null) : null
+
+  const renderEditor = () => {
+    if (!isFormReady) {
+      if (isEditing && isChannelLoadError) {
+        return (
+          <ErrorState
+            title={t('Failed to load channel')}
+            onRetry={() => void refetchChannel()}
+          />
+        )
+      }
+      return <LoadingState className='flex-1' />
     }
-  }, [])
+
+    return (
+      <Tabs
+        value={activeSection}
+        onValueChange={selectSection}
+        className='flex min-h-0 flex-1 flex-col gap-0'
+      >
+        <div className='border-b px-3 py-2 sm:px-4'>
+          <ChannelEditorTabsList control={form.control} isEditing={isEditing} />
+        </div>
+        <div
+          ref={scrollAreaRef}
+          className='flex-1 overflow-y-auto px-3 py-3 pb-4 sm:px-4'
+        >
+          <TabsContent
+            value='connection'
+            forceMount
+            className={TAB_CONTENT_CLASS}
+          >
+            {/* Two columns on wide screens: connection on the left, models
+                and groups on the right; one column otherwise. */}
+            <div className={CONNECTION_GRID_CLASS}>
+              <div className={CONNECTION_COLUMN_CLASS}>
+                <BasicInfoSection />
+                <ApiAccessSection
+                  baseUrlPlaceholder={baseUrlPlaceholder}
+                  isBatchMode={isBatchMode}
+                  doubaoApiEditUnlocked={doubaoApiEditUnlocked}
+                  onApiConfigSecretClick={handleApiConfigSecretClick}
+                  onOpenAdvancedCustom={showRoutingTab}
+                />
+                <AuthenticationSection
+                  isEditing={isEditing}
+                  isMultiKeyChannel={isMultiKeyChannel}
+                  isBatchMode={isBatchMode}
+                  channelId={channelId}
+                  channelKey={channelKey}
+                  isRevealingKey={
+                    isChannelKeyLoading || verificationState.loading
+                  }
+                  onRevealKey={handleRevealKey}
+                  onCopyKey={handleCopyChannelKey}
+                  onDeduplicateKeys={handleDeduplicateKeys}
+                  isCodexCredentialRefreshing={isCodexCredentialRefreshing}
+                  onRefreshCodexCredential={handleRefreshCodexCredential}
+                />
+              </div>
+              <div className={CONNECTION_COLUMN_CLASS}>
+                <ModelsSection
+                  modelOptions={hintedModelOptions}
+                  selectedModels={currentModelsArray}
+                  onModelsChange={handleModelsChange}
+                  hasRelatedModels={basicModels.length > 0}
+                  hasAnyModels={allModelsList.length > 0}
+                  canFetchModels={canManuallyFetchModels(
+                    currentType,
+                    currentRouting
+                  )}
+                  prefillGroups={prefillGroups}
+                  exposedTargetModels={
+                    modelMappingGuardrail.exposedTargetModels
+                  }
+                  groupOptions={groupOptions}
+                  isLoadingGroups={isLoadingGroups}
+                  currentChannel={isEditing ? (currentRow ?? null) : null}
+                  baselineModels={baselineModels}
+                  isBatchMode={isBatchMode}
+                  aliases={mappingAliases.aliasByTarget}
+                  onRedirectModel={workbench.redirectFetchedModel}
+                  onRedirectConfiguredModel={redirectConfiguredModel}
+                  onUpstreamModelsChange={setUpstreamModels}
+                  redirectPanel={
+                    workbench.viewportWide
+                      ? {
+                          open: workbench.panelOpen,
+                          onToggle: workbench.panelOpen
+                            ? workbench.closePanel
+                            : workbench.openPanel,
+                        }
+                      : undefined
+                  }
+                  onBatchRedirect={openBatchRedirect}
+                  onEditMapping={showRoutingTab}
+                  onFillRelatedModels={handleFillRelatedModels}
+                  onFillAllModels={handleFillAllModels}
+                  onClearModels={handleClearModels}
+                  onCopyModels={handleCopyModels}
+                  onAddPrefillGroup={handleAddPrefillGroup}
+                />
+              </div>
+            </div>
+          </TabsContent>
+
+          <TabsContent value='routing' forceMount className={TAB_CONTENT_CLASS}>
+            {visitedSections.has('routing') && (
+              <>
+                {/* vLLM / SGLang relay through their fixed route preset;
+                    every other type edits its channel routing here. */}
+                {currentType === 59 && (
+                  <p className='text-muted-foreground text-sm'>
+                    {t(
+                      'After saving, open Sub2API in the channel menu to test and change protocols.'
+                    )}
+                  </p>
+                )}
+                {routingPresetFixed(currentType) ? (
+                  <EndpointSupportSection
+                    support={endpointSupport}
+                    onEditRoutes={() => undefined}
+                  />
+                ) : (
+                  <ChannelRoutingSection
+                    channelId={savedChannel ? savedChannel.id : null}
+                    savedType={savedChannel ? savedChannel.type : null}
+                  />
+                )}
+                <ModelMappingSection
+                  guardrail={modelMappingGuardrail}
+                  disabled={isSubmitting}
+                  sourceModelOptions={currentModelsArray}
+                  targetModelOptions={mappingTargetOptions}
+                  onAddMissingModels={(models) => updateModels(models, true)}
+                  onViewModels={() => selectSection('connection')}
+                  onBatchAdd={openBatchRedirect}
+                  workbench={workbench}
+                />
+                <RoutingStrategySection />
+                <RoutingResilienceSection channelId={channelId} />
+              </>
+            )}
+          </TabsContent>
+
+          <TabsContent value='request' forceMount className={TAB_CONTENT_CLASS}>
+            {visitedSections.has('request') && (
+              <>
+                <OverrideRulesSection
+                  disabled={isSubmitting}
+                  onOpenParamOverrideEditor={() =>
+                    setParamOverrideEditorOpen(true)
+                  }
+                  confirmEnablePassthrough={confirmEnablePassthrough}
+                />
+                <RequestProcessingSection
+                  confirmEnablePassthrough={confirmEnablePassthrough}
+                />
+                <FieldPassthroughSection />
+              </>
+            )}
+          </TabsContent>
+
+          <TabsContent value='other' forceMount className={TAB_CONTENT_CLASS}>
+            {visitedSections.has('other') && (
+              <>
+                <ConnectionExtraSection />
+                <UpstreamModelDetectionSection />
+                <PriceSyncSection />
+                <TaskContentDownloadSection />
+                <TaskPluginBindingSection channelId={channelId} />
+                <InternalNotesSection />
+              </>
+            )}
+          </TabsContent>
+        </div>
+      </Tabs>
+    )
+  }
+
+  let description = isEditing
+    ? t("Update channel configuration and click save when you're done.")
+    : t('Add a new channel by providing the necessary information.')
+  if (showProviderPicker) {
+    description = providerChosen
+      ? `${t('Current:')} ${t(currentTypeLabel)}`
+      : t('Choose a provider to configure your channel.')
+  }
 
   return (
     <>
       <Sheet open={open} onOpenChange={handleOpenChange}>
-        <SheetContent className='flex h-dvh w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl'>
-          <SheetHeader className='border-b px-4 py-3 text-start sm:px-6 sm:py-4'>
-            <SheetTitle className='flex items-center gap-3'>
-              <span className='bg-muted flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border'>
-                {getLobeIcon(`${getChannelTypeIcon(currentType)}.Color`, 22)}
-              </span>
-              <span>
+        <SheetContent
+          className='flex h-dvh w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-6xl'
+          onEscapeKeyDown={(event) => {
+            // Escape leaves the picker first when there is a form to go back
+            // to (its search box is a cmdk combobox, so check this first).
+            if (showProviderPicker) {
+              if (providerChosen) {
+                event.preventDefault()
+                setChoosingProvider(false)
+              }
+              return
+            }
+            // Escape first closes an open suggestion list (mapping editor),
+            // not the whole drawer with its unsaved edits.
+            if (isExpandedComboboxFocused()) event.preventDefault()
+          }}
+        >
+          <SheetHeader className='border-b px-4 py-3 pr-12 text-start sm:px-6 sm:py-4 sm:pr-14'>
+            <div className='flex min-w-0 flex-wrap items-center gap-2 sm:gap-3'>
+              <SheetTitle className='shrink-0'>
                 {isEditing ? t('Edit Channel') : t('Create Channel')}
-                <span className='text-muted-foreground ml-2 text-sm font-normal'>
-                  {t(currentTypeLabel)}
-                </span>
-              </span>
-            </SheetTitle>
-            <SheetDescription>
-              {isEditing
-                ? t(
-                    "Update channel configuration and click save when you're done."
-                  )
-                : t(
-                    'Add a new channel by providing the necessary information.'
+              </SheetTitle>
+              {(!showProviderPicker || providerChosen) && (
+                <Button
+                  ref={providerButtonRef}
+                  type='button'
+                  variant='outline'
+                  size='sm'
+                  aria-label={
+                    showProviderPicker
+                      ? t('Back to configuration')
+                      : `${t('Change provider')}: ${t(currentTypeLabel)}`
+                  }
+                  title={t(currentTypeLabel)}
+                  className='min-w-0 shrink gap-2 sm:max-w-md'
+                  disabled={isSubmitting || !isFormReady}
+                  onClick={() => setChoosingProvider(!showProviderPicker)}
+                >
+                  {showProviderPicker ? (
+                    <>
+                      <ArrowLeft className='size-4' aria-hidden='true' />
+                      <span className='shrink-0'>
+                        {t('Back to configuration')}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span aria-hidden='true' className='shrink-0'>
+                        {getLobeIcon(
+                          `${getChannelTypeIcon(currentType)}.Color`,
+                          16
+                        )}
+                      </span>
+                      <span className='min-w-0 truncate'>
+                        {t(currentTypeLabel)}
+                      </span>
+                      <span className='text-muted-foreground hidden shrink-0 font-normal sm:inline'>
+                        {t('Change provider')}
+                      </span>
+                      <ChevronDown className='size-4' aria-hidden='true' />
+                    </>
                   )}
-            </SheetDescription>
+                </Button>
+              )}
+            </div>
+            <SheetDescription>{description}</SheetDescription>
+            {!showProviderPicker && isFormReady && (
+              <ChannelQuickOptions
+                form={form}
+                disabled={isSubmitting}
+                className='pt-1'
+                confirmEnablePassthrough={confirmEnablePassthrough}
+              />
+            )}
           </SheetHeader>
+
+          {showProviderPicker && (
+            <ChannelProviderPicker
+              isCreating={!isEditing}
+              currentType={providerChosen ? currentType : null}
+              disabled={isSubmitting}
+              onSelect={selectProvider}
+            />
+          )}
 
           <Form {...form}>
             <form
+              ref={formRef}
               id='channel-form'
-              onSubmit={form.handleSubmit(onSubmit)}
-              className='flex-1 space-y-4 overflow-y-auto px-3 py-3 pb-4 sm:space-y-5 sm:px-4'
+              // zod validates every field. Native constraints (min / max on a
+              // number input) in a hidden tab would block the submit without
+              // any visible message, so the browser does not validate.
+              noValidate
+              onSubmit={form.handleSubmit((data) => {
+                if (isEditing && currentRow && currentRow.type !== data.type) {
+                  setTypeReview({
+                    id: currentRow.id,
+                    from: currentRow.type,
+                    data,
+                  })
+                  return
+                }
+                return onSubmit(data)
+              }, handleInvalid)}
+              hidden={showProviderPicker}
+              className={cn(
+                'flex min-h-0 flex-1 flex-col',
+                showProviderPicker && 'hidden'
+              )}
             >
-              {/* ── Basic Information ── */}
-              <div className='bg-card space-y-4 rounded-xl border p-3 sm:p-5'>
-                <CardHeading
-                  title={t('Basic Information')}
-                  icon={<Server className='h-4 w-4' />}
-                />
-                <div className='grid gap-4 sm:grid-cols-2'>
-                  <FormField
-                    control={form.control}
-                    name='name'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Name *')}</FormLabel>
-                        <FormControl>
-                          <Input
-                            placeholder={t(FIELD_PLACEHOLDERS.NAME)}
-                            {...field}
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-
-                  <FormField
-                    control={form.control}
-                    name='type'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Type *')}</FormLabel>
-                        <FormControl>
-                          <Combobox
-                            options={channelTypeOptions}
-                            value={String(field.value)}
-                            onValueChange={(value) => {
-                              const nextType = Number(value)
-                              if (Number.isInteger(nextType) && nextType > 0) {
-                                field.onChange(nextType)
-                              }
-                            }}
-                            placeholder={t('Select channel type')}
-                            searchPlaceholder={t('Search channel type...')}
-                            emptyText={t('No channel type found.')}
-                            allowCustomValue
-                          />
-                        </FormControl>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                </div>
-
-                <FormField
-                  control={form.control}
-                  name='status'
-                  render={({ field }) => (
-                    <FormItem className='flex items-center justify-between rounded-lg border px-4 py-3'>
-                      <div className='space-y-0.5'>
-                        <FormLabel>{t('Enabled')}</FormLabel>
-                        <FormDescription className='text-xs'>
-                          {t('Enable or disable this channel')}
-                        </FormDescription>
-                      </div>
-                      <FormControl>
-                        <Switch
-                          checked={field.value === 1}
-                          onCheckedChange={(checked) =>
-                            field.onChange(checked ? 1 : 2)
-                          }
-                        />
-                      </FormControl>
-                    </FormItem>
-                  )}
-                />
-
-                {currentType === 1 && (
-                  <FormField
-                    control={form.control}
-                    name='openai_organization'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('OpenAI Organization')}</FormLabel>
-                        <FormControl>
-                          <Input placeholder={t('org-...')} {...field} />
-                        </FormControl>
-                        <FormDescription>
-                          {t(FIELD_DESCRIPTIONS.OPENAI_ORG)}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-              </div>
-
-              {/* ── API Access ── */}
-              <div className='bg-card space-y-4 rounded-xl border p-5'>
-                <CardHeading
-                  title={t('API Access')}
-                  icon={<Link2 className='h-4 w-4' />}
-                />
-                {CHANNEL_TYPE_WARNINGS[currentType] && (
-                  <Alert>
-                    <AlertDescription>
-                      {t(CHANNEL_TYPE_WARNINGS[currentType])}
-                    </AlertDescription>
-                  </Alert>
-                )}
-
-                {/* Azure (type 3) */}
-                {currentType === 3 && (
-                  <>
-                    <FormField
-                      control={form.control}
-                      name='base_url'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('AZURE_OPENAI_ENDPOINT *')}</FormLabel>
-                          <FormControl>
-                            <Input
-                              placeholder={t(
-                                'e.g., https://docs-test-001.openai.azure.com'
-                              )}
-                              {...field}
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t('Your Azure OpenAI endpoint URL')}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={form.control}
-                      name='other'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('Default API Version *')}</FormLabel>
-                          <FormControl>
-                            <Input
-                              placeholder={t('e.g., 2025-04-01-preview')}
-                              {...field}
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t('Default API version for this channel')}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={form.control}
-                      name='azure_responses_version'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('Responses API Version')}</FormLabel>
-                          <FormControl>
-                            <Input
-                              placeholder={t('e.g., preview')}
-                              {...field}
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t(
-                              'Default Responses API version, if empty, will use the API version above'
-                            )}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </>
-                )}
-
-                {/* Custom (type 8) */}
-                {currentType === 8 && (
-                  <div className='space-y-4'>
-                    <FormField
-                      control={form.control}
-                      name='base_url'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>
-                            {t('Full Base URL (supports')} {'{'}
-                            {t('model')}
-                            {'}'} {t('variable) *')}
-                          </FormLabel>
-                          <FormControl>
-                            <Input
-                              placeholder={t(
-                                'e.g., https://api.openai.com/v1/chat/completions'
-                              )}
-                              {...field}
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t('Enter the complete URL, supports')} {'{'}
-                            {t('model')}
-                            {'}'} {t('variable')}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={form.control}
-                      name='advanced_custom'
-                      render={({ field }) => (
-                        <FormItem>
-                          <div className='flex items-center justify-between gap-3'>
-                            <div>
-                              <FormLabel>
-                                {t('Advanced Custom Routes')}
-                              </FormLabel>
-                              <FormDescription>
-                                {t(
-                                  'Optional route rules and management endpoints for this Custom channel.'
-                                )}
-                              </FormDescription>
-                            </div>
-                            <Button
-                              type='button'
-                              variant='outline'
-                              size='sm'
-                              onClick={() => setAdvancedCustomEditorOpen(true)}
-                            >
-                              <Code
-                                className='mr-1.5 size-4'
-                                aria-hidden='true'
-                              />
-                              {field.value?.trim()
-                                ? t('Edit routes')
-                                : t('Configure')}
-                            </Button>
-                          </div>
-                          <FormControl>
-                            <input type='hidden' {...field} />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </div>
-                )}
-
-                {/* Xunfei/Spark (type 18) */}
-                {currentType === 18 && (
-                  <FormField
-                    control={form.control}
-                    name='other'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Model Version *')}</FormLabel>
-                        <FormControl>
-                          <Input placeholder={t('e.g., v2.1')} {...field} />
-                        </FormControl>
-                        <FormDescription>
-                          {t(
-                            'Spark model version, e.g., v2.1 (version number in API URL)'
-                          )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-
-                {/* OpenRouter (type 20) */}
-                {currentType === 20 && (
-                  <FormField
-                    control={form.control}
-                    name='is_enterprise_account'
-                    render={({ field }) => (
-                      <FormItem className='flex items-center justify-between'>
-                        <div className='space-y-0.5'>
-                          <FormLabel>{t('Enterprise Account')}</FormLabel>
-                          <FormDescription>
-                            {t(
-                              'Enable if this is an OpenRouter enterprise account with special response format'
-                            )}
-                          </FormDescription>
-                        </div>
-                        <FormControl>
-                          <Switch
-                            checked={field.value}
-                            onCheckedChange={field.onChange}
-                          />
-                        </FormControl>
-                      </FormItem>
-                    )}
-                  />
-                )}
-
-                {/* AWS (type 33) */}
-                {currentType === 33 && (
-                  <FormField
-                    control={form.control}
-                    name='aws_key_type'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('AWS Key Format')}</FormLabel>
-                        <Select
-                          onValueChange={field.onChange}
-                          value={field.value}
-                        >
-                          <FormControl>
-                            <SelectTrigger>
-                              <SelectValue
-                                placeholder={t('Select key format')}
-                              />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent>
-                            <SelectItem value='ak_sk'>
-                              {t('AccessKey / SecretAccessKey')}
-                            </SelectItem>
-                            <SelectItem value='api_key'>
-                              {t('API Key')}
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <FormDescription>
-                          {field.value === 'api_key'
-                            ? t('API Key mode: use APIKey|Region')
-                            : t(
-                                'AK/SK mode: use AccessKey|SecretAccessKey|Region'
-                              )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-                {currentType === 33 && (
-                  <FormField
-                    control={form.control}
-                    name='aws_api_type'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('AWS API')}</FormLabel>
-                        <Select
-                          onValueChange={field.onChange}
-                          value={field.value ?? 'invoke_model'}
-                        >
-                          <FormControl>
-                            <SelectTrigger>
-                              <SelectValue />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent>
-                            <SelectItem value='invoke_model'>
-                              {t('InvokeModel (legacy)')}
-                            </SelectItem>
-                            <SelectItem value='mantle'>
-                              {t('Mantle (Messages API)')}
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <FormDescription>
-                          {t(
-                            'Use Mantle for supported Claude models and automatic prompt caching. Keep InvokeModel for older models and Amazon Nova.'
-                          )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-
-                {/* AI Proxy Library (type 21) */}
-                {currentType === 21 && (
-                  <FormField
-                    control={form.control}
-                    name='other'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Knowledge Base ID *')}</FormLabel>
-                        <FormControl>
-                          <Input placeholder={t('e.g., 123456')} {...field} />
-                        </FormControl>
-                        <FormDescription>
-                          {t('Enter the knowledge base ID')}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-
-                {/* FastGPT (type 22) */}
-                {currentType === 22 && (
-                  <FormField
-                    control={form.control}
-                    name='base_url'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Private Deployment URL')}</FormLabel>
-                        <FormControl>
-                          <Input placeholder={baseUrlPlaceholder} {...field} />
-                        </FormControl>
-                        <FormDescription>
-                          {t(
-                            'For private deployments, format: https://fastgpt.run/api/openapi'
-                          )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-
-                {/* SunoAPI (type 36) */}
-                {currentType === 36 && (
-                  <FormField
-                    control={form.control}
-                    name='base_url'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>
-                          {t('API Base URL (Important: Not Chat API) *')}
-                        </FormLabel>
-                        <FormControl>
-                          <Input
-                            placeholder={t(
-                              'e.g., https://api.example.com (path before /suno)'
-                            )}
-                            {...field}
-                          />
-                        </FormControl>
-                        <FormDescription>
-                          {t(
-                            'Enter the path before /suno, usually just the domain'
-                          )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-
-                {/* Cloudflare Workers AI (type 39) */}
-                {currentType === 39 && (
-                  <FormField
-                    control={form.control}
-                    name='other'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Account ID *')}</FormLabel>
-                        <FormControl>
-                          <Input
-                            placeholder={t('e.g., d6b5da8hk1awo8nap34ube6gh')}
-                            {...field}
-                          />
-                        </FormControl>
-                        <FormDescription>
-                          {t('Your Cloudflare Account ID')}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-
-                {/* SiliconFlow (type 40) */}
-                {currentType === 40 && (
-                  <Alert>
-                    <AlertDescription>
-                      {t('Referral link:')}{' '}
-                      <a
-                        href='https://cloud.siliconflow.cn/i/hij0YNTZ'
-                        target='_blank'
-                        rel='noopener noreferrer'
-                        className='text-primary underline'
-                      >
-                        {t('https://cloud.siliconflow.cn/i/hij0YNTZ')}
-                      </a>
-                    </AlertDescription>
-                  </Alert>
-                )}
-
-                {/* Vertex AI (type 41) */}
-                {currentType === 41 && (
-                  <>
-                    <FormField
-                      control={form.control}
-                      name='vertex_key_type'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('Vertex AI Key Format')}</FormLabel>
-                          <Select
-                            onValueChange={field.onChange}
-                            value={field.value}
-                          >
-                            <FormControl>
-                              <SelectTrigger>
-                                <SelectValue />
-                              </SelectTrigger>
-                            </FormControl>
-                            <SelectContent>
-                              <SelectItem value='json'>{t('JSON')}</SelectItem>
-                              <SelectItem value='api_key'>
-                                {t('API Key')}
-                              </SelectItem>
-                            </SelectContent>
-                          </Select>
-                          <FormDescription>
-                            {field.value === 'json'
-                              ? t(
-                                  'JSON format supports service account JSON files'
-                                )
-                              : t(
-                                  'API Key mode (does not support batch creation)'
-                                )}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={form.control}
-                      name='vertex_api_version'
-                      render={({ field }) => (
-                        <FormItem className='flex items-center justify-between rounded-lg border px-4 py-3'>
-                          <div className='space-y-0.5'>
-                            <FormLabel>
-                              {t('Use Vertex AI v1beta1 endpoint')}
-                            </FormLabel>
-                            <FormDescription className='text-xs'>
-                              {t(
-                                'Switches Gemini and Imagen requests on this Vertex channel from v1 to v1beta1. Some features require v1beta1; check the Vertex AI documentation.'
-                              )}
-                            </FormDescription>
-                          </div>
-                          <FormControl>
-                            <Switch
-                              checked={field.value === 'v1beta1'}
-                              onCheckedChange={(checked) =>
-                                field.onChange(checked ? 'v1beta1' : 'v1')
-                              }
-                            />
-                          </FormControl>
-                        </FormItem>
-                      )}
-                    />
-                    {form.watch('vertex_key_type') === 'api_key' && (
-                      <FormField
-                        control={form.control}
-                        name='vertex_project_id'
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>{t('Vertex AI Project ID')}</FormLabel>
-                            <FormControl>
-                              <Input
-                                placeholder={t('e.g., my-project-123')}
-                                {...field}
-                              />
-                            </FormControl>
-                            <FormDescription>
-                              {t(
-                                'Optional. Without it, Google picks the region; with it, requests go to the deployment region below.'
-                              )}
-                            </FormDescription>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                    )}
-                    {form.watch('vertex_key_type') === 'json' && (
-                      <FormItem>
-                        <FormLabel>
-                          {t('Service account JSON file(s)')}
-                        </FormLabel>
-                        <FormControl>
-                          <Input
-                            type='file'
-                            accept='.json,application/json'
-                            multiple={isBatchMode}
-                            onChange={async (e) => {
-                              const fileList = e.target.files
-                              const files = fileList ? Array.from(fileList) : []
-                              // allow re-selecting the same file
-                              e.target.value = ''
-
-                              if (files.length === 0) {
-                                toast.info(t('Please upload key file(s)'))
-                                return
-                              }
-
-                              const keys: unknown[] = []
-                              for (const file of files) {
-                                try {
-                                  const txt = await file.text()
-                                  keys.push(JSON.parse(txt))
-                                } catch {
-                                  toast.error(
-                                    t('Failed to parse JSON file: {{name}}', {
-                                      name: file.name,
-                                    })
-                                  )
-                                  return
-                                }
-                              }
-
-                              if (keys.length === 0) {
-                                toast.info(t('Please upload key file(s)'))
-                                return
-                              }
-
-                              const keyValue = isBatchMode
-                                ? JSON.stringify(keys)
-                                : JSON.stringify(keys[0])
-
-                              form.setValue('key', keyValue, {
-                                shouldDirty: true,
-                                shouldValidate: true,
-                              })
-
-                              toast.success(
-                                t('Parsed {{count}} service account file(s)', {
-                                  count: keys.length,
-                                })
-                              )
-                            }}
-                          />
-                        </FormControl>
-                        <FormDescription>
-                          {isBatchMode
-                            ? t('Upload multiple JSON files in batch modes')
-                            : t('Upload a single service account JSON file')}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                    <FormField
-                      control={form.control}
-                      name='other'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('Deployment Region *')}</FormLabel>
-                          <FormControl>
-                            <Textarea
-                              placeholder={t(
-                                'e.g., us-central1 or JSON format for model-specific regions'
-                              )}
-                              rows={3}
-                              {...field}
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t('Enter deployment region or JSON mapping:')}{' '}
-                            {'{'}
-                            {t(
-                              '"default": "us-central1", "claude-3-5-sonnet-20240620": "europe-west1"'
-                            )}
-                            {'}'}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </>
-                )}
-
-                {/* VolcEngine (type 45) */}
-                {currentType === 45 && !doubaoApiEditUnlocked && (
-                  <FormField
-                    control={form.control}
-                    name='base_url'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel
-                          className='cursor-pointer select-none'
-                          onClick={handleApiConfigSecretClick}
-                        >
-                          {t('API Base URL *')}
-                        </FormLabel>
-                        <Select
-                          onValueChange={field.onChange}
-                          value={
-                            field.value || 'https://ark.cn-beijing.volces.com'
-                          }
-                        >
-                          <FormControl>
-                            <SelectTrigger>
-                              <SelectValue />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent>
-                            <SelectItem value='https://ark.cn-beijing.volces.com'>
-                              {t('https://ark.cn-beijing.volces.com')}
-                            </SelectItem>
-                            <SelectItem value='https://ark.ap-southeast.bytepluses.com'>
-                              {t('https://ark.ap-southeast.bytepluses.com')}
-                            </SelectItem>
-                            <SelectItem value='doubao-coding-plan'>
-                              {t('Doubao Coding Plan')}
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <FormDescription>
-                          {t('Select the API endpoint region')}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-
-                {/* VolcEngine (type 45) - Custom API URL (unlocked) */}
-                {currentType === 45 && doubaoApiEditUnlocked && (
-                  <FormField
-                    control={form.control}
-                    name='base_url'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('API Base URL *')}</FormLabel>
-                        <FormControl>
-                          <Input placeholder={baseUrlPlaceholder} {...field} />
-                        </FormControl>
-                        <FormDescription>
-                          {t('Enter custom API endpoint URL')}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-
-                {/* Coze (type 49) */}
-                {currentType === 49 && (
-                  <FormField
-                    control={form.control}
-                    name='other'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Agent ID *')}</FormLabel>
-                        <FormControl>
-                          <Input
-                            placeholder={t('e.g., 7342866812345')}
-                            {...field}
-                          />
-                        </FormControl>
-                        <FormDescription>
-                          {t('Enter the Coze agent ID')}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-
-                {/* General base_url for other types */}
-                {![3, 8, 22, 36, 45].includes(currentType) && (
-                  <FormField
-                    control={form.control}
-                    name='base_url'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Base URL')}</FormLabel>
-                        <FormControl>
-                          <Input placeholder={baseUrlPlaceholder} {...field} />
-                        </FormControl>
-                        <FormDescription>
-                          {t(
-                            'Custom API base URL. For official channels, New API has built-in addresses. Only fill this for third-party proxy sites or special endpoints. Do not add /v1 or trailing slash.'
-                          )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-
-                <div className='border-border/60 border-t pt-4'>
-                  <SubHeading
-                    title={t('Authentication')}
-                    icon={<KeyRound className='h-3.5 w-3.5' />}
-                  />
-                </div>
-                {!isEditing && (
-                  <FormField
-                    control={form.control}
-                    name='multi_key_mode'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Add Mode')}</FormLabel>
-                        <Select
-                          onValueChange={field.onChange}
-                          value={field.value}
-                        >
-                          <FormControl>
-                            <SelectTrigger>
-                              <SelectValue />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent>
-                            {ADD_MODE_OPTIONS.map((option) => (
-                              <SelectItem
-                                key={option.value}
-                                value={option.value}
-                              >
-                                {t(option.label)}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                        <FormDescription>
-                          {t(FIELD_DESCRIPTIONS.BATCH_ADD)}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-
-                <FormField
-                  control={form.control}
-                  name='key'
-                  render={({ field }) => {
-                    const keyPlaceholder = (() => {
-                      if (isEditing) {
-                        return t('Leave empty to keep existing key')
-                      }
-                      if (currentType === 33) {
-                        if (awsKeyType === 'api_key') {
-                          return isBatchMode
-                            ? t(
-                                'Enter API Key, one per line, format: APIKey|Region'
-                              )
-                            : t('Enter API Key, format: APIKey|Region')
-                        }
-                        return isBatchMode
-                          ? t(
-                              'Enter key, one per line, format: AccessKey|SecretAccessKey|Region'
-                            )
-                          : t(
-                              'Enter key, format: AccessKey|SecretAccessKey|Region'
-                            )
-                      }
-                      if (isBatchMode) {
-                        return t('Enter one key per line for batch creation')
-                      }
-                      return t(getKeyPromptForType(currentType))
-                    })()
-                    return (
-                      <FormItem>
-                        <FormLabel>{t('API Key *')}</FormLabel>
-                        <FormControl>
-                          <Textarea
-                            placeholder={keyPlaceholder}
-                            rows={isBatchMode ? 8 : 4}
-                            {...field}
-                          />
-                        </FormControl>
-                        <div className='text-muted-foreground text-sm'>
-                          <div className='flex flex-col gap-2'>
-                            <span>
-                              {isEditing ? (
-                                <>
-                                  {t(
-                                    'Enter new key to update, or leave empty to keep current key'
-                                  )}
-                                  {isMultiKeyChannel && (
-                                    <span className='text-warning mt-1 block'>
-                                      {t('Multi-key channel: Keys will be')}{' '}
-                                      {keyMode === 'replace'
-                                        ? t('replaced')
-                                        : t('appended')}
-                                    </span>
-                                  )}
-                                </>
-                              ) : isBatchMode ? (
-                                t(
-                                  'Enter one API key per line for batch creation'
-                                )
-                              ) : (
-                                t(FIELD_DESCRIPTIONS.KEY)
-                              )}
-                            </span>
-                            {isBatchMode && (
-                              <Button
-                                type='button'
-                                variant='outline'
-                                size='sm'
-                                onClick={handleDeduplicateKeys}
-                                className='w-fit'
-                              >
-                                <Trash2 className='mr-2 h-4 w-4' />
-                                {t('Remove Duplicates')}
-                              </Button>
-                            )}
-                          </div>
-                        </div>
-                        {isEditing && (
-                          <div className='mt-4 space-y-3 rounded-lg border border-dashed p-4'>
-                            <div className='flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between'>
-                              <div>
-                                <p className='text-sm font-medium'>
-                                  {t('Current key')}
-                                </p>
-                                <p className='text-muted-foreground text-xs'>
-                                  {t(
-                                    'Verification required to reveal the saved key.'
-                                  )}
-                                </p>
-                              </div>
-                              <div className='flex items-center gap-2'>
-                                <Button
-                                  type='button'
-                                  variant='outline'
-                                  size='sm'
-                                  onClick={handleRevealKey}
-                                  disabled={
-                                    isChannelKeyLoading ||
-                                    verificationState.loading
-                                  }
-                                >
-                                  {isChannelKeyLoading ||
-                                  verificationState.loading ? (
-                                    <Loader2 className='mr-2 h-4 w-4 animate-spin' />
-                                  ) : (
-                                    <Eye className='mr-2 h-4 w-4' />
-                                  )}
-                                  {t('Reveal key')}
-                                </Button>
-                                <Button
-                                  type='button'
-                                  variant='ghost'
-                                  size='sm'
-                                  onClick={async () => {
-                                    if (channelKey) {
-                                      await copyToClipboard(channelKey)
-                                    }
-                                  }}
-                                  disabled={!channelKey}
-                                >
-                                  <Copy className='mr-2 h-4 w-4' />
-                                  {t('Copy')}
-                                </Button>
-                              </div>
-                            </div>
-                            <Input
-                              readOnly
-                              value={channelKey ?? ''}
-                              placeholder={t('Hidden — verify to reveal')}
-                              className='font-mono'
-                            />
-                          </div>
-                        )}
-                        <FormMessage />
-                      </FormItem>
-                    )
-                  }}
-                />
-
-                {currentType === 57 && (
-                  <div className='bg-muted/20 space-y-3 rounded-lg border p-4'>
-                    <div className='flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between'>
-                      <div className='space-y-0.5'>
-                        <div className='text-sm font-semibold'>
-                          {t('Codex Authorization')}
-                        </div>
-                        <div className='text-muted-foreground text-xs'>
-                          {t(
-                            'Codex channels use an OAuth JSON credential as the key.'
-                          )}
-                        </div>
-                      </div>
-                      <div className='flex flex-wrap items-center gap-2'>
-                        <Button
-                          type='button'
-                          variant='outline'
-                          size='sm'
-                          onClick={() => setCodexOAuthDialogOpen(true)}
-                        >
-                          <Link2 className='mr-2 h-4 w-4' />
-                          {t('Authorize')}
-                        </Button>
-                        {isEditing && channelId && (
-                          <Button
-                            type='button'
-                            variant='outline'
-                            size='sm'
-                            onClick={handleRefreshCodexCredential}
-                            disabled={isCodexCredentialRefreshing}
-                          >
-                            {isCodexCredentialRefreshing ? (
-                              <Loader2 className='mr-2 h-4 w-4 animate-spin' />
-                            ) : (
-                              <RefreshCw className='mr-2 h-4 w-4' />
-                            )}
-                            {isCodexCredentialRefreshing
-                              ? t('Refreshing...')
-                              : t('Refresh credential')}
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                    <Alert>
-                      <AlertDescription>
-                        {t(
-                          'If authorization succeeds, the generated JSON will be inserted into the key field. You still need to save the channel to persist it.'
-                        )}
-                      </AlertDescription>
-                    </Alert>
-                  </div>
-                )}
-
-                <CodexOAuthDialog
-                  open={codexOAuthDialogOpen}
-                  onOpenChange={setCodexOAuthDialogOpen}
-                  onKeyGenerated={(key) => {
-                    form.setValue('key', key, { shouldDirty: true })
-                  }}
-                />
-
-                {isEditing && isMultiKeyChannel && (
-                  <FormField
-                    control={form.control}
-                    name='key_mode'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Key Update Mode')}</FormLabel>
-                        <Select
-                          onValueChange={field.onChange}
-                          value={field.value}
-                        >
-                          <FormControl>
-                            <SelectTrigger>
-                              <SelectValue />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent>
-                            <SelectItem value='append'>
-                              {t('Append to existing keys')}
-                            </SelectItem>
-                            <SelectItem value='replace'>
-                              {t('Replace all existing keys')}
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <FormDescription>
-                          {field.value === 'replace'
-                            ? t(
-                                'Replace mode: Will completely replace all existing keys'
-                              )
-                            : t(
-                                'Append mode: New keys will be added to the end of the existing key list'
-                              )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-
-                {(isMultiKeyChannel ||
-                  (!isEditing && multiKeyMode === 'multi_to_single')) && (
-                  <FormField
-                    control={form.control}
-                    name='multi_key_type'
-                    render={({ field }) => (
-                      <FormItem>
-                        <FormLabel>{t('Multi-Key Strategy')}</FormLabel>
-                        <Select
-                          onValueChange={field.onChange}
-                          value={field.value}
-                        >
-                          <FormControl>
-                            <SelectTrigger>
-                              <SelectValue />
-                            </SelectTrigger>
-                          </FormControl>
-                          <SelectContent>
-                            <SelectItem value='random'>
-                              {t('Random')}
-                            </SelectItem>
-                            <SelectItem value='polling'>
-                              {t('Polling')}
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                        <FormDescription>
-                          {multiKeyType === 'polling' ? (
-                            <span className='text-warning'>
-                              {t(
-                                'Polling mode requires Redis and memory cache, otherwise performance will be significantly degraded'
-                              )}
-                            </span>
-                          ) : (
-                            t(
-                              'Randomly select a key from the pool for each request'
-                            )
-                          )}
-                        </FormDescription>
-                        <FormMessage />
-                      </FormItem>
-                    )}
-                  />
-                )}
-              </div>
-
-              {/* ── Models & Groups ── */}
-              <div className='bg-card space-y-4 rounded-xl border p-5'>
-                <CardHeading
-                  title={t('Models & Groups')}
-                  icon={<Boxes className='h-4 w-4' />}
-                />
-                <FormField
-                  control={form.control}
-                  name='models'
-                  render={() => (
-                    <FormItem>
-                      <FormLabel>{t('Models *')}</FormLabel>
-                      <FormControl>
-                        <MultiSelect
-                          options={modelOptions}
-                          selected={currentModelsArray}
-                          onChange={handleModelsChange}
-                          placeholder={t('Select models or add custom ones')}
-                        />
-                      </FormControl>
-                      <div className='text-muted-foreground text-sm'>
-                        <div className='flex flex-col gap-2'>
-                          <span>{t(FIELD_DESCRIPTIONS.MODELS)}</span>
-                          <div className='flex flex-wrap gap-2'>
-                            <Button
-                              type='button'
-                              variant='outline'
-                              size='sm'
-                              onClick={handleFillRelatedModels}
-                              disabled={!basicModels.length}
-                            >
-                              <FileText className='mr-2 h-4 w-4' />
-                              {t('Fill Related Models')}
-                            </Button>
-                            <Button
-                              type='button'
-                              variant='outline'
-                              size='sm'
-                              onClick={handleFillAllModels}
-                              disabled={!allModelsList.length}
-                            >
-                              <Plus className='mr-2 h-4 w-4' />
-                              {t('Fill All Models')}
-                            </Button>
-                            {isModelFetchableChannel(
-                              currentType,
-                              currentAdvancedCustom
-                            ) && (
-                              <Button
-                                type='button'
-                                variant='outline'
-                                size='sm'
-                                onClick={handleFetchModels}
-                                disabled={isFetchingModels}
-                              >
-                                {isFetchingModels ? (
-                                  <Loader2 className='mr-2 h-4 w-4 animate-spin' />
-                                ) : (
-                                  <Sparkles className='mr-2 h-4 w-4' />
-                                )}
-                                {t('Fetch from Upstream')}
-                              </Button>
-                            )}
-                            <Button
-                              type='button'
-                              variant='outline'
-                              size='sm'
-                              onClick={handleClearModels}
-                            >
-                              <Eraser className='mr-2 h-4 w-4' />
-                              {t('Clear All')}
-                            </Button>
-                            <Button
-                              type='button'
-                              variant='outline'
-                              size='sm'
-                              onClick={handleCopyModels}
-                            >
-                              <Copy className='mr-2 h-4 w-4' />
-                              {t('Copy All')}
-                            </Button>
-                            {prefillGroups.map((group) => (
-                              <Button
-                                key={group.id}
-                                type='button'
-                                variant='secondary'
-                                size='sm'
-                                onClick={() => handleAddPrefillGroup(group)}
-                              >
-                                {group.name}
-                              </Button>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                      {modelMappingGuardrail.exposedTargetModels.length > 0 && (
-                        <Alert className='mt-3 border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-50'>
-                          <AlertDescription>
-                            {t('The mapped upstream model(s)')}{' '}
-                            {formatModelNames(
-                              modelMappingGuardrail.exposedTargetModels
-                            )}{' '}
-                            {t(
-                              'are also listed here. Remove them from Models to keep the `/v1/models` response user-friendly and hide vendor-specific names.'
-                            )}
-                          </AlertDescription>
-                        </Alert>
-                      )}
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                {/* Custom Model Input */}
-                <div className='flex gap-2'>
-                  <Input
-                    placeholder={t('Add custom model(s), comma-separated')}
-                    value={customModel}
-                    onChange={(e) => setCustomModel(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault()
-                        handleAddCustomModels()
-                      }
-                    }}
-                  />
-                  <Button
-                    type='button'
-                    variant='secondary'
-                    onClick={handleAddCustomModels}
-                    disabled={!customModel}
-                  >
-                    {t('Add')}
-                  </Button>
-                </div>
-
-                <FormField
-                  control={form.control}
-                  name='model_mapping'
-                  render={({ field }) => (
-                    <FormItem>
-                      <div className='flex items-center gap-2'>
-                        <FormLabel className='mb-0'>
-                          {t('Model Mapping')}
-                        </FormLabel>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              type='button'
-                              variant='ghost'
-                              size='icon-sm'
-                              className='text-muted-foreground hover:text-foreground size-auto p-0'
-                              aria-label='How model mapping works'
-                            >
-                              <HelpCircle className='h-4 w-4' />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent
-                            side='top'
-                            align='start'
-                            className='max-w-xs space-y-2 text-left'
-                          >
-                            <p className='text-xs font-semibold tracking-wide uppercase'>
-                              {t('Request flow')}
-                            </p>
-                            <div className='space-y-1 font-mono text-xs'>
-                              {mappingPreviewPairs.map((pair) => (
-                                <div
-                                  key={`${pair.source}-${pair.target}`}
-                                  className='flex items-center gap-1'
-                                >
-                                  <span>{pair.source}</span>
-                                  <ArrowRight className='h-3.5 w-3.5 opacity-70' />
-                                  <span>{pair.target}</span>
-                                </div>
-                              ))}
-                              {remainingMappingCount > 0 && (
-                                <div className='text-[11px] opacity-70'>
-                                  +{remainingMappingCount} {t('more mapping')}
-                                  {remainingMappingCount > 1 ? 's' : ''}
-                                </div>
-                              )}
-                            </div>
-                            <p className='text-[11px] leading-relaxed opacity-80'>
-                              {t(
-                                'Users call the model on the left. The platform forwards the request to the upstream model on the right.'
-                              )}
-                            </p>
-                          </TooltipContent>
-                        </Tooltip>
-                      </div>
-                      <FormControl>
-                        <ModelMappingEditor
-                          value={field.value || ''}
-                          onChange={field.onChange}
-                          disabled={isSubmitting}
-                        />
-                      </FormControl>
-                      <FormDescription>
-                        {t(FIELD_DESCRIPTIONS.MODEL_MAPPING)}
-                      </FormDescription>
-                      {modelMappingGuardrail.invalidJson && (
-                        <Alert variant='destructive' className='mt-3'>
-                          <AlertDescription>
-                            {t('Model Mapping must be a JSON object like')}{' '}
-                            <code className='font-mono'>
-                              {'{"gpt-4":"Azure-GPT4"}'}
-                            </code>
-                            {t('. Please fix the JSON before saving.')}
-                          </AlertDescription>
-                        </Alert>
-                      )}
-                      {modelMappingGuardrail.missingSourceModels.length > 0 && (
-                        <Alert className='mt-3 border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-50'>
-                          <AlertDescription>
-                            {t('Add')}{' '}
-                            {formatModelNames(
-                              modelMappingGuardrail.missingSourceModels
-                            )}{' '}
-                            {t(
-                              'to the Models list so users can use them before the mapping sends traffic upstream.'
-                            )}
-                          </AlertDescription>
-                        </Alert>
-                      )}
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-
-                <FormField
-                  control={form.control}
-                  name='group'
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t('Groups *')}</FormLabel>
-                      <FormControl>
-                        {isLoadingGroups ? (
-                          <Skeleton className='h-10 w-full' />
-                        ) : (
-                          <MultiSelect
-                            options={groupOptions}
-                            selected={field.value}
-                            onChange={field.onChange}
-                            placeholder={t(FIELD_PLACEHOLDERS.GROUP)}
-                          />
-                        )}
-                      </FormControl>
-                      <FormDescription>
-                        {t(FIELD_DESCRIPTIONS.GROUP)}
-                      </FormDescription>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
-              </div>
-
-              <Collapsible
-                open={advancedSettingsOpen}
-                onOpenChange={handleAdvancedSettingsOpenChange}
-              >
-                <CollapsibleTrigger asChild>
-                  <button
-                    type='button'
-                    className='bg-card hover:bg-accent/50 flex w-full items-center justify-between rounded-xl border px-5 py-4 text-left transition-colors'
-                  >
-                    <div className='space-y-0.5'>
-                      <div className='text-[13px] font-semibold'>
-                        {t('Advanced Settings')}
-                      </div>
-                      <div className='text-muted-foreground text-xs'>
-                        {t(
-                          'Request overrides, routing behavior, and upstream model automation'
-                        )}
-                      </div>
-                    </div>
-                    <ChevronDown
-                      className={cn(
-                        'text-muted-foreground h-4 w-4 shrink-0 transition-transform',
-                        advancedSettingsOpen && 'rotate-180'
-                      )}
-                    />
-                  </button>
-                </CollapsibleTrigger>
-
-                <CollapsibleContent className='mt-5 space-y-5'>
-                  {/* ── Routing & Overrides ── */}
-                  <div className='bg-card space-y-4 rounded-xl border p-5'>
-                    <CardHeading
-                      title={t('Routing & Overrides')}
-                      icon={<Route className='h-4 w-4' />}
-                    />
-                    <div className='space-y-4'>
-                      <SubHeading
-                        title={t('Routing Strategy')}
-                        icon={<Route className='h-3.5 w-3.5' />}
-                      />
-                      <div className='grid gap-4 sm:grid-cols-2'>
-                        <FormField
-                          control={form.control}
-                          name='priority'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Priority')}</FormLabel>
-                              <FormControl>
-                                <Input
-                                  type='number'
-                                  placeholder='0'
-                                  {...field}
-                                  onChange={(e) =>
-                                    field.onChange(Number(e.target.value))
-                                  }
-                                />
-                              </FormControl>
-                              <FormDescription>
-                                {t(FIELD_DESCRIPTIONS.PRIORITY)}
-                              </FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-
-                        <FormField
-                          control={form.control}
-                          name='weight'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Weight')}</FormLabel>
-                              <FormControl>
-                                <Input
-                                  type='number'
-                                  placeholder='0'
-                                  {...field}
-                                  onChange={(e) =>
-                                    field.onChange(Number(e.target.value))
-                                  }
-                                />
-                              </FormControl>
-                              <FormDescription>
-                                {t(FIELD_DESCRIPTIONS.WEIGHT)}
-                              </FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </div>
-
-                      <FormField
-                        control={form.control}
-                        name='test_model'
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>{t('Test Model')}</FormLabel>
-                            <FormControl>
-                              <Input
-                                placeholder={t(FIELD_PLACEHOLDERS.TEST_MODEL)}
-                                {...field}
-                              />
-                            </FormControl>
-                            <FormDescription>
-                              {t(FIELD_DESCRIPTIONS.TEST_MODEL)}
-                            </FormDescription>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-
-                      <FormField
-                        control={form.control}
-                        name='auto_ban'
-                        render={({ field }) => (
-                          <FormItem className='flex items-center justify-between'>
-                            <div className='space-y-0.5'>
-                              <FormLabel>{t('Auto Ban')}</FormLabel>
-                              <FormDescription>
-                                {t(FIELD_DESCRIPTIONS.AUTO_BAN)}
-                              </FormDescription>
-                            </div>
-                            <FormControl>
-                              <Switch
-                                checked={field.value === 1}
-                                onCheckedChange={(checked) =>
-                                  field.onChange(checked ? 1 : 0)
-                                }
-                              />
-                            </FormControl>
-                          </FormItem>
-                        )}
-                      />
-                    </div>
-
-                    <div className='space-y-4 border-t pt-4'>
-                      <SubHeading
-                        title={t('Internal Notes')}
-                        icon={<FileText className='h-3.5 w-3.5' />}
-                      />
-                      <div className='grid gap-4 sm:grid-cols-2'>
-                        <FormField
-                          control={form.control}
-                          name='tag'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Tag')}</FormLabel>
-                              <FormControl>
-                                <Input
-                                  placeholder={t(FIELD_PLACEHOLDERS.TAG)}
-                                  {...field}
-                                />
-                              </FormControl>
-                              <FormDescription>
-                                {t(FIELD_DESCRIPTIONS.TAG)}
-                              </FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-
-                        <FormField
-                          control={form.control}
-                          name='remark'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Remark')}</FormLabel>
-                              <FormControl>
-                                <Textarea
-                                  placeholder={t(FIELD_PLACEHOLDERS.REMARK)}
-                                  rows={2}
-                                  {...field}
-                                />
-                              </FormControl>
-                              <FormDescription>
-                                {t(FIELD_DESCRIPTIONS.REMARK)}
-                              </FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </div>
-                    </div>
-
-                    <div className='space-y-4 border-t pt-4'>
-                      <SubHeading
-                        title={t('Override Rules')}
-                        icon={<Code className='h-3.5 w-3.5' />}
-                      />
-
-                      <FormField
-                        control={form.control}
-                        name='status_code_mapping'
-                        render={({ field }) => (
-                          <FormItem className='space-y-3'>
-                            <div className='space-y-1'>
-                              <FormLabel>{t('Status Code Mapping')}</FormLabel>
-                              <FormDescription>
-                                {t(
-                                  'Map upstream status codes to different codes'
-                                )}
-                              </FormDescription>
-                            </div>
-                            <FormControl>
-                              <JsonEditor
-                                value={field.value || ''}
-                                onChange={field.onChange}
-                                disabled={isSubmitting}
-                                keyPlaceholder='400'
-                                valuePlaceholder='500'
-                                keyLabel='Original Code'
-                                valueLabel='Mapped Code'
-                                emptyMessage={t(
-                                  'No status code mappings configured.'
-                                )}
-                                template={{ '400': '500', '429': '503' }}
-                                valueType='string'
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-
-                      <FormField
-                        control={form.control}
-                        name='param_override'
-                        render={({ field }) => (
-                          <FormItem className='space-y-3 border-t pt-4'>
-                            <div className='flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between'>
-                              <div className='space-y-1'>
-                                <FormLabel>{t('Parameter Override')}</FormLabel>
-                                <FormDescription>
-                                  {t(
-                                    'Override request parameters. Cannot override stream parameter.'
-                                  )}
-                                </FormDescription>
-                              </div>
-                              <div className='flex flex-wrap gap-2'>
-                                <Button
-                                  type='button'
-                                  variant='outline'
-                                  size='sm'
-                                  onClick={() =>
-                                    setParamOverrideEditorOpen(true)
-                                  }
-                                >
-                                  <Wand2 className='mr-2 h-4 w-4' />
-                                  {t('Visual edit')}
-                                </Button>
-                                <Button
-                                  type='button'
-                                  variant='outline'
-                                  size='sm'
-                                  onClick={() => {
-                                    field.onChange(
-                                      JSON.stringify(
-                                        {
-                                          operations: [
-                                            {
-                                              path: 'temperature',
-                                              mode: 'set',
-                                              value: 0.7,
-                                              conditions: [
-                                                {
-                                                  path: 'model',
-                                                  mode: 'prefix',
-                                                  value: 'gpt',
-                                                },
-                                              ],
-                                              logic: 'AND',
-                                            },
-                                          ],
-                                        },
-                                        null,
-                                        2
-                                      )
-                                    )
-                                  }}
-                                >
-                                  <Code className='mr-2 h-4 w-4' />
-                                  {t('New Format Template')}
-                                </Button>
-                                <Button
-                                  type='button'
-                                  variant='ghost'
-                                  size='sm'
-                                  onClick={() => field.onChange('')}
-                                >
-                                  {t('Clear')}
-                                </Button>
-                              </div>
-                            </div>
-                            <FormControl>
-                              <JsonEditor
-                                value={field.value || ''}
-                                onChange={field.onChange}
-                                disabled={isSubmitting}
-                                keyPlaceholder='temperature'
-                                valuePlaceholder='0.7'
-                                keyLabel='Parameter'
-                                valueLabel='Value'
-                                emptyMessage={t(
-                                  'No parameter overrides configured.'
-                                )}
-                                template={{
-                                  temperature: 0.7,
-                                  max_tokens: 2000,
-                                  top_p: 1,
-                                }}
-                                valueType='any'
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-
-                      <FormField
-                        control={form.control}
-                        name='header_override'
-                        render={({ field }) => (
-                          <FormItem className='space-y-3 border-t pt-4'>
-                            <div className='flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between'>
-                              <div className='space-y-1'>
-                                <FormLabel>
-                                  {t('Request Header Override')}
-                                </FormLabel>
-                                <FormDescription>
-                                  {t('Override request headers')}
-                                </FormDescription>
-                              </div>
-                              <div className='flex flex-wrap gap-2'>
-                                <Button
-                                  type='button'
-                                  variant='outline'
-                                  size='sm'
-                                  onClick={() =>
-                                    field.onChange(
-                                      JSON.stringify(
-                                        {
-                                          '*': true,
-                                          're:^X-Trace-.*$': true,
-                                          'X-Foo': '{client_header:X-Foo}',
-                                          Authorization: 'Bearer {api_key}',
-                                        },
-                                        null,
-                                        2
-                                      )
-                                    )
-                                  }
-                                >
-                                  {t('Fill Template')}
-                                </Button>
-                                <Button
-                                  type='button'
-                                  variant='outline'
-                                  size='sm'
-                                  onClick={() =>
-                                    field.onChange(
-                                      JSON.stringify({ '*': true }, null, 2)
-                                    )
-                                  }
-                                >
-                                  {t('Passthrough Template')}
-                                </Button>
-                                <Button
-                                  type='button'
-                                  variant='outline'
-                                  size='sm'
-                                  onClick={() => {
-                                    try {
-                                      const parsed = JSON.parse(
-                                        field.value || '{}'
-                                      )
-                                      field.onChange(
-                                        JSON.stringify(parsed, null, 2)
-                                      )
-                                    } catch (_e) {
-                                      /* ignore invalid JSON */
-                                    }
-                                  }}
-                                >
-                                  {t('Format')}
-                                </Button>
-                                <Button
-                                  type='button'
-                                  variant='ghost'
-                                  size='sm'
-                                  onClick={() => field.onChange('')}
-                                >
-                                  {t('Clear')}
-                                </Button>
-                              </div>
-                            </div>
-                            <FormControl>
-                              <Textarea
-                                className='font-mono text-sm'
-                                rows={6}
-                                value={field.value || ''}
-                                onChange={field.onChange}
-                                disabled={isSubmitting}
-                                placeholder={t(
-                                  'Enter JSON to override request headers'
-                                )}
-                              />
-                            </FormControl>
-                            <FormDescription className='text-xs'>
-                              {t('Supported variables')}:{' '}
-                              <code className='bg-muted rounded px-1 py-0.5'>
-                                {'{api_key}'}
-                              </code>{' '}
-                              — {t('Channel key')},{' '}
-                              <code className='bg-muted rounded px-1 py-0.5'>
-                                {'{client_header:NAME}'}
-                              </code>{' '}
-                              — {t('Client header value')}
-                            </FormDescription>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                    </div>
-                  </div>
-
-                  {/* ── Extra Settings ── */}
-                  <div className='bg-card space-y-4 rounded-xl border p-5'>
-                    <CardHeading
-                      title={t('Channel Extra Settings')}
-                      icon={<Settings className='h-4 w-4' />}
-                    />
-                    <div className='space-y-2'>
-                      {/* OpenAI / Anthropic: the three conversation endpoints
-                          are set only in Upstream Protocols of the channel list. */}
-                      {!governedEndpointSummary && (
-                        <div className='text-sm font-medium'>
-                          {t('Supported request endpoints')}
-                        </div>
-                      )}
-                      <EndpointSupportSummary
-                        support={endpointSupport}
-                        overridden={
-                          endpointSupport.source === 'type' &&
-                          visibleSupportedEndpointTypes.length > 0
-                        }
-                        currentType={currentType}
-                        governed={governedEndpointSummary}
-                        legacyGovernedBlocks={legacyGovernedOverrideBlocks(
-                          currentType,
-                          parseChannelOtherSettings(currentSettings)
-                            .supported_endpoint_types
-                        )}
-                        onEditRoutes={() => setAdvancedCustomEditorOpen(true)}
-                      />
-                    </div>
-                    {endpointSupport.source === 'type' && (
-                      <FormField
-                        control={form.control}
-                        name='supported_endpoint_types'
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>
-                              {t('Manual endpoint override (optional)')}
-                            </FormLabel>
-                            <FormDescription>
-                              {governedEndpointSummary
-                                ? t(
-                                    'Only needed when the upstream supports fewer of the other endpoints than the channel type. Chat Completions, Responses and Anthropic Messages are not affected; use Upstream Protocols for them.'
-                                  )
-                                : t(
-                                    'Only needed when the upstream supports fewer endpoints than the channel type. When set, it replaces the automatic list.'
-                                  )}
-                            </FormDescription>
-                            <FormControl>
-                              <MultiSelect
-                                options={endpointOverrideOptions(
-                                  currentType
-                                ).map((option) => ({
-                                  ...option,
-                                  label: t(option.label),
-                                }))}
-                                selected={visibleEndpointOverride(
-                                  currentType,
-                                  field.value
-                                )}
-                                onChange={field.onChange}
-                                placeholder={t('Select supported endpoints')}
-                              />
-                            </FormControl>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                    )}
-                    {FIELD_PASSTHROUGH_TYPES.has(currentType) && (
-                      <div className='space-y-3 rounded-lg border p-4'>
-                        <SubHeading
-                          title={t('Field passthrough controls')}
-                          icon={<SlidersHorizontal className='h-3.5 w-3.5' />}
-                        />
-
-                        <div className='divide-border space-y-0 divide-y border-y'>
-                          <FormField
-                            control={form.control}
-                            name='allow_service_tier'
-                            render={({ field }) => (
-                              <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                <div className='space-y-0.5'>
-                                  <FormLabel className='text-sm'>
-                                    {t('Allow service_tier passthrough')}
-                                  </FormLabel>
-                                  <FormDescription>
-                                    {t('Pass through the service_tier field')}
-                                  </FormDescription>
-                                </div>
-                                <FormControl>
-                                  <Switch
-                                    checked={field.value}
-                                    onCheckedChange={field.onChange}
-                                  />
-                                </FormControl>
-                              </FormItem>
-                            )}
-                          />
-
-                          {OPENAI_FIELD_PASSTHROUGH_TYPES.has(currentType) && (
-                            <>
-                              <FormField
-                                control={form.control}
-                                name='disable_store'
-                                render={({ field }) => (
-                                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                    <div className='space-y-0.5'>
-                                      <FormLabel className='text-sm'>
-                                        {t('Disable store passthrough')}
-                                      </FormLabel>
-                                      <FormDescription>
-                                        {t(
-                                          'When enabled, the store field will be blocked'
-                                        )}
-                                      </FormDescription>
-                                    </div>
-                                    <FormControl>
-                                      <Switch
-                                        checked={field.value}
-                                        onCheckedChange={field.onChange}
-                                      />
-                                    </FormControl>
-                                  </FormItem>
-                                )}
-                              />
-
-                              <FormField
-                                control={form.control}
-                                name='allow_safety_identifier'
-                                render={({ field }) => (
-                                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                    <div className='space-y-0.5'>
-                                      <FormLabel className='text-sm'>
-                                        {t(
-                                          'Allow safety_identifier passthrough'
-                                        )}
-                                      </FormLabel>
-                                      <FormDescription>
-                                        {t(
-                                          'Pass through the safety_identifier field'
-                                        )}
-                                      </FormDescription>
-                                    </div>
-                                    <FormControl>
-                                      <Switch
-                                        checked={field.value}
-                                        onCheckedChange={field.onChange}
-                                      />
-                                    </FormControl>
-                                  </FormItem>
-                                )}
-                              />
-
-                              <FormField
-                                control={form.control}
-                                name='allow_include_obfuscation'
-                                render={({ field }) => (
-                                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                    <div className='space-y-0.5'>
-                                      <FormLabel className='text-sm'>
-                                        {t(
-                                          'Allow include usage obfuscation passthrough'
-                                        )}
-                                      </FormLabel>
-                                      <FormDescription>
-                                        {t(
-                                          'Pass through the include field for usage obfuscation'
-                                        )}
-                                      </FormDescription>
-                                    </div>
-                                    <FormControl>
-                                      <Switch
-                                        checked={field.value}
-                                        onCheckedChange={field.onChange}
-                                      />
-                                    </FormControl>
-                                  </FormItem>
-                                )}
-                              />
-
-                              <FormField
-                                control={form.control}
-                                name='allow_inference_geo'
-                                render={({ field }) => (
-                                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                    <div className='space-y-0.5'>
-                                      <FormLabel className='text-sm'>
-                                        {t(
-                                          'Allow inference geography passthrough'
-                                        )}
-                                      </FormLabel>
-                                      <FormDescription>
-                                        {t(
-                                          'Pass through the inference_geo field for geographic routing'
-                                        )}
-                                      </FormDescription>
-                                    </div>
-                                    <FormControl>
-                                      <Switch
-                                        checked={field.value}
-                                        onCheckedChange={field.onChange}
-                                      />
-                                    </FormControl>
-                                  </FormItem>
-                                )}
-                              />
-                            </>
-                          )}
-
-                          {CLAUDE_FIELD_PASSTHROUGH_TYPES.has(currentType) && (
-                            <>
-                              <FormField
-                                control={form.control}
-                                name='allow_inference_geo'
-                                render={({ field }) => (
-                                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                    <div className='space-y-0.5'>
-                                      <FormLabel className='text-sm'>
-                                        {t('Allow inference_geo passthrough')}
-                                      </FormLabel>
-                                      <FormDescription>
-                                        {t(
-                                          'Pass through the inference_geo field for Claude data residency region control'
-                                        )}
-                                      </FormDescription>
-                                    </div>
-                                    <FormControl>
-                                      <Switch
-                                        checked={field.value}
-                                        onCheckedChange={field.onChange}
-                                      />
-                                    </FormControl>
-                                  </FormItem>
-                                )}
-                              />
-
-                              <FormField
-                                control={form.control}
-                                name='allow_speed'
-                                render={({ field }) => (
-                                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                    <div className='space-y-0.5'>
-                                      <FormLabel className='text-sm'>
-                                        {t('Allow speed passthrough')}
-                                      </FormLabel>
-                                      <FormDescription>
-                                        {t(
-                                          'Pass through the speed field for Claude inference speed mode control'
-                                        )}
-                                      </FormDescription>
-                                    </div>
-                                    <FormControl>
-                                      <Switch
-                                        checked={field.value}
-                                        onCheckedChange={field.onChange}
-                                      />
-                                    </FormControl>
-                                  </FormItem>
-                                )}
-                              />
-
-                              <FormField
-                                control={form.control}
-                                name='claude_beta_query'
-                                render={({ field }) => (
-                                  <FormItem className='flex items-center justify-between gap-3 px-4 py-3'>
-                                    <div className='space-y-0.5'>
-                                      <FormLabel className='text-sm'>
-                                        {t(
-                                          'Allow Claude beta query passthrough'
-                                        )}
-                                      </FormLabel>
-                                      <FormDescription>
-                                        {t(
-                                          'Pass through the anthropic-beta header for beta features'
-                                        )}
-                                      </FormDescription>
-                                    </div>
-                                    <FormControl>
-                                      <Switch
-                                        checked={field.value}
-                                        onCheckedChange={field.onChange}
-                                      />
-                                    </FormControl>
-                                  </FormItem>
-                                )}
-                              />
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    <div className='divide-border space-y-0 divide-y border-y'>
-                      {currentType === 1 && (
-                        <FormField
-                          control={form.control}
-                          name='force_format'
-                          render={({ field }) => (
-                            <FormItem className='flex items-center justify-between px-4 py-3'>
-                              <div className='space-y-0.5'>
-                                <FormLabel>{t('Force Format')}</FormLabel>
-                                <FormDescription>
-                                  {t(
-                                    'Force format response to OpenAI standard (OpenAI channel only)'
-                                  )}
-                                </FormDescription>
-                              </div>
-                              <FormControl>
-                                <Switch
-                                  checked={field.value}
-                                  onCheckedChange={field.onChange}
-                                />
-                              </FormControl>
-                            </FormItem>
-                          )}
-                        />
-                      )}
-
-                      {currentType === CHANNEL_TYPE_OLLAMA && (
-                        <FormField
-                          control={form.control}
-                          name='ollama_openai_chat'
-                          render={({ field }) => (
-                            <FormItem className='flex items-center justify-between px-4 py-3'>
-                              <div className='space-y-0.5'>
-                                <FormLabel>
-                                  {t('Use OpenAI-compatible Ollama chat API')}
-                                </FormLabel>
-                                <FormDescription>
-                                  {t(
-                                    'Send chat completions to the OpenAI-compatible /v1/chat/completions instead of the native Ollama /api/chat'
-                                  )}
-                                </FormDescription>
-                              </div>
-                              <FormControl>
-                                <Switch
-                                  checked={field.value === true}
-                                  onCheckedChange={field.onChange}
-                                />
-                              </FormControl>
-                            </FormItem>
-                          )}
-                        />
-                      )}
-
-                      <FormField
-                        control={form.control}
-                        name='thinking_to_content'
-                        render={({ field }) => (
-                          <FormItem className='flex items-center justify-between px-4 py-3'>
-                            <div className='space-y-0.5'>
-                              <FormLabel>{t('Thinking to Content')}</FormLabel>
-                              <FormDescription>
-                                {t(
-                                  'Convert reasoning_content to <think> tag in content'
-                                )}
-                              </FormDescription>
-                            </div>
-                            <FormControl>
-                              <Switch
-                                checked={field.value}
-                                onCheckedChange={field.onChange}
-                              />
-                            </FormControl>
-                          </FormItem>
-                        )}
-                      />
-
-                      <FormField
-                        control={form.control}
-                        name='pass_through_body_enabled'
-                        render={({ field }) => (
-                          <FormItem className='flex items-center justify-between px-4 py-3'>
-                            <div className='space-y-0.5'>
-                              <FormLabel>{t('Pass Through Body')}</FormLabel>
-                              <FormDescription>
-                                {t('Pass request body directly to upstream')}
-                              </FormDescription>
-                            </div>
-                            <FormControl>
-                              <Switch
-                                checked={field.value}
-                                onCheckedChange={(checked) => {
-                                  // Turning passthrough on needs an explicit acknowledgement.
-                                  if (checked)
-                                    setBodyPassthroughWarningOpen(true)
-                                  else field.onChange(false)
-                                }}
-                              />
-                            </FormControl>
-                            <PassthroughWarningDialog
-                              open={bodyPassthroughWarningOpen}
-                              onOpenChange={setBodyPassthroughWarningOpen}
-                              handleConfirm={() => {
-                                field.onChange(true)
-                                setBodyPassthroughWarningOpen(false)
-                              }}
-                            />
-                          </FormItem>
-                        )}
-                      />
-                    </div>
-
-                    <FormField
-                      control={form.control}
-                      name='proxy'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('Proxy Address')}</FormLabel>
-                          <FormControl>
-                            <Input
-                              placeholder={t('socks5://user:pass@host:port')}
-                              {...field}
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t(
-                              'Network proxy for this channel (supports HTTP, HTTPS, SOCKS5, and SOCKS5H)'
-                            )}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <div className='grid gap-4 sm:grid-cols-2'>
-                      <FormField
-                        control={form.control}
-                        name='http_protocol'
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>{t('HTTP Protocol')}</FormLabel>
-                            <Select
-                              value={field.value || 'auto'}
-                              onValueChange={(value) => {
-                                field.onChange(value)
-                                if (value === HTTP_PROTOCOL_HTTP1) {
-                                  form.setValue('http2_connection_shards', 1, {
-                                    shouldDirty: true,
-                                    shouldValidate: true,
-                                  })
-                                }
-                              }}
-                            >
-                              <FormControl>
-                                <SelectTrigger className='w-full'>
-                                  <SelectValue />
-                                </SelectTrigger>
-                              </FormControl>
-                              <SelectContent>
-                                <SelectGroup>
-                                  <SelectItem value='auto'>
-                                    {t('Auto')}
-                                  </SelectItem>
-                                  <SelectItem value='http1'>
-                                    {t('HTTP/1.1')}
-                                  </SelectItem>
-                                </SelectGroup>
-                              </SelectContent>
-                            </Select>
-                            <FormDescription>
-                              {t(
-                                'Auto negotiates HTTP/2 when available. HTTP/1.1 forces multiple keep-alive connections under concurrency.'
-                              )}
-                            </FormDescription>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-
-                      <FormField
-                        control={form.control}
-                        name='http2_connection_shards'
-                        render={({ field }) => {
-                          const http1Selected =
-                            currentHttpProtocol === HTTP_PROTOCOL_HTTP1
-                          return (
-                            <FormItem>
-                              <FormLabel>
-                                {t('HTTP/2 Connection Shards')}
-                              </FormLabel>
-                              <Select
-                                value={String(field.value || 1)}
-                                disabled={http1Selected}
-                                onValueChange={(value) =>
-                                  field.onChange(Number(value))
-                                }
-                              >
-                                <FormControl>
-                                  <SelectTrigger className='w-full'>
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                </FormControl>
-                                <SelectContent>
-                                  <SelectGroup>
-                                    {Array.from({ length: 8 }, (_, index) => {
-                                      const value = String(index + 1)
-                                      return (
-                                        <SelectItem key={value} value={value}>
-                                          {value}
-                                        </SelectItem>
-                                      )
-                                    })}
-                                  </SelectGroup>
-                                </SelectContent>
-                              </Select>
-                              <FormDescription>
-                                {http1Selected
-                                  ? t(
-                                      'HTTP/2 connection shards are unavailable when HTTP/1.1 is selected.'
-                                    )
-                                  : t(
-                                      'Spread HTTP/2 traffic across multiple reusable connections to the same upstream origin (1-8).'
-                                    )}
-                              </FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )
-                        }}
-                      />
-                    </div>
-
-                    <FormField
-                      control={form.control}
-                      name='system_prompt'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t('System Prompt')}</FormLabel>
-                          <FormControl>
-                            <Textarea
-                              placeholder={t(
-                                'Enter system prompt (user prompt takes priority)'
-                              )}
-                              rows={3}
-                              {...field}
-                            />
-                          </FormControl>
-                          <FormDescription>
-                            {t('Default system prompt for this channel')}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-
-                    <FormField
-                      control={form.control}
-                      name='system_prompt_override'
-                      render={({ field }) => (
-                        <FormItem className='flex items-center justify-between'>
-                          <div className='space-y-0.5'>
-                            <FormLabel>
-                              {t('System Prompt Concatenation')}
-                            </FormLabel>
-                            <FormDescription>
-                              {t(
-                                'Concatenate channel system prompt with user&apos;s prompt'
-                              )}
-                            </FormDescription>
-                          </div>
-                          <FormControl>
-                            <Switch
-                              checked={field.value}
-                              onCheckedChange={field.onChange}
-                            />
-                          </FormControl>
-                        </FormItem>
-                      )}
-                    />
-
-                    <div className='space-y-3 rounded-lg border p-4'>
-                      <SubHeading
-                        title={t('Upstream price sync')}
-                        icon={<KeyRound className='h-3.5 w-3.5' />}
-                      />
-                      <div className='grid gap-3 sm:grid-cols-2'>
-                        <FormField
-                          control={form.control}
-                          name='ratio_sync_access_token'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('Access Token')}</FormLabel>
-                              <FormControl>
-                                <Input
-                                  type='password'
-                                  autoComplete='off'
-                                  {...field}
-                                />
-                              </FormControl>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        <FormField
-                          control={form.control}
-                          name='ratio_sync_user_id'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>{t('User ID')}</FormLabel>
-                              <FormControl>
-                                <Input
-                                  type='number'
-                                  min={1}
-                                  value={field.value || ''}
-                                  onChange={(event) =>
-                                    field.onChange(
-                                      Number(event.target.value) || 0
-                                    )
-                                  }
-                                />
-                              </FormControl>
-                              <FormDescription>
-                                {t(
-                                  'Optional for nap_ access tokens; required for legacy system access tokens.'
-                                )}
-                              </FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                      </div>
-                    </div>
-
-                    {isModelFetchableChannel(
-                      currentType,
-                      currentAdvancedCustom
-                    ) && (
-                      <div className='space-y-3 rounded-lg border p-4'>
-                        <SubHeading
-                          title={t('Upstream Model Detection Settings')}
-                          icon={<RefreshCw className='h-3.5 w-3.5' />}
-                        />
-                        <div className='divide-border space-y-0 divide-y border-y'>
-                          <FormField
-                            control={form.control}
-                            name='upstream_model_update_check_enabled'
-                            render={({ field }) => (
-                              <FormItem className='flex items-center justify-between px-4 py-3'>
-                                <div className='space-y-0.5'>
-                                  <FormLabel>
-                                    {t('Upstream Model Update Check')}
-                                  </FormLabel>
-                                  <FormDescription>
-                                    {t(
-                                      'Periodically check for upstream model changes'
-                                    )}
-                                  </FormDescription>
-                                </div>
-                                <FormControl>
-                                  <Switch
-                                    checked={field.value}
-                                    onCheckedChange={field.onChange}
-                                  />
-                                </FormControl>
-                              </FormItem>
-                            )}
-                          />
-                          <FormField
-                            control={form.control}
-                            name='upstream_model_update_auto_sync_enabled'
-                            render={({ field }) => (
-                              <FormItem className='flex items-center justify-between px-4 py-3'>
-                                <div className='space-y-0.5'>
-                                  <FormLabel>
-                                    {t('Auto Sync Upstream Models')}
-                                  </FormLabel>
-                                  <FormDescription>
-                                    {t(
-                                      'Automatically sync model list when upstream changes are detected'
-                                    )}
-                                  </FormDescription>
-                                </div>
-                                <FormControl>
-                                  <Switch
-                                    checked={field.value}
-                                    disabled={!upstreamModelUpdateCheckEnabled}
-                                    onCheckedChange={field.onChange}
-                                  />
-                                </FormControl>
-                              </FormItem>
-                            )}
-                          />
-                        </div>
-                        <FormField
-                          control={form.control}
-                          name='upstream_model_update_ignored_models'
-                          render={({ field }) => (
-                            <FormItem>
-                              <FormLabel>
-                                {t('Ignored upstream models')}
-                              </FormLabel>
-                              <FormControl>
-                                <Input
-                                  placeholder={t(
-                                    'e.g., gpt-4.1-nano,regex:^claude-.*$,regex:^sora-.*$'
-                                  )}
-                                  {...field}
-                                />
-                              </FormControl>
-                              <FormDescription>
-                                {t(
-                                  'Comma-separated exact model names. Prefix with regex: to ignore by regular expression.'
-                                )}
-                              </FormDescription>
-                              <FormMessage />
-                            </FormItem>
-                          )}
-                        />
-                        <div className='text-muted-foreground space-y-2 border-t pt-3 text-xs'>
-                          <div>
-                            <span className='text-foreground font-medium'>
-                              {t('Last check time')}:
-                            </span>{' '}
-                            {formatUnixTime(upstreamUpdateMeta.lastCheckTime)}
-                          </div>
-                          <div>
-                            <span className='text-foreground font-medium'>
-                              {t('Last detected addable models')}:
-                            </span>{' '}
-                            {upstreamUpdateMeta.detectedModels.length === 0 ? (
-                              t('None')
-                            ) : (
-                              <>
-                                <span className='break-all'>
-                                  {upstreamDetectedModelsPreview.join(', ')}
-                                </span>
-                                {upstreamDetectedModelsOmittedCount > 0 && (
-                                  <span className='ml-1'>
-                                    {t('({{total}} total, {{omit}} omitted)', {
-                                      total:
-                                        upstreamUpdateMeta.detectedModels
-                                          .length,
-                                      omit: upstreamDetectedModelsOmittedCount,
-                                    })}
-                                  </span>
-                                )}
-                              </>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* ── Routing Resilience: rate limit / risk control / error filter ── */}
-                  <div className='bg-card space-y-6 rounded-xl border p-5'>
-                    <CardHeading
-                      title={t('Routing Resilience')}
-                      icon={<ShieldCheck className='h-4 w-4' />}
-                    />
-
-                    <FormField
-                      control={form.control}
-                      name='rate_limit'
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormControl>
-                            <ChannelRateLimitEditor
-                              value={field.value}
-                              onChange={field.onChange}
-                            />
-                          </FormControl>
-                        </FormItem>
-                      )}
-                    />
-
-                    <div className='border-t pt-5'>
-                      <FormField
-                        control={form.control}
-                        name='risk_control_headers'
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormControl>
-                              <RiskControlHeadersEditor
-                                value={field.value}
-                                onChange={field.onChange}
-                              />
-                            </FormControl>
-                          </FormItem>
-                        )}
-                      />
-                    </div>
-
-                    <div className='border-t pt-5'>
-                      <FormField
-                        control={form.control}
-                        name='error_filter_rules'
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormControl>
-                              <ErrorFilterRulesEditor
-                                value={field.value}
-                                onChange={field.onChange}
-                                channelId={channelId ?? undefined}
-                              />
-                            </FormControl>
-                          </FormItem>
-                        )}
-                      />
-                    </div>
-                  </div>
-                </CollapsibleContent>
-              </Collapsible>
+              {renderEditor()}
             </form>
           </Form>
 
           <SheetFooter className='grid grid-cols-2 gap-2 border-t px-4 py-3 sm:flex sm:px-6 sm:py-4'>
-            <SheetClose asChild>
-              <Button variant='outline' disabled={isSubmitting}>
+            {showProviderPicker && providerChosen ? (
+              <Button
+                type='button'
+                variant='outline'
+                disabled={isSubmitting}
+                onClick={() => setChoosingProvider(false)}
+              >
                 {t('Cancel')}
               </Button>
-            </SheetClose>
-            <Button form='channel-form' type='submit' disabled={isSubmitting}>
-              {isSubmitting && (
-                <Loader2 className='mr-2 h-4 w-4 animate-spin' />
-              )}
-              {isEditing ? t('Update Channel') : t('Save changes')}
-            </Button>
+            ) : (
+              <SheetClose asChild>
+                <Button variant='outline' disabled={isSubmitting}>
+                  {t('Cancel')}
+                </Button>
+              </SheetClose>
+            )}
+            {!showProviderPicker && (
+              <Button
+                form='channel-form'
+                type='submit'
+                disabled={isSubmitting || !isFormReady}
+              >
+                {isSubmitting && (
+                  <Loader2 className='mr-2 h-4 w-4 animate-spin' />
+                )}
+                {isEditing ? t('Update Channel') : t('Save changes')}
+              </Button>
+            )}
           </SheetFooter>
+          {/* Mounted inside the sheet so the modal treats it as its content. */}
+          {isFormReady && workbench.panelActive && workbench.placement && (
+            <ModelRedirectPanel
+              defaultPosition={{
+                x: workbench.placement.x,
+                y: workbench.placement.y,
+              }}
+              width={workbench.placement.width}
+              onClose={workbench.closePanel}
+              mappingCount={modelMappingGuardrail.entries.length}
+              mappingValue={currentModelMapping || ''}
+              onMappingChange={workbench.setPanelMapping}
+              onMappingCommit={workbench.commitPanelMapping}
+              onBatchAdd={openBatchRedirect}
+              syncModels={mappingSync.syncEnabled}
+              onSyncModelsChange={mappingSync.setSyncEnabled}
+              sourceModelOptions={currentModelsArray}
+              targetModelOptions={mappingTargetOptions}
+              draftRequest={workbench.draftRequest}
+              onDraftRequestHandled={workbench.clearDraftRequest}
+              disabled={isSubmitting}
+            />
+          )}
         </SheetContent>
       </Sheet>
+      {typeReview && open && typeReview.id === currentRow?.id && (
+        <ConfirmDialog
+          open
+          onOpenChange={(next) => {
+            if (!next) setTypeReview(null)
+          }}
+          title={t('Confirm channel type change')}
+          desc={t(
+            'Review the affected models and groups before changing the channel type.'
+          )}
+          handleConfirm={async () => {
+            setTypeReview(null)
+            await onSubmit(typeReview.data)
+          }}
+          confirmText={t('Apply selected changes')}
+          destructive
+        >
+          <div className='max-h-[45vh] space-y-2 overflow-auto text-sm break-all'>
+            <strong>
+              #{typeReview.id} {currentRow.name} · {typeReview.from} →{' '}
+              {typeReview.data.type}
+            </strong>
+            <p>
+              {t('Groups')} · {typeReview.data.group.join(', ')}
+            </p>
+            <p>
+              {t('Models')} · {typeReview.data.models}
+            </p>
+          </div>
+        </ConfirmDialog>
+      )}
 
       {paramOverrideEditorOpen && (
         <ParamOverrideEditorDialog
@@ -3786,36 +1411,17 @@ export function ChannelMutateDrawer({
         />
       )}
 
-      {advancedCustomEditorOpen && (
-        <AdvancedCustomEditorDialog
-          open={advancedCustomEditorOpen}
-          value={form.watch('advanced_custom') || ''}
-          onOpenChange={setAdvancedCustomEditorOpen}
-          onSave={(nextValue) => {
-            form.setValue('advanced_custom', nextValue, {
-              shouldDirty: true,
-              shouldValidate: true,
-            })
+      {open && workbench.batch && (
+        <ModelMappingBatchDialog
+          open
+          channelModels={currentModelsArray}
+          upstreamModels={upstreamModels}
+          initialSource={workbench.batch.source}
+          defaultSyncModels={mappingSync.syncEnabled}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen) workbench.closeBatch()
           }}
-        />
-      )}
-
-      {/* Fetch Models Dialog (for editing mode) */}
-      {isEditing && currentRow && (
-        <FetchModelsDialog
-          open={fetchModelsDialogOpen}
-          onOpenChange={(open) => {
-            setFetchModelsDialogOpen(open)
-            if (!open) setFetchModelsPreviewRequest(null)
-          }}
-          previewRequest={fetchModelsPreviewRequest}
-          formModels={currentModelsArray}
-          onModelsSelected={(models) => {
-            // Fill selected models to form
-            form.setValue('models', formatModelsArray(models))
-          }}
-          redirectModels={redirectModelList}
-          redirectSourceModels={redirectModelKeyList}
+          onApply={workbench.applyBatch}
         />
       )}
 
@@ -3854,6 +1460,15 @@ export function ChannelMutateDrawer({
         }}
         detailItems={statusCodeRiskDetailItems}
         onConfirm={() => handleStatusCodeRiskAction(true)}
+      />
+
+      <PassthroughWarningDialog
+        open={passthroughWarningKind !== null}
+        kind={passthroughWarningKind}
+        onOpenChange={(v) => {
+          if (!v) handlePassthroughWarningAction(false)
+        }}
+        handleConfirm={() => handlePassthroughWarningAction(true)}
       />
     </>
   )

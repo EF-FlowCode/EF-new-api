@@ -26,7 +26,7 @@ func TestUnblockRiskSubjectRequiresGroupQuery(t *testing.T) {
 		t.Fatalf("ApiError uses HTTP 200 with success=false; got status=%d", w.Code)
 	}
 	body := w.Body.String()
-	if !strings.Contains(body, "解封必须指定分组") {
+	if !strings.Contains(body, `"message_key":"A group must be specified to unblock"`) {
 		t.Fatalf("expected message to mention required group, got %q", body)
 	}
 }

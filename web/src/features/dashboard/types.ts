@@ -34,15 +34,8 @@ export interface UptimeGroupResult {
 }
 
 // ============================================================================
-// Dashboard Filter Types
+// Dashboard Preference Types
 // ============================================================================
-
-export interface DashboardFilters {
-  start_timestamp?: Date
-  end_timestamp?: Date
-  time_granularity?: TimeGranularity
-  username?: string
-}
 
 export type ConsumptionDistributionChartType = 'bar' | 'area'
 

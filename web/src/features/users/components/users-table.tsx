@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { useSearch, useNavigate } from '@tanstack/react-router'
+import { useTableUrlState, type NavigateFn } from '@/hooks/use-table-url-state'
 import {
   type SortingState,
   type VisibilityState,
@@ -17,7 +18,6 @@ import { Search } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
-import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -36,6 +36,8 @@ import {
   TableSkeleton,
   TableEmpty,
   MobileCardList,
+  pinnedActionsCell,
+  pinnedActionsHead,
 } from '@/components/data-table'
 import { PageFooterPortal } from '@/components/layout'
 import { getUserDistinctGroups, getUsers, searchUsers } from '../api'
@@ -50,7 +52,7 @@ import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useUsersColumns } from './users-columns'
 import { useUsers } from './users-provider'
 
-const route = getRouteApi('/_authenticated/users/')
+// eflow: 宽松读取 search，兼容 /users 和 /admin/users/list 两条路径。
 
 function isDisabledUserRow(user: User) {
   return isUserDeleted(user) || user.status === USER_STATUS.DISABLED
@@ -69,8 +71,18 @@ export function UsersTable() {
     last_login_at: false,
   })
 
-  const search = route.useSearch()
-  const navigate = route.useNavigate()
+  const search = useSearch({ strict: false }) as {
+    page?: number
+    pageSize?: number
+    filter?: string
+    search_id?: string
+    search_name?: string
+    search_email?: string
+    status?: string[]
+    role?: string[]
+    group?: string[]
+  }
+  const navigate = useNavigate() as unknown as NavigateFn
 
   const {
     columnFilters,
@@ -113,13 +125,14 @@ export function UsersTable() {
     if (nid === searchId && nname === searchName && nemail === searchEmail)
       return
     navigate({
-      search: (prev) => ({
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      search: ((prev: any) => ({
         ...prev,
         page: undefined,
         search_id: nid || undefined,
         search_name: nname || undefined,
         search_email: nemail || undefined,
-      }),
+      })) as never,
     })
   }
   const hasScopedSearch = !!(searchId || searchName || searchEmail)
@@ -128,13 +141,14 @@ export function UsersTable() {
     setNameInput('')
     setEmailInput('')
     navigate({
-      search: (prev) => ({
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      search: ((prev: any) => ({
         ...prev,
         page: undefined,
         search_id: undefined,
         search_name: undefined,
         search_email: undefined,
-      }),
+      })) as never,
     })
   }
 
@@ -356,6 +370,7 @@ export function UsersTable() {
             // 没拉到时 fallback 空数组——facet 会展示 "No results found." 而非崩。
             {
               columnId: 'group',
+              translateOptionLabels: false,
               title: t('Customer tier'),
               options: (groupOptions ?? []).map((g) => ({
                 label: g,
@@ -390,7 +405,11 @@ export function UsersTable() {
                   {table.getHeaderGroups().map((headerGroup) => (
                     <TableRow key={headerGroup.id}>
                       {headerGroup.headers.map((header) => (
-                        <TableHead key={header.id} colSpan={header.colSpan}>
+                        <TableHead
+                          key={header.id}
+                          colSpan={header.colSpan}
+                          className={pinnedActionsHead(header.column.id)}
+                        >
                           {header.isPlaceholder
                             ? null
                             : flexRender(
@@ -426,7 +445,12 @@ export function UsersTable() {
                           )}
                         >
                           {row.getVisibleCells().map((cell) => (
-                            <TableCell key={cell.id}>
+                            <TableCell
+                              key={cell.id}
+                              className={pinnedActionsCell(cell.column.id, {
+                                disabled: isDisabledUserRow(user),
+                              })}
+                            >
                               {flexRender(
                                 cell.column.columnDef.cell,
                                 cell.getContext()

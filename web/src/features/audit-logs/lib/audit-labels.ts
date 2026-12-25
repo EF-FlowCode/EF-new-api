@@ -80,6 +80,11 @@ const ACTION_LABELS: Record<string, string> = {
   'invitation_code.delete': 'Deleted an invitation code',
   'ticket.status_update': 'Changed a ticket status',
   'ticket.reply': 'Replied to a ticket',
+  // eflow: written by release.ps1 when a release moves production task
+  // plugin bindings after its traffic switch, or back on rollback.
+  'task_plugin.binding_upgrade': 'Release upgraded a task plugin binding',
+  'task_plugin.binding_revert':
+    'Release rollback restored a task plugin binding',
 }
 
 export function auditCategoryLabel(category: string, t: Translate): string {
@@ -98,6 +103,40 @@ export function loginMethodLabel(method: string, t: Translate): string {
   else if (base.startsWith('oauth:')) label = base.slice('oauth:'.length)
   else label = base
   return twoFactor ? t('{{method}} + two-factor', { method: label }) : label
+}
+
+/**
+ * User-Agent → 「浏览器 · 系统」，给只看自己记录的用户用。
+ * 脚本、命令行等认不出来时取开头的程序名（如 curl/8.5.0）。
+ */
+export function describeDevice(userAgent: string): string {
+  const match = (rules: [RegExp, string][]) =>
+    rules.find(([pattern]) => pattern.test(userAgent))?.[1]
+  const browser = match([
+    [/Edg(e|A|iOS)?\//, 'Edge'],
+    [/OPR\//, 'Opera'],
+    [/Firefox\/|FxiOS\//, 'Firefox'],
+    [/Chrome\/|CriOS\//, 'Chrome'],
+    [/Safari\//, 'Safari'],
+  ])
+  const system = match([
+    [/Windows/, 'Windows'],
+    [/Android/, 'Android'],
+    [/iPhone|iPad/, 'iOS'],
+    [/Mac OS X/, 'macOS'],
+    [/Linux/, 'Linux'],
+  ])
+  return (
+    [browser, system].filter(Boolean).join(' · ') ||
+    userAgent.trim().split(/\s+/)[0] ||
+    '—'
+  )
+}
+
+/** 只看自己的记录时用：没有登记名称的操作不显示接口路径 */
+export function auditSelfActionLabel(log: AuditLog, t: Translate): string {
+  const action = log.other?.op?.action || log.action
+  return action === 'generic' ? t('Other operation') : auditActionLabel(log, t)
 }
 
 export function auditActionLabel(log: AuditLog, t: Translate): string {

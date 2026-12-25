@@ -74,7 +74,7 @@ def main(seed, image, output):
         args = ['docker', 'run', '--rm', '--name', collector_name, '--network', 'container:' + mysql,
                 '--mount', 'type=bind,source=' + str(defaults.resolve()) + ',target=/client.cnf,readonly',
                 '--mount', 'type=bind,source=' + str(generation.resolve()) + ',target=/raw',
-                'new-api-backup-client:8.4.8', 'sh', '-c',
+                'new-api-backup-client:8.4.13.1', 'sh', '-c',
                 'cp /client.cnf /tmp/private.cnf && chmod 600 /tmp/private.cnf && exec "$@"', 'sh', *args]
         with (output / 'collector.log').open('wb') as log:
             collector = subprocess.Popen(args, stdout=log, stderr=log)

@@ -1,8 +1,9 @@
-import { useEffect, useRef } from 'react'
+import { useState } from 'react'
 import { File as FileIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { formatTicketTimestamp, resolveRoleBadge } from '../lib/ticket-utils'
 import type { TicketAttachment, TicketMessage } from '../types'
 
@@ -19,47 +20,52 @@ const isImageMime = (mime: string | undefined): boolean =>
 const attachmentUrl = (id: number, inline = false): string =>
   `/api/ticket/attachment/${id}${inline ? '?inline=1' : ''}`
 
+/** 默认只展开最近一问一答，打开工单不用滚动就能看到最新回复 */
+const RECENT_MESSAGES = 2
+
 type Props = {
   messages: TicketMessage[]
   currentUserId: number | undefined
-  loading?: boolean
 }
 
-export function TicketConversation({
-  messages,
-  currentUserId,
-  loading = false,
-}: Props) {
+export function TicketConversation({ messages, currentUserId }: Props) {
   const { t } = useTranslation()
-  const bottomRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [messages.length])
+  const [showAll, setShowAll] = useState(false)
+  const hiddenCount = showAll
+    ? 0
+    : Math.max(0, messages.length - RECENT_MESSAGES)
 
   return (
-    <div className='bg-card rounded-2xl border p-4 sm:p-5'>
-      <div className='mb-4 flex items-center justify-between'>
-        <h3 className='text-base font-semibold'>{t('Conversation')}</h3>
-      </div>
+    <section className='rounded-lg border p-4 sm:p-5'>
+      <h2 className='mb-4 text-base font-semibold'>{t('Conversation')}</h2>
 
       {messages.length === 0 ? (
         <div className='text-muted-foreground py-12 text-center text-sm'>
-          {loading ? t('Loading…') : t('No messages yet')}
+          {t('No messages yet')}
         </div>
       ) : (
         <div className='flex flex-col gap-3'>
-          {messages.map((message) => (
+          {hiddenCount > 0 && (
+            <Button
+              type='button'
+              variant='ghost'
+              size='sm'
+              className='self-center'
+              onClick={() => setShowAll(true)}
+            >
+              {t('Show {{count}} earlier messages', { count: hiddenCount })}
+            </Button>
+          )}
+          {messages.slice(hiddenCount).map((message) => (
             <MessageItem
               key={message.id}
               message={message}
               isMine={Number(message.user_id) === Number(currentUserId)}
             />
           ))}
-          <div ref={bottomRef} />
         </div>
       )}
-    </div>
+    </section>
   )
 }
 
@@ -82,15 +88,15 @@ function MessageItem({
     <div className={cn('flex', isMine ? 'justify-end' : 'justify-start')}>
       <div
         className={cn(
-          'w-full rounded-2xl border px-4 py-3 md:max-w-[78%]',
+          'w-full min-w-0 rounded-lg border px-4 py-3 @3xl/content:max-w-[85%]',
           isMine
             ? 'border-primary/30 bg-primary/5'
             : 'bg-muted/40 border-muted-foreground/10'
         )}
       >
-        <div className='mb-2 flex items-start justify-between gap-3'>
-          <div className='flex flex-wrap items-center gap-1.5'>
-            <span className='text-sm font-semibold'>
+        <div className='mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1'>
+          <div className='flex min-w-0 flex-wrap items-center gap-1.5'>
+            <span className='min-w-0 text-sm font-semibold break-words'>
               {message.username || t('Unknown user')}
             </span>
             <Badge
@@ -106,7 +112,7 @@ function MessageItem({
         </div>
 
         {message.content && (
-          <p className='text-sm break-words whitespace-pre-wrap'>
+          <p className='text-sm wrap-anywhere whitespace-pre-wrap'>
             {message.content}
           </p>
         )}
@@ -132,18 +138,19 @@ function MessageItem({
         )}
 
         {files.length > 0 && (
-          <div className='mt-2 flex flex-col gap-1'>
+          <div className='mt-2 flex flex-col items-start gap-1.5'>
             {files.map((f) => (
               <a
                 key={f.id}
                 href={attachmentUrl(f.id)}
                 target='_blank'
                 rel='noreferrer'
-                className='text-primary inline-flex items-center gap-1.5 text-xs no-underline hover:underline'
+                title={f.file_name}
+                className='text-primary flex max-w-full min-w-0 items-center gap-1.5 text-xs no-underline hover:underline'
               >
-                <FileIcon className='h-3 w-3' />
-                <span className='truncate'>{f.file_name}</span>
-                <span className='text-muted-foreground'>
+                <FileIcon className='size-3 shrink-0' />
+                <span className='min-w-0 truncate'>{f.file_name}</span>
+                <span className='text-muted-foreground shrink-0'>
                   ({humanSize(f.size)})
                 </span>
               </a>

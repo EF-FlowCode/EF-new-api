@@ -17,11 +17,13 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { Turnstile } from '@/components/turnstile'
 import { sendPasswordResetEmail } from '@/features/auth/api'
 import {
   forgotPasswordFormSchema,
   PASSWORD_RESET_COUNTDOWN,
 } from '@/features/auth/constants'
+import { useTurnstile } from '@/features/auth/hooks/use-turnstile'
 
 export function ForgotPasswordForm({
   className,
@@ -29,6 +31,7 @@ export function ForgotPasswordForm({
 }: React.HTMLAttributes<HTMLFormElement>) {
   const { t } = useTranslation()
   const [isLoading, setIsLoading] = useState(false)
+  const challenge = useTurnstile()
 
   const {
     secondsLeft,
@@ -42,13 +45,17 @@ export function ForgotPasswordForm({
   })
 
   async function onSubmit(data: z.infer<typeof forgotPasswordFormSchema>) {
+    const token = challenge.consumeTurnstileToken()
+    if (token === null) return
     setIsLoading(true)
     try {
-      const res = await sendPasswordResetEmail(data.email)
+      const res = await sendPasswordResetEmail(data.email, token)
       if (res?.success) {
         form.reset()
         startCountdown()
-        toast.success(t('Reset email sent, please check your inbox'))
+        toast.success(
+          t('If this email is registered, we will send a reset link.')
+        )
       }
     } catch (_error) {
       // Errors are handled by global interceptor
@@ -69,7 +76,7 @@ export function ForgotPasswordForm({
           name='email'
           render={({ field }) => (
             <FormItem>
-              <FormLabel>Email</FormLabel>
+              <FormLabel>{t('Email')}</FormLabel>
               <FormControl>
                 <Input placeholder='name@example.com' {...field} />
               </FormControl>
@@ -78,8 +85,18 @@ export function ForgotPasswordForm({
           )}
         />
 
+        {challenge.isTurnstileEnabled && (
+          <Turnstile
+            key={challenge.challengeId}
+            siteKey={challenge.turnstileSiteKey}
+            onVerify={challenge.setTurnstileToken}
+            onExpire={challenge.clearTurnstileToken}
+          />
+        )}
         <Button type='submit' className='mt-2' disabled={isLoading || isActive}>
-          {isActive ? `Resend (${secondsLeft}s)` : 'Send reset email'}
+          {isActive
+            ? t('Resend ({{seconds}}s)', { seconds: secondsLeft })
+            : t('Send reset link')}
           {isLoading ? <Loader2 className='animate-spin' /> : <ArrowRight />}
         </Button>
       </form>

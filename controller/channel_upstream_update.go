@@ -1,7 +1,13 @@
 package controller
 
 import (
+	"eflow.local/new-api/setting/billing_setting"
+	"eflow.local/new-api/setting/ratio_setting"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"net/http"
 	"regexp"
 	"slices"
@@ -13,6 +19,7 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
+	"eflow.local/new-api/i18n"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/relay/channel/gemini"
 	"eflow.local/new-api/relay/channel/ollama"
@@ -64,6 +71,7 @@ var (
 )
 
 type applyChannelUpstreamModelUpdatesRequest struct {
+	Confirmed    bool     `json:"confirmed"`
 	ID           int      `json:"id"`
 	AddModels    []string `json:"add_models"`
 	RemoveModels []string `json:"remove_models"`
@@ -261,7 +269,7 @@ func getUpstreamModelUpdateMinCheckIntervalSeconds() int64 {
 
 func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 	if channel != nil && constant.SupportsAdvancedCustomRoutes(channel.Type) {
-		if config := channel.GetOtherSettings().AdvancedCustom; config != nil {
+		if config := model.ChannelProxyConfig(channel); config != nil {
 			if _, ok := config.ModelListRoute(); ok {
 				return fetchAdvancedCustomModelIDs(channel)
 			}
@@ -286,7 +294,7 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 	if channel.Type == constant.ChannelTypeGemini {
 		key, _, apiErr := channel.GetNextEnabledKey()
 		if apiErr != nil {
-			return nil, fmt.Errorf("获取渠道密钥失败: %w", apiErr)
+			return nil, fmt.Errorf("failed to get channel key: %w", apiErr)
 		}
 		key = strings.TrimSpace(key)
 		models, err := gemini.FetchGeminiModels(baseURL, key, channel.GetSetting().Proxy)
@@ -330,7 +338,7 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 
 	key, _, apiErr := channel.GetNextEnabledKey()
 	if apiErr != nil {
-		return nil, fmt.Errorf("获取渠道密钥失败: %w", apiErr)
+		return nil, fmt.Errorf("failed to get channel key: %w", apiErr)
 	}
 	key = strings.TrimSpace(key)
 
@@ -390,22 +398,26 @@ func parseAdvancedCustomModelIDs(body []byte) ([]string, error) {
 	return ids, nil
 }
 
-func updateChannelUpstreamModelSettings(channel *model.Channel, settings dto.ChannelOtherSettings, updateModels bool) error {
+func persistDetection(channel *model.Channel, settings dto.ChannelOtherSettings) error {
+	// An old detector response must not resurrect an administrator's previous selection.
+	prev := channel.OtherSettings
+	settings.UpstreamModelUpdateAutoSyncEnabled = false
 	channel.SetOtherSettings(settings)
-	updates := map[string]any{
-		"settings": channel.OtherSettings,
+	result := model.DB.Model(&model.Channel{}).Where("id = ? AND models = ? AND COALESCE(settings, '') = ?", channel.Id, channel.Models, prev).Update("settings", channel.OtherSettings)
+	if result.Error != nil {
+		return result.Error
 	}
-	if updateModels {
-		updates["models"] = channel.Models
+	if result.RowsAffected == 0 && prev != channel.OtherSettings {
+		return errStaleMetadata
 	}
-	return model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error
+	return nil
 }
 
 func checkAndPersistChannelUpstreamModelUpdates(
 	channel *model.Channel,
 	settings *dto.ChannelOtherSettings,
 	force bool,
-	allowAutoApply bool,
+	_ bool,
 ) (modelsChanged bool, autoAdded int, err error) {
 	now := common.GetTimestamp()
 	if !force {
@@ -419,35 +431,16 @@ func checkAndPersistChannelUpstreamModelUpdates(
 	pendingAddModels, pendingRemoveModels, fetchErr := collectPendingUpstreamModelChanges(channel, *settings)
 	settings.UpstreamModelUpdateLastCheckTime = now
 	if fetchErr != nil {
-		if err = updateChannelUpstreamModelSettings(channel, *settings, false); err != nil {
+		if err = persistDetection(channel, *settings); err != nil {
 			return false, 0, err
 		}
 		return false, 0, fetchErr
 	}
 
-	if allowAutoApply && settings.UpstreamModelUpdateAutoSyncEnabled && len(pendingAddModels) > 0 {
-		originModels := normalizeModelNames(channel.GetModels())
-		mergedModels := mergeModelNames(originModels, pendingAddModels)
-		if len(mergedModels) > len(originModels) {
-			channel.Models = strings.Join(mergedModels, ",")
-			autoAdded = len(mergedModels) - len(originModels)
-			modelsChanged = true
-		}
-		settings.UpstreamModelUpdateLastDetectedModels = []string{}
-	} else {
-		settings.UpstreamModelUpdateLastDetectedModels = pendingAddModels
-	}
+	settings.UpstreamModelUpdateLastDetectedModels = pendingAddModels
 	settings.UpstreamModelUpdateLastRemovedModels = pendingRemoveModels
-
-	if err = updateChannelUpstreamModelSettings(channel, *settings, modelsChanged); err != nil {
-		return false, autoAdded, err
-	}
-	if modelsChanged {
-		if err = channel.UpdateAbilities(nil); err != nil {
-			return true, autoAdded, err
-		}
-	}
-	return modelsChanged, autoAdded, nil
+	settings.UpstreamModelUpdateAutoSyncEnabled = false
+	return false, 0, persistDetection(channel, *settings)
 }
 
 func refreshChannelRuntimeCache() {
@@ -455,7 +448,7 @@ func refreshChannelRuntimeCache() {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					common.SysLog(fmt.Sprintf("InitChannelCache panic: %v", r))
+					common.SysLog(common.LogText("InitChannelCache panic: %v", r))
 				}
 			}()
 			model.InitChannelCache()
@@ -486,6 +479,7 @@ func shouldSendUpstreamModelUpdateNotification(now int64, changedChannels int, f
 }
 
 func buildUpstreamModelUpdateTaskNotificationContent(
+	lang string,
 	checkedChannels int,
 	changedChannels int,
 	detectedAddModels int,
@@ -498,50 +492,62 @@ func buildUpstreamModelUpdateTaskNotificationContent(
 ) string {
 	var builder strings.Builder
 	failedChannels := len(failedChannelIDs)
-	builder.WriteString(fmt.Sprintf(
-		"上游模型巡检摘要：检测渠道 %d 个，发现变更 %d 个，新增 %d 个，删除 %d 个，自动同步新增 %d 个，失败 %d 个。",
-		checkedChannels,
-		changedChannels,
-		detectedAddModels,
-		detectedRemoveModels,
-		autoAddedModels,
-		failedChannels,
-	))
+	builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateSummary, map[string]any{
+		"Checked":   checkedChannels,
+		"Changed":   changedChannels,
+		"Added":     detectedAddModels,
+		"Removed":   detectedRemoveModels,
+		"AutoAdded": autoAddedModels,
+		"Failed":    failedChannels,
+	}))
 
 	if len(channelSummaries) > 0 {
 		displayCount := min(len(channelSummaries), channelUpstreamModelUpdateNotifyMaxChannelDetails)
-		builder.WriteString(fmt.Sprintf("\n\n变更渠道明细（展示 %d/%d）：", displayCount, len(channelSummaries)))
+		builder.WriteString("\n\n")
+		builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateChangedChannels, map[string]any{
+			"Shown": displayCount,
+			"Total": len(channelSummaries),
+		}))
 		for _, summary := range channelSummaries[:displayCount] {
 			builder.WriteString(fmt.Sprintf("\n- %s (+%d / -%d)", summary.ChannelName, summary.AddCount, summary.RemoveCount))
 		}
 		if len(channelSummaries) > displayCount {
-			builder.WriteString(fmt.Sprintf("\n- 其余 %d 个渠道已省略", len(channelSummaries)-displayCount))
+			builder.WriteString("\n- ")
+			builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateMoreChannels, map[string]any{
+				"Count": len(channelSummaries) - displayCount,
+			}))
 		}
 	}
 
 	normalizedAddModelSamples := normalizeModelNames(addModelSamples)
 	if len(normalizedAddModelSamples) > 0 {
 		displayCount := min(len(normalizedAddModelSamples), channelUpstreamModelUpdateNotifyMaxModelDetails)
-		builder.WriteString(fmt.Sprintf("\n\n新增模型示例（展示 %d/%d）：%s",
-			displayCount,
-			len(normalizedAddModelSamples),
-			strings.Join(normalizedAddModelSamples[:displayCount], ", "),
-		))
+		builder.WriteString("\n\n")
+		builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateAddedModels, map[string]any{
+			"Shown":  displayCount,
+			"Total":  len(normalizedAddModelSamples),
+			"Models": strings.Join(normalizedAddModelSamples[:displayCount], ", "),
+		}))
 		if len(normalizedAddModelSamples) > displayCount {
-			builder.WriteString(fmt.Sprintf("（其余 %d 个已省略）", len(normalizedAddModelSamples)-displayCount))
+			builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateMoreOmitted, map[string]any{
+				"Count": len(normalizedAddModelSamples) - displayCount,
+			}))
 		}
 	}
 
 	normalizedRemoveModelSamples := normalizeModelNames(removeModelSamples)
 	if len(normalizedRemoveModelSamples) > 0 {
 		displayCount := min(len(normalizedRemoveModelSamples), channelUpstreamModelUpdateNotifyMaxModelDetails)
-		builder.WriteString(fmt.Sprintf("\n\n删除模型示例（展示 %d/%d）：%s",
-			displayCount,
-			len(normalizedRemoveModelSamples),
-			strings.Join(normalizedRemoveModelSamples[:displayCount], ", "),
-		))
+		builder.WriteString("\n\n")
+		builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateRemovedModels, map[string]any{
+			"Shown":  displayCount,
+			"Total":  len(normalizedRemoveModelSamples),
+			"Models": strings.Join(normalizedRemoveModelSamples[:displayCount], ", "),
+		}))
 		if len(normalizedRemoveModelSamples) > displayCount {
-			builder.WriteString(fmt.Sprintf("（其余 %d 个已省略）", len(normalizedRemoveModelSamples)-displayCount))
+			builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateMoreOmitted, map[string]any{
+				"Count": len(normalizedRemoveModelSamples) - displayCount,
+			}))
 		}
 	}
 
@@ -550,14 +556,16 @@ func buildUpstreamModelUpdateTaskNotificationContent(
 		displayIDs := lo.Map(failedChannelIDs[:displayCount], func(channelID int, _ int) string {
 			return fmt.Sprintf("%d", channelID)
 		})
-		builder.WriteString(fmt.Sprintf(
-			"\n\n失败渠道 ID（展示 %d/%d）：%s",
-			displayCount,
-			failedChannels,
-			strings.Join(displayIDs, ", "),
-		))
+		builder.WriteString("\n\n")
+		builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateFailedChannels, map[string]any{
+			"Shown": displayCount,
+			"Total": failedChannels,
+			"Ids":   strings.Join(displayIDs, ", "),
+		}))
 		if failedChannels > displayCount {
-			builder.WriteString(fmt.Sprintf("（其余 %d 个已省略）", failedChannels-displayCount))
+			builder.WriteString(i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateMoreOmitted, map[string]any{
+				"Count": failedChannels - displayCount,
+			}))
 		}
 	}
 	return builder.String()
@@ -594,7 +602,7 @@ func runChannelUpstreamModelUpdateTaskOnce() {
 		}
 		err := query.Find(&channels).Error
 		if err != nil {
-			common.SysLog(fmt.Sprintf("upstream model update task query failed: %v", err))
+			common.SysLog(common.LogText("upstream model update task query failed: %v", err))
 			break
 		}
 		if len(channels) == 0 {
@@ -617,7 +625,7 @@ func runChannelUpstreamModelUpdateTaskOnce() {
 			if err != nil {
 				failedChannels++
 				failedChannelIDs = append(failedChannelIDs, channel.Id)
-				common.SysLog(fmt.Sprintf("upstream model update check failed: channel_id=%d channel_name=%s err=%v", channel.Id, channel.Name, err))
+				common.SysLog(common.LogText("upstream model update check failed: channel_id=%d channel_name=%s err=%v", channel.Id, channel.Name, err))
 				continue
 			}
 			currentAddModels := normalizeModelNames(settings.UpstreamModelUpdateLastDetectedModels)
@@ -656,7 +664,7 @@ func runChannelUpstreamModelUpdateTaskOnce() {
 	}
 
 	if checkedChannels > 0 || common.DebugEnabled {
-		common.SysLog(fmt.Sprintf(
+		common.SysLog(common.LogText(
 			"upstream model update task done: checked_channels=%d changed_channels=%d detected_add_models=%d detected_remove_models=%d failed_channels=%d auto_added_models=%d",
 			checkedChannels,
 			changedChannels,
@@ -669,27 +677,28 @@ func runChannelUpstreamModelUpdateTaskOnce() {
 	if changedChannels > 0 || failedChannels > 0 {
 		now := common.GetTimestamp()
 		if !shouldSendUpstreamModelUpdateNotification(now, changedChannels, failedChannels) {
-			common.SysLog(fmt.Sprintf(
+			common.SysLog(common.LogText(
 				"upstream model update notification skipped in 24h window: changed_channels=%d failed_channels=%d",
 				changedChannels,
 				failedChannels,
 			))
 			return
 		}
-		service.NotifyUpstreamModelUpdateWatchers(
-			"上游模型巡检通知",
-			buildUpstreamModelUpdateTaskNotificationContent(
-				checkedChannels,
-				changedChannels,
-				detectedAddModels,
-				detectedRemoveModels,
-				autoAddedModels,
-				failedChannelIDs,
-				channelSummaries,
-				addModelSamples,
-				removeModelSamples,
-			),
-		)
+		service.NotifyUpstreamModelUpdateWatchers(func(lang string) (string, string) {
+			return i18n.Translate(lang, i18n.MsgChannelUpstreamUpdateNotifySubject),
+				buildUpstreamModelUpdateTaskNotificationContent(
+					lang,
+					checkedChannels,
+					changedChannels,
+					detectedAddModels,
+					detectedRemoveModels,
+					autoAddedModels,
+					failedChannelIDs,
+					channelSummaries,
+					addModelSamples,
+					removeModelSamples,
+				)
+		})
 	}
 }
 
@@ -730,7 +739,7 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if req.ID <= 0 {
+	if req.ID <= 0 || !req.Confirmed {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "invalid channel id",
@@ -744,6 +753,10 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 		return
 	}
 	beforeSettings := channel.GetOtherSettings()
+	if blocked := unconfiguredAdditions(channel, intersectModelNames(req.AddModels, beforeSettings.UpstreamModelUpdateLastDetectedModels)); len(blocked) > 0 {
+		c.JSON(http.StatusOK, gin.H{"success": false, "reason": "missing_configuration", "models": blocked})
+		return
+	}
 	ignoredModels := intersectModelNames(req.IgnoreModels, beforeSettings.UpstreamModelUpdateLastDetectedModels)
 
 	addedModels, removedModels, remainingModels, remainingRemoveModels, modelsChanged, err := applyChannelUpstreamModelUpdates(
@@ -758,6 +771,7 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 	}
 
 	if modelsChanged {
+		recordManageAudit(c, "channel.upstream_models", map[string]any{"id": channel.Id, "added": addedModels, "removed": removedModels})
 		refreshChannelRuntimeCache()
 	}
 
@@ -821,6 +835,35 @@ func DetectChannelUpstreamModelUpdates(c *gin.Context) {
 	})
 }
 
+func unconfiguredAdditions(channel *model.Channel, names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+	if validateChannelGroups(channel.Group) != nil {
+		return names
+	}
+	for _, g := range strings.Split(channel.Group, ",") {
+		if !ratio_setting.ContainsGroupRatio(strings.TrimSpace(g)) {
+			return names
+		}
+	}
+	ratios := ratio_setting.GetModelRatioCopy()
+	var blocked []string
+	for _, name := range names {
+		_, priced := ratio_setting.GetModelPrice(name, false)
+		_, ratio := ratios[ratio_setting.FormatMatchingModelName(name)]
+		mode, expr, exists := billing_setting.GetBillingRule(name)
+		if billing_setting.IsExpressionBillingMode(mode) {
+			if !exists || strings.TrimSpace(expr) == "" {
+				blocked = append(blocked, name)
+			}
+		} else if !priced && !ratio {
+			blocked = append(blocked, name)
+		}
+	}
+	return blocked
+}
+
 func applyChannelUpstreamModelUpdates(
 	channel *model.Channel,
 	addModelsInput []string,
@@ -842,6 +885,9 @@ func applyChannelUpstreamModelUpdates(
 	removeModels := intersectModelNames(removeModelsInput, pendingRemoveModels)
 	removeModels = subtractModelNames(removeModels, addModels)
 
+	if len(addModels) != len(normalizeModelNames(addModelsInput)) || len(removeModels) != len(normalizeModelNames(removeModelsInput)) {
+		return nil, nil, nil, nil, false, errStaleMetadata
+	}
 	originModels := normalizeModelNames(channel.GetModels())
 	nextModels := applySelectedModelChanges(originModels, addModels, removeModels)
 	modelsChanged = !slices.Equal(originModels, nextModels)
@@ -859,14 +905,33 @@ func applyChannelUpstreamModelUpdates(
 	settings.UpstreamModelUpdateLastRemovedModels = remainingRemoveModels
 	settings.UpstreamModelUpdateLastCheckTime = common.GetTimestamp()
 
-	if err := updateChannelUpstreamModelSettings(channel, settings, modelsChanged); err != nil {
-		return nil, nil, nil, nil, false, err
-	}
-
-	if modelsChanged {
-		if err := channel.UpdateAbilities(nil); err != nil {
-			return addModels, removeModels, remainingModels, remainingRemoveModels, true, err
+	err = model.DB.Transaction(func(tx *gorm.DB) error {
+		var locked model.Channel
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&locked, channel.Id).Error; err != nil {
+			return err
 		}
+		if locked.OtherSettings != channel.OtherSettings || !slices.Equal(originModels, normalizeModelNames(locked.GetModels())) || locked.Group != channel.Group || locked.Status != channel.Status || locked.Type != channel.Type {
+			return errStaleMetadata
+		}
+		if len(unconfiguredAdditions(&locked, addModels)) != 0 {
+			return errors.New("model pricing or group is not configured")
+		}
+		locked.SetOtherSettings(settings)
+		locked.Models = channel.Models
+		if err := tx.Model(&locked).Updates(map[string]any{"models": locked.Models, "settings": locked.OtherSettings}).Error; err != nil {
+			return err
+		}
+		channel.OtherSettings = locked.OtherSettings
+		if !modelsChanged {
+			return nil
+		}
+		if len(nextModels) == 0 {
+			return tx.Where("channel_id = ?", locked.Id).Delete(&model.Ability{}).Error
+		}
+		return locked.UpdateAbilities(tx)
+	})
+	if err != nil {
+		return nil, nil, nil, nil, false, err
 	}
 	return addModels, removeModels, remainingModels, remainingRemoveModels, modelsChanged, nil
 }
@@ -889,12 +954,24 @@ func findEnabledChannelsAfterID(lastID int, batchSize int) ([]*model.Channel, er
 }
 
 func ApplyAllChannelUpstreamModelUpdates(c *gin.Context) {
-	results := make([]applyAllChannelUpstreamModelUpdatesResult, 0)
-	failed := make([]int, 0)
-	refreshNeeded := false
-	addedModelCount := 0
-	removedModelCount := 0
-
+	var req struct {
+		Confirmed   bool   `json:"confirmed"`
+		PreviewHash string `json:"preview_hash"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ApiErrorT(c, "Invalid parameters")
+		return
+	}
+	type change struct {
+		ID      int      `json:"id"`
+		Name    string   `json:"name"`
+		Group   string   `json:"group"`
+		Add     []string `json:"add"`
+		Remove  []string `json:"remove"`
+		Blocked []string `json:"blocked"`
+	}
+	items := []change{}
+	targets := map[int]*model.Channel{}
 	lastID := 0
 	for {
 		channels, err := findEnabledChannelsAfterID(lastID, channelUpstreamModelUpdateTaskBatchSize)
@@ -902,71 +979,61 @@ func ApplyAllChannelUpstreamModelUpdates(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
-		if len(channels) == 0 {
-			break
-		}
-		lastID = channels[len(channels)-1].Id
-
-		for _, channel := range channels {
-			if channel == nil {
-				continue
-			}
-
-			settings := channel.GetOtherSettings()
+		for _, ch := range channels {
+			lastID = ch.Id
+			settings := ch.GetOtherSettings()
 			if !settings.UpstreamModelUpdateCheckEnabled {
 				continue
 			}
-
-			pendingAddModels, pendingRemoveModels := collectPendingApplyUpstreamModelChanges(settings)
-			if len(pendingAddModels) == 0 && len(pendingRemoveModels) == 0 {
+			add, remove := collectPendingApplyUpstreamModelChanges(settings)
+			if len(add)+len(remove) == 0 {
 				continue
 			}
-
-			addedModels, removedModels, remainingModels, remainingRemoveModels, modelsChanged, err := applyChannelUpstreamModelUpdates(
-				channel,
-				pendingAddModels,
-				nil,
-				pendingRemoveModels,
-			)
-			if err != nil {
-				failed = append(failed, channel.Id)
-				continue
-			}
-			if modelsChanged {
-				refreshNeeded = true
-			}
-			addedModelCount += len(addedModels)
-			removedModelCount += len(removedModels)
-			results = append(results, applyAllChannelUpstreamModelUpdatesResult{
-				ChannelID:             channel.Id,
-				ChannelName:           channel.Name,
-				AddedModels:           addedModels,
-				RemovedModels:         removedModels,
-				RemainingModels:       remainingModels,
-				RemainingRemoveModels: remainingRemoveModels,
-			})
+			items = append(items, change{ch.Id, ch.Name, ch.Group, add, remove, unconfiguredAdditions(ch, add)})
+			targets[ch.Id] = ch
 		}
-
 		if len(channels) < channelUpstreamModelUpdateTaskBatchSize {
 			break
 		}
 	}
-
-	if refreshNeeded {
+	raw, err := json.Marshal(items)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	hash := fmt.Sprintf("%x", common.Sha256Raw(raw))
+	if !req.Confirmed {
+		common.ApiSuccess(c, gin.H{"changes": items, "preview_hash": hash})
+		return
+	}
+	if req.PreviewHash != hash {
+		c.JSON(http.StatusOK, gin.H{"success": false, "reason": "stale_preview"})
+		return
+	}
+	results := []applyAllChannelUpstreamModelUpdatesResult{}
+	failed := []int{}
+	addedCount, removedCount := 0, 0
+	for _, item := range items {
+		if len(item.Blocked) > 0 {
+			failed = append(failed, item.ID)
+			continue
+		}
+		add, remove, ra, rr, changed, err := applyChannelUpstreamModelUpdates(targets[item.ID], item.Add, nil, item.Remove)
+		if err != nil {
+			failed = append(failed, item.ID)
+			continue
+		}
+		if changed {
+			recordManageAudit(c, "channel.upstream_models", map[string]any{"id": item.ID, "added": add, "removed": remove})
+		}
+		addedCount += len(add)
+		removedCount += len(remove)
+		results = append(results, applyAllChannelUpstreamModelUpdatesResult{item.ID, item.Name, add, remove, ra, rr})
+	}
+	if addedCount+removedCount > 0 {
 		refreshChannelRuntimeCache()
 	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data": gin.H{
-			"processed_channels": len(results),
-			"added_models":       addedModelCount,
-			"removed_models":     removedModelCount,
-			"failed_channel_ids": failed,
-			"results":            results,
-		},
-	})
+	common.ApiSuccess(c, gin.H{"processed_channels": len(results), "added_models": addedCount, "removed_models": removedCount, "failed_channel_ids": failed, "results": results})
 }
 
 func DetectAllChannelUpstreamModelUpdates(c *gin.Context) {

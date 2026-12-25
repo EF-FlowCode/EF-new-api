@@ -81,15 +81,17 @@ var numericPricingSyncFields = map[string]bool{
 	"cache_ratio":            true,
 	"create_cache_ratio":     true,
 	"image_ratio":            true,
+	"batch_input_ratio":      true,
 	"audio_ratio":            true,
 	"audio_completion_ratio": true,
 	"model_price":            true,
 }
 
 type upstreamResult struct {
-	Name string         `json:"name"`
-	Data map[string]any `json:"data,omitempty"`
-	Err  string         `json:"err,omitempty"`
+	Skipped []string       `json:"skipped,omitempty"`
+	Name    string         `json:"name"`
+	Data    map[string]any `json:"data,omitempty"`
+	Err     string         `json:"err,omitempty"`
 }
 
 func applyRatioSyncAuth(req *http.Request, channelBaseURL string, settings dto.ChannelOtherSettings) error {
@@ -102,10 +104,10 @@ func applyRatioSyncAuth(req *http.Request, channelBaseURL string, settings dto.C
 	bareToken := strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(token, "Bearer "), "bearer "))
 	scoped := strings.HasPrefix(bareToken, "nap_")
 	if token == "" || settings.RatioSyncUserID < 0 || (settings.RatioSyncUserID == 0 && !scoped) {
-		return fmt.Errorf("价格同步鉴权配置不完整")
+		return common.NewMessage("The price sync authentication configuration is incomplete")
 	}
 	if strings.ContainsAny(token, "\r\n") {
-		return fmt.Errorf("价格同步访问令牌格式无效")
+		return common.NewMessage("The price sync access token format is invalid")
 	}
 
 	targetURL, targetErr := url.Parse(req.URL.String())
@@ -113,7 +115,7 @@ func applyRatioSyncAuth(req *http.Request, channelBaseURL string, settings dto.C
 	if targetErr != nil || baseErr != nil ||
 		!strings.EqualFold(targetURL.Scheme, baseURL.Scheme) ||
 		!strings.EqualFold(targetURL.Host, baseURL.Host) {
-		return fmt.Errorf("带鉴权的价格同步地址必须与渠道 Base URL 同源")
+		return common.NewMessage("An authenticated price sync URL must have the same origin as the channel Base URL")
 	}
 
 	if !strings.HasPrefix(strings.ToLower(token), "bearer ") {
@@ -193,8 +195,8 @@ func getLocalPricingSyncData() map[string]any {
 func FetchUpstreamRatios(c *gin.Context) {
 	var req dto.UpstreamRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.SysError("failed to bind upstream request: " + err.Error())
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "请求参数格式错误"})
+		common.SysError(common.LogText("failed to bind upstream request: %s", err.Error()))
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid request parameter format"))
 		return
 	}
 
@@ -221,8 +223,8 @@ func FetchUpstreamRatios(c *gin.Context) {
 		}
 		dbChannels, err := model.GetChannelsByIds(intIds)
 		if err != nil {
-			logger.LogError(c.Request.Context(), "failed to query channels: "+err.Error())
-			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "查询渠道失败"})
+			logger.LogError(c.Request.Context(), common.LogText("failed to query channels: %s", err.Error()))
+			common.ApiErrorStatus(c, http.StatusInternalServerError, common.NewMessage("Failed to query channels"))
 			return
 		}
 		for _, ch := range dbChannels {
@@ -238,7 +240,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 	}
 
 	if len(upstreams) == 0 {
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "无有效上游渠道"})
+		common.ApiErrorT(c, "No valid upstream channel")
 		return
 	}
 
@@ -304,7 +306,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 
 			httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
 			if err != nil {
-				logger.LogWarn(c.Request.Context(), "build request failed: "+err.Error())
+				logger.LogWarn(c.Request.Context(), common.LogText("build request failed: %s", err.Error()))
 				ch <- upstreamResult{Name: uniqueName, Err: err.Error()}
 				return
 			}
@@ -351,38 +353,39 @@ func FetchUpstreamRatios(c *gin.Context) {
 				time.Sleep(time.Duration(200*(1<<attempt)) * time.Millisecond)
 			}
 			if lastErr != nil {
-				logger.LogWarn(c.Request.Context(), "http error on "+chItem.Name+": "+lastErr.Error())
+				logger.LogWarn(c.Request.Context(), common.LogText("http error on %s: %s", chItem.Name, lastErr.Error()))
 				ch <- upstreamResult{Name: uniqueName, Err: lastErr.Error()}
 				return
 			}
 			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
-				logger.LogWarn(c.Request.Context(), "non-200 from "+chItem.Name+": "+resp.Status)
+				logger.LogWarn(c.Request.Context(), common.LogText("non-200 from %s: %s", chItem.Name, resp.Status))
 				ch <- upstreamResult{Name: uniqueName, Err: resp.Status}
 				return
 			}
 
 			// Content-Type 和响应体大小校验
 			if ct := resp.Header.Get("Content-Type"); ct != "" && !strings.Contains(strings.ToLower(ct), "application/json") {
-				logger.LogWarn(c.Request.Context(), "unexpected content-type from "+chItem.Name+": "+ct)
+				logger.LogWarn(c.Request.Context(), common.LogText("unexpected content-type from %s: %s", chItem.Name, ct))
 			}
 			limited := io.LimitReader(resp.Body, maxRatioConfigBytes)
 			bodyBytes, err := io.ReadAll(limited)
 			if err != nil {
-				logger.LogWarn(c.Request.Context(), "read response failed from "+chItem.Name+": "+err.Error())
+				logger.LogWarn(c.Request.Context(), common.LogText("read response failed from %s: %s", chItem.Name, err.Error()))
 				ch <- upstreamResult{Name: uniqueName, Err: err.Error()}
 				return
 			}
 
 			// type3: OpenRouter /v1/models -> convert per-token pricing to ratios
 			if isOpenRouter {
-				converted, err := convertOpenRouterToRatioData(bytes.NewReader(bodyBytes))
+				var skipped []string
+				converted, err := convertOpenRouterToRatioData(bytes.NewReader(bodyBytes), &skipped)
 				if err != nil {
-					logger.LogWarn(c.Request.Context(), "OpenRouter parse failed from "+chItem.Name+": "+err.Error())
+					logger.LogWarn(c.Request.Context(), common.LogText("OpenRouter parse failed from %s: %s", chItem.Name, err.Error()))
 					ch <- upstreamResult{Name: uniqueName, Err: err.Error()}
 					return
 				}
-				ch <- upstreamResult{Name: uniqueName, Data: converted}
+				ch <- upstreamResult{Name: uniqueName, Data: converted, Skipped: skipped}
 				return
 			}
 
@@ -390,7 +393,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 			if isModelsDev {
 				converted, err := convertModelsDevToRatioData(bytes.NewReader(bodyBytes))
 				if err != nil {
-					logger.LogWarn(c.Request.Context(), "models.dev parse failed from "+chItem.Name+": "+err.Error())
+					logger.LogWarn(c.Request.Context(), common.LogText("models.dev parse failed from %s: %s", chItem.Name, err.Error()))
 					ch <- upstreamResult{Name: uniqueName, Err: err.Error()}
 					return
 				}
@@ -408,7 +411,7 @@ func FetchUpstreamRatios(c *gin.Context) {
 			}
 
 			if err := common.DecodeJson(bytes.NewReader(bodyBytes), &body); err != nil {
-				logger.LogWarn(c.Request.Context(), "json decode failed from "+chItem.Name+": "+err.Error())
+				logger.LogWarn(c.Request.Context(), common.LogText("json decode failed from %s: %s", chItem.Name, err.Error()))
 				ch <- upstreamResult{Name: uniqueName, Err: err.Error()}
 				return
 			}
@@ -438,125 +441,13 @@ func FetchUpstreamRatios(c *gin.Context) {
 			}
 
 			// 如果不是 type1，则尝试按 type2 (/api/pricing) 解析
-			var pricingItems []struct {
-				ModelName            string   `json:"model_name"`
-				QuotaType            int      `json:"quota_type"`
-				ModelRatio           float64  `json:"model_ratio"`
-				ModelPrice           float64  `json:"model_price"`
-				CompletionRatio      float64  `json:"completion_ratio"`
-				CacheRatio           *float64 `json:"cache_ratio"`
-				CreateCacheRatio     *float64 `json:"create_cache_ratio"`
-				ImageRatio           *float64 `json:"image_ratio"`
-				BatchInputRatio      *float64 `json:"batch_input_ratio"`
-				AudioRatio           *float64 `json:"audio_ratio"`
-				AudioCompletionRatio *float64 `json:"audio_completion_ratio"`
-				BillingMode          string   `json:"billing_mode"`
-				BillingExpr          string   `json:"billing_expr"`
-			}
-			if err := common.Unmarshal(body.Data, &pricingItems); err != nil {
-				logger.LogWarn(c.Request.Context(), "unrecognized data format from "+chItem.Name+": "+err.Error())
-				ch <- upstreamResult{Name: uniqueName, Err: "无法解析上游返回数据"}
+			converted, skipped, err := decodeSyncPricingItems(body.Data)
+			if err != nil {
+				logger.LogWarn(c.Request.Context(), common.LogText("unrecognized data format from %s: %s", chItem.Name, err.Error()))
+				ch <- upstreamResult{Name: uniqueName, Err: "failed to parse the upstream response"}
 				return
 			}
-
-			modelRatioMap := make(map[string]float64)
-			completionRatioMap := make(map[string]float64)
-			cacheRatioMap := make(map[string]float64)
-			createCacheRatioMap := make(map[string]float64)
-			imageRatioMap := make(map[string]float64)
-			batchInputRatioMap := make(map[string]float64)
-			audioRatioMap := make(map[string]float64)
-			audioCompletionRatioMap := make(map[string]float64)
-			modelPriceMap := make(map[string]float64)
-			billingModeMap := make(map[string]string)
-			billingExprMap := make(map[string]string)
-
-			for _, item := range pricingItems {
-				if item.ModelName == "" {
-					continue
-				}
-				if billing_setting.IsExpressionBillingMode(item.BillingMode) && strings.TrimSpace(item.BillingExpr) != "" {
-					billingModeMap[item.ModelName] = billing_setting.NormalizeExpressionBillingMode(item.BillingMode, item.BillingExpr)
-					billingExprMap[item.ModelName] = item.BillingExpr
-				}
-				if item.QuotaType == 1 {
-					modelPriceMap[item.ModelName] = item.ModelPrice
-				} else {
-					modelRatioMap[item.ModelName] = item.ModelRatio
-					// completionRatio 可能为 0，此时也直接赋值，保持与上游一致
-					completionRatioMap[item.ModelName] = item.CompletionRatio
-				}
-				if item.CacheRatio != nil {
-					cacheRatioMap[item.ModelName] = *item.CacheRatio
-				}
-				if item.CreateCacheRatio != nil {
-					createCacheRatioMap[item.ModelName] = *item.CreateCacheRatio
-				}
-				if item.ImageRatio != nil {
-					imageRatioMap[item.ModelName] = *item.ImageRatio
-				}
-				if item.BatchInputRatio != nil {
-					batchInputRatioMap[item.ModelName] = *item.BatchInputRatio
-				}
-				if item.AudioRatio != nil {
-					audioRatioMap[item.ModelName] = *item.AudioRatio
-				}
-				if item.AudioCompletionRatio != nil {
-					audioCompletionRatioMap[item.ModelName] = *item.AudioCompletionRatio
-				}
-			}
-
-			converted := make(map[string]any)
-
-			if len(modelRatioMap) > 0 {
-				ratioAny := make(map[string]any, len(modelRatioMap))
-				for k, v := range modelRatioMap {
-					ratioAny[k] = v
-				}
-				converted["model_ratio"] = ratioAny
-			}
-
-			if len(completionRatioMap) > 0 {
-				compAny := make(map[string]any, len(completionRatioMap))
-				for k, v := range completionRatioMap {
-					compAny[k] = v
-				}
-				converted["completion_ratio"] = compAny
-			}
-			if len(cacheRatioMap) > 0 {
-				converted["cache_ratio"] = valueMap(cacheRatioMap)
-			}
-			if len(createCacheRatioMap) > 0 {
-				converted["create_cache_ratio"] = valueMap(createCacheRatioMap)
-			}
-			if len(imageRatioMap) > 0 {
-				converted["image_ratio"] = valueMap(imageRatioMap)
-			}
-			if len(batchInputRatioMap) > 0 {
-				converted["batch_input_ratio"] = valueMap(batchInputRatioMap)
-			}
-			if len(audioRatioMap) > 0 {
-				converted["audio_ratio"] = valueMap(audioRatioMap)
-			}
-			if len(audioCompletionRatioMap) > 0 {
-				converted["audio_completion_ratio"] = valueMap(audioCompletionRatioMap)
-			}
-
-			if len(modelPriceMap) > 0 {
-				priceAny := make(map[string]any, len(modelPriceMap))
-				for k, v := range modelPriceMap {
-					priceAny[k] = v
-				}
-				converted["model_price"] = priceAny
-			}
-			if len(billingModeMap) > 0 {
-				converted[billing_setting.BillingModeField] = valueMap(billingModeMap)
-			}
-			if len(billingExprMap) > 0 {
-				converted[billing_setting.BillingExprField] = valueMap(billingExprMap)
-			}
-
-			ch <- upstreamResult{Name: uniqueName, Data: converted}
+			ch <- upstreamResult{Name: uniqueName, Data: converted, Skipped: skipped}
 		}(chn)
 	}
 
@@ -566,12 +457,16 @@ func FetchUpstreamRatios(c *gin.Context) {
 	localData := getLocalPricingSyncData()
 
 	var testResults []dto.TestResult
+	skippedModels := map[string][]string{}
 	var successfulChannels []struct {
 		name string
 		data map[string]any
 	}
 
 	for r := range ch {
+		if len(r.Skipped) > 0 {
+			skippedModels[r.Name] = r.Skipped
+		}
 		if r.Err != "" {
 			testResults = append(testResults, dto.TestResult{
 				Name:   r.Name,
@@ -595,8 +490,9 @@ func FetchUpstreamRatios(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data": gin.H{
-			"differences":  differences,
-			"test_results": testResults,
+			"differences":    differences,
+			"skipped_models": skippedModels,
+			"test_results":   testResults,
 		},
 	})
 }
@@ -789,7 +685,7 @@ func isModelsDevAPIEndpoint(rawURL string) bool {
 //	since 1 ratio unit = $0.002/1K tokens and USD=500, the factor is 500_000
 //
 // completion_ratio = completion_price / prompt_price (output/input multiplier)
-func convertOpenRouterToRatioData(reader io.Reader) (map[string]any, error) {
+func convertOpenRouterToRatioData(reader io.Reader, skipped *[]string) (map[string]any, error) {
 	var orResp struct {
 		Data []struct {
 			ID      string `json:"id"`
@@ -813,22 +709,17 @@ func convertOpenRouterToRatioData(reader io.Reader) (map[string]any, error) {
 		promptPrice, promptErr := strconv.ParseFloat(m.Pricing.Prompt, 64)
 		completionPrice, compErr := strconv.ParseFloat(m.Pricing.Completion, 64)
 
-		if promptErr != nil && compErr != nil {
-			// Both unparseable — skip this model
+		if promptErr != nil || compErr != nil || !isValidNonNegativeCost(promptPrice) ||
+			!isValidNonNegativeCost(completionPrice) || (promptPrice == 0 && completionPrice > 0) {
+			*skipped = append(*skipped, m.ID)
 			continue
 		}
-
-		// Treat parse errors as 0
-		if promptErr != nil {
-			promptPrice = 0
-		}
-		if compErr != nil {
-			completionPrice = 0
-		}
-
-		// Negative values are sentinel values (e.g., -1 for dynamic/variable pricing) — skip
-		if promptPrice < 0 || completionPrice < 0 {
-			continue
+		if m.Pricing.InputCacheRead != "" {
+			cache, err := strconv.ParseFloat(m.Pricing.InputCacheRead, 64)
+			if err != nil || !isValidNonNegativeCost(cache) || (promptPrice == 0 && cache != 0) {
+				*skipped = append(*skipped, m.ID)
+				continue
+			}
 		}
 
 		if promptPrice == 0 && completionPrice == 0 {

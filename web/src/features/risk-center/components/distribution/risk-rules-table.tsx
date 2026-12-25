@@ -33,7 +33,7 @@ export function RiskRulesTable({
 
   return (
     <div className='overflow-x-auto rounded-md border'>
-      <Table>
+      <Table pinActions>
         <TableHeader>
           <TableRow>
             <TableHead>{t('Name')}</TableHead>

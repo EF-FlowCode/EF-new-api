@@ -234,12 +234,12 @@ func ClearChannelAffinityCacheAll() int {
 func ClearChannelAffinityCacheByRuleName(ruleName string) (int, error) {
 	ruleName = strings.TrimSpace(ruleName)
 	if ruleName == "" {
-		return 0, fmt.Errorf("rule_name 不能为空")
+		return 0, common.NewMessage("rule_name cannot be empty")
 	}
 
 	setting := operation_setting.GetChannelAffinitySetting()
 	if setting == nil {
-		return 0, fmt.Errorf("channel_affinity_setting 未初始化")
+		return 0, common.NewMessage("channel_affinity_setting is not initialized")
 	}
 
 	var matchedRule *operation_setting.ChannelAffinityRule
@@ -252,10 +252,10 @@ func ClearChannelAffinityCacheByRuleName(ruleName string) (int, error) {
 		break
 	}
 	if matchedRule == nil {
-		return 0, fmt.Errorf("未知规则名称")
+		return 0, common.NewMessage("Unknown rule name")
 	}
 	if !matchedRule.IncludeRuleName {
-		return 0, fmt.Errorf("该规则未启用 include_rule_name，无法按规则清空缓存")
+		return 0, common.NewMessage("This rule does not enable include_rule_name, so its cache cannot be cleared by rule")
 	}
 
 	cache := getChannelAffinityCache()
@@ -275,12 +275,12 @@ func ClearChannelAffinityCacheByRuleName(ruleName string) (int, error) {
 func ClearChannelAffinityCacheByUsingGroup(usingGroup string) (int, error) {
 	usingGroup = strings.TrimSpace(usingGroup)
 	if usingGroup == "" {
-		return 0, fmt.Errorf("using_group 不能为空")
+		return 0, common.NewMessage("using_group cannot be empty")
 	}
 
 	setting := operation_setting.GetChannelAffinitySetting()
 	if setting == nil {
-		return 0, fmt.Errorf("channel_affinity_setting 未初始化")
+		return 0, common.NewMessage("channel_affinity_setting is not initialized")
 	}
 
 	ruleByName := make(map[string]operation_setting.ChannelAffinityRule, len(setting.Rules))
@@ -292,7 +292,7 @@ func ClearChannelAffinityCacheByUsingGroup(usingGroup string) (int, error) {
 		ruleByName[name] = r
 	}
 	if len(ruleByName) == 0 {
-		return 0, fmt.Errorf("没有同时启用 include_rule_name 和 include_using_group 的规则，无法按分组清空")
+		return 0, common.NewMessage("No rule enables both include_rule_name and include_using_group, so the cache cannot be cleared by group")
 	}
 
 	cache := getChannelAffinityCache()

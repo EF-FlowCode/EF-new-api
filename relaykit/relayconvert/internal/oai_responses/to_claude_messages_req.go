@@ -1,6 +1,7 @@
 package oairesponses
 
 import (
+	"encoding/base64"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	relaymedia "eflow.local/new-api/relaykit/relayconvert/internal/media"
 	sharedclaude "eflow.local/new-api/relaykit/relayconvert/internal/shared/claude"
 	kitutil "eflow.local/new-api/relaykit/relayconvert/kitutil"
+	"eflow.local/new-api/relaykit/relayconvert/reasoning"
 )
 
 func convertOpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Meta, request any) (any, error) {
@@ -91,7 +93,7 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 		case ResponsesInputTypeCustomToolCall:
 			claudeRequest.Messages = appendClaudeToolUse(claudeRequest.Messages, responsesFunctionCallItemToClaudeToolUse(item, "input"))
 		case ResponsesInputTypeFunctionCallOutput, ResponsesInputTypeCustomToolOutput:
-			claudeRequest.Messages = appendClaudeToolResult(claudeRequest.Messages, responsesFunctionOutputItemToClaudeToolResult(item))
+			claudeRequest.Messages = appendClaudeToolResult(claudeRequest.Messages, responsesFunctionOutputItemToClaudeToolResult(c, item))
 		default:
 			role := responsesClaudeRole(item)
 			parts, err := responsesInputContentToClaudeMediaMessages(c, item["content"])
@@ -138,7 +140,7 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 func responsesFunctionDeclarationsToClaudeTools(functions []dto.FunctionRequest) []any {
 	tools := make([]any, 0, len(functions))
 	for _, function := range functions {
-		inputSchema, _ := sharedclaude.FunctionParametersToInputSchema(function.Parameters)
+		inputSchema, _, _ := sharedclaude.FunctionParametersToInputSchema(function.Parameters)
 		tools = append(tools, &dto.Tool{
 			Name:        function.Name,
 			Description: function.Description,
@@ -150,6 +152,16 @@ func responsesFunctionDeclarationsToClaudeTools(functions []dto.FunctionRequest)
 
 func applyResponsesReasoningToClaude(req *dto.OpenAIResponsesRequest, claudeRequest *dto.ClaudeRequest) {
 	effort := ReasoningEffort(req)
+	// 新一代 Claude 拒绝 enabled/budget_tokens 和采样参数，与 Chat→Claude 用同一判断（参考上游 0ed497f06）。
+	if reasoning.ClaudeRejectsSampling(claudeRequest.Model) {
+		claudeRequest.Temperature = nil
+		claudeRequest.TopP = nil
+		switch effort = strings.ToLower(strings.TrimSpace(effort)); effort {
+		case "minimal", "low", "medium", "high", "xhigh", "max":
+			sharedclaude.SetAdaptiveThinking(claudeRequest, reasoning.ClaudeEffort(claudeRequest.Model, effort))
+		}
+		return
+	}
 	switch effort {
 	case "low":
 		claudeRequest.Thinking = &dto.Thinking{
@@ -194,7 +206,7 @@ func responsesInputContentToClaudeMediaMessages(c context.Context, content any) 
 			}
 			base64Data, mimeType, err := relaymedia.ResolveBase64Data(c, source, "formatting Responses input for Claude")
 			if err != nil {
-				return nil, fmt.Errorf("get file data failed: %s", err.Error())
+				return nil, fmt.Errorf("get file data failed: %w", err)
 			}
 			claudePart := dto.ClaudeMediaMessage{
 				Source: &dto.ClaudeMessageSource{
@@ -223,19 +235,80 @@ func responsesFunctionCallItemToClaudeToolUse(item map[string]any, inputKey stri
 	}
 }
 
-func responsesFunctionOutputItemToClaudeToolResult(item map[string]any) dto.ClaudeMediaMessage {
+func responsesFunctionOutputItemToClaudeToolResult(c context.Context, item map[string]any) dto.ClaudeMediaMessage {
 	return dto.ClaudeMediaMessage{
 		Type:      "tool_result",
 		ToolUseId: CallID(item),
-		Content:   responsesToolOutputValue(item["output"]),
+		Content:   responsesToolOutputToClaude(c, item["output"]),
 	}
 }
 
-func responsesToolOutputValue(value any) any {
-	if value == nil {
+// responsesToolOutputToClaude maps a tool output onto tool_result content
+// (参考上游 0a03088e0). Content parts become the text, image and document blocks
+// Claude accepts; a part it cannot carry or that cannot be loaded leaves a text
+// label. An array holding any other part type is sent as text, and other
+// payload shapes pass through unchanged.
+func responsesToolOutputToClaude(c context.Context, value any) any {
+	rawParts, ok := value.([]any)
+	if !ok || len(rawParts) == 0 {
+		if value == nil {
+			return ""
+		}
+		return value
+	}
+	blocks := make([]dto.ClaudeMediaMessage, 0, len(rawParts))
+	for _, rawPart := range rawParts {
+		part, isMap := rawPart.(map[string]any)
+		if !isMap {
+			return responseToolOutputToChatContent(value)
+		}
+		switch partType := strings.TrimSpace(kitutil.Interface2String(part["type"])); partType {
+		case "input_text", "output_text", "text":
+			if text := kitutil.Interface2String(part["text"]); text != "" {
+				blocks = append(blocks, dto.ClaudeMediaMessage{Type: "text", Text: &text})
+			}
+		case "input_image", "input_file", "input_audio", "input_video":
+			blocks = append(blocks, responsesToolMediaToClaude(c, part, strings.TrimPrefix(partType, "input_")))
+		default:
+			return responseToolOutputToChatContent(value)
+		}
+	}
+	if len(blocks) == 0 {
 		return ""
 	}
-	return value
+	return blocks
+}
+
+func responsesToolMediaToClaude(c context.Context, part map[string]any, kind string) dto.ClaudeMediaMessage {
+	label := dto.ClaudeMediaMessage{Type: "text", Text: kitutil.GetPointer("[" + kind + "]")}
+	if kind != "image" && kind != "file" {
+		return label
+	}
+	source := ContentPartToFileSource(part)
+	if source == nil {
+		return label
+	}
+	data, mimeType, err := relaymedia.ResolveBase64Data(c, source, "formatting Responses tool output for Claude")
+	if err != nil {
+		kitutil.LogError(fmt.Sprintf("omitting Responses tool output %s for Claude: %v", kind, err))
+		return label
+	}
+	block := dto.ClaudeMediaMessage{Source: &dto.ClaudeMessageSource{Type: "base64", MediaType: mimeType, Data: data}}
+	switch {
+	case strings.HasPrefix(mimeType, "image/"):
+		block.Type = "image"
+	case strings.HasPrefix(mimeType, "application/pdf"):
+		block.Type = "document"
+	case strings.HasPrefix(mimeType, "text/"):
+		decoded, err := base64.StdEncoding.DecodeString(data)
+		if err != nil || len(decoded) == 0 {
+			return label
+		}
+		return dto.ClaudeMediaMessage{Type: "text", Text: kitutil.GetPointer(string(decoded))}
+	default:
+		return label
+	}
+	return block
 }
 
 func appendClaudeToolUse(messages []dto.ClaudeMessage, toolUse dto.ClaudeMediaMessage) []dto.ClaudeMessage {

@@ -34,7 +34,7 @@ func TestShouldRetryAfterKeepAliveOnly(t *testing.T) {
 	apiErr.SetForceRetry(true)
 	policy := operation_setting.GetChannelFailurePolicy()
 
-	require.True(t, shouldRetry(c, apiErr, 1, policy), "keepalive pings alone must not block retry")
+	require.False(t, shouldRetry(c, apiErr, 1, policy), "a heartbeat commits the response even before effective output")
 	require.NoError(t, helper.StringData(c, `{"type":"message_start"}`))
 	require.False(t, shouldRetry(c, apiErr, 1, policy), "a stream with output cannot be retried")
 }

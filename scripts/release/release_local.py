@@ -63,6 +63,33 @@ DECLARED_MIGRATIONS = {
 }
 
 
+def token_quota_columns(stack):
+    # run() strips the last tab when the final column has an empty Extra.
+    columns = [line.split('\t') for line in stack.sql('SHOW COLUMNS FROM `tokens`').splitlines()]
+    if columns and len(columns[-1]) == 5:
+        columns[-1].append('')
+    return columns
+
+
+def token_quota_expectation(stack, columns):
+    if not columns or any(len(row) < 5 for row in columns):
+        raise ReleaseError('Missing token schema for quota permission migration')
+    if any(row[0] == 'allow_user_quota_query' for row in columns):
+        return None
+    # 只从升级前的数据推导唯一允许结果，原始列、行和所有字段按原样保留。
+    rows = stack.sql('SELECT *, 0 AS allow_user_quota_query FROM `tokens`').splitlines()
+    return {'rows': len(rows), 'sha256': digest(sorted(rows))}
+
+
+def verify_token_quota_upgrade(before, after, expected, actual):
+    if expected is None:
+        return  # Existing installations remain subject to the unchanged-table check.
+    if (len(after) != len(before) + 1 or after[:-1] != before or
+            after[-1] != ['allow_user_quota_query', 'tinyint(1)', 'NO', '', '0', ''] or
+            actual != expected):
+        raise ReleaseError('Unexpected token quota permission migration')
+
+
 def declared_migration_expectations(stack):
     expected = {}
     for option, targets in DECLARED_MIGRATIONS.items():
@@ -146,6 +173,12 @@ def main(directory):
         context['before'] = stack.fingerprint()
         context['schema_before'] = stack.schema()
         context['declared'] = declared_migration_expectations(stack)
+        context['token_columns'] = token_quota_columns(stack)
+        context['token_default'] = token_quota_expectation(stack, context['token_columns'])
+        if context['token_default'] is not None:
+            if 'tokens' in context['declared']:
+                raise ReleaseError('Overlapping declared migrations for tokens')
+            context['declared']['tokens'] = context['token_default']
         context['archives'] = stack.archive_logs(directory)
         stack.dump(directory / 'database.sql')
         stack.data_archive(directory / 'data.tar.gz')
@@ -190,6 +223,8 @@ def main(directory):
             if stack.inspect(stack.spec[role])['Image'] != image:
                 raise ReleaseError('Clone role is not running candidate')
         context['after'] = stack.fingerprint()
+        verify_token_quota_upgrade(context['token_columns'], token_quota_columns(stack),
+                                   context['token_default'], context['after'].get('tokens'))
         declared = context['declared']
         for table in ('users', 'tokens', 'channels', 'logs', 'tasks', 'setups'):
             if context['before'].get(table) == context['after'].get(table):

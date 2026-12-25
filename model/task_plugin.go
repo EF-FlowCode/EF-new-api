@@ -49,6 +49,10 @@ type TaskPluginSnapshot struct {
 	Plugins         []TaskPlugin                  `json:"-"`
 	Bindings        []TaskPluginShadowBinding     `json:"-"`
 	Production      []TaskPluginProductionBinding `json:"-"`
+	// NewSources (eflow) are sources a control-plane change needs stored in
+	// the same transaction (for example the source a new binding pins). Reads
+	// never fill it; Update writes it before validating bindings.
+	NewSources []TaskPluginSourceSnapshot `json:"-"`
 }
 
 // Shadow bindings are separate from Channel JSON, so ordinary channel edits,
@@ -66,12 +70,18 @@ type TaskPluginShadowBinding struct {
 
 // Production bindings are intentionally separate from shadow observations.
 // They are disabled by default; admitted providers are listed below.
+//
+// eflow: a binding runs exactly the stored source named by SourceHash (see
+// task_plugin_source.go); Key and Version are that source's metadata. Factory
+// is no longer an input: it is written only so that an older binary (the other
+// blue-green slot or a rollback target) still finds the same bytes, true unless
+// an uploaded task_plugins row carries this key/version/hash.
 type TaskPluginProductionBinding struct {
 	ChannelID  int    `json:"channel_id" gorm:"primaryKey;autoIncrement:false"`
 	Key        string `json:"key" gorm:"size:128;not null"`
 	Version    string `json:"version" gorm:"type:varbinary(64);not null"`
 	SourceHash string `json:"source_hash" gorm:"size:64;not null"`
-	Factory    bool   `json:"factory"`
+	Factory    bool   `json:"-"`
 	Enabled    bool   `json:"enabled"`
 }
 
@@ -126,6 +136,7 @@ func (s TaskPluginSnapshot) Clone() TaskPluginSnapshot {
 	s.DisabledFactory = slices.Clone(s.DisabledFactory)
 	s.Bindings = slices.Clone(s.Bindings)
 	s.Production = slices.Clone(s.Production)
+	s.NewSources = slices.Clone(s.NewSources)
 	return s
 }
 
@@ -209,6 +220,12 @@ func (s SQLTaskPluginStore) Update(ctx context.Context, change func(*TaskPluginS
 		if err := change(&snapshot); err != nil {
 			return err
 		}
+		// Content-addressed and immutable: storing a source is harmless even
+		// when nothing else changes, and bindings below are checked against it.
+		if _, err := insertTaskPluginSources(tx, snapshot.NewSources); err != nil {
+			return err
+		}
+		snapshot.NewSources = nil
 		active := make(map[string]bool)
 		for _, row := range snapshot.Plugins {
 			if row.Active {
@@ -352,33 +369,15 @@ func writeTaskPluginProduction(tx *gorm.DB, previous, next TaskPluginSnapshot) e
 		if TaskPluginKeyForChannel(ch.Type) != b.Key {
 			return errors.New("production binding does not match channel type")
 		}
-		found := false
-		if b.Factory {
-			for _, p := range next.Plugins {
-				if p.Key == b.Key && p.Version == b.Version && p.SourceHash == b.SourceHash {
-					found = true
-					break
-				}
-			}
-			// The factory source is checked by Manager before the store update.
-			if !found && b.SourceHash == "" {
-				return errors.New("production factory source is missing")
-			}
-		} else {
-			for _, p := range next.Plugins {
-				if p.Key == b.Key && p.Version == b.Version && p.SourceHash == b.SourceHash {
-					found = true
-					break
-				}
-			}
-			if !found {
-				return errors.New("production binding references missing plugin version")
-			}
-		}
 		before, exists := old[b.ChannelID]
 		delete(old, b.ChannelID)
 		if exists && before == b {
 			continue
+		}
+		// eflow: a written binding must pin a stored source of the same plugin;
+		// untouched legacy rows are migrated by the serving processes instead.
+		if err := requireStoredBindingSource(tx, b); err != nil {
+			return err
 		}
 		if err := tx.Save(&b).Error; err != nil {
 			return err

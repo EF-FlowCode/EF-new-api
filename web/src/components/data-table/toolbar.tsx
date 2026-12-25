@@ -24,6 +24,7 @@ type DataTableToolbarProps<TData> = {
       count?: number
     }[]
     singleSelect?: boolean
+    translateOptionLabels?: boolean
   }[]
   /** Custom search component to replace the default input */
   customSearch?: React.ReactNode
@@ -148,6 +149,7 @@ export function DataTableToolbar<TData>({
         title={filter.title}
         options={filter.options}
         singleSelect={filter.singleSelect}
+        translateOptionLabels={filter.translateOptionLabels}
       />
     )
   })
@@ -170,7 +172,7 @@ export function DataTableToolbar<TData>({
 
   return (
     <div className='space-y-2'>
-      <div className='flex items-center gap-1.5 sm:gap-2'>
+      <div className='flex items-center gap-1.5 sm:flex-wrap sm:gap-2'>
         {/* Search input */}
         {customSearch !== undefined ? customSearch : searchInput}
 

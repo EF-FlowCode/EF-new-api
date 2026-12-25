@@ -99,18 +99,22 @@ export async function deleteInvalidInvitationCodes(): Promise<number> {
 // ---- 普通用户视角 ----
 // 三个 endpoint 走 /api/user/invitation_codes，靠 UserAuth 鉴权。
 
-export async function fetchMyInvitationCodes(): Promise<InvitationCode[]> {
+export async function fetchMyInvitationCodes(
+  signal?: AbortSignal
+): Promise<InvitationCode[]> {
   const res = await api.get<ApiResult<InvitationCode[] | null>>(
     '/api/user/invitation_codes',
-    CALLER_HANDLED_REQUEST_CONFIG
+    { ...CALLER_HANDLED_REQUEST_CONFIG, signal }
   )
   return unwrapApiResult(res.data, 'Failed to load my invitation codes') ?? []
 }
 
-export async function fetchMyInvitationCodeQuota(): Promise<MyInvitationCodeQuota> {
+export async function fetchMyInvitationCodeQuota(
+  signal?: AbortSignal
+): Promise<MyInvitationCodeQuota> {
   const res = await api.get<ApiResult<MyInvitationCodeQuota>>(
     '/api/user/invitation_codes/quota',
-    CALLER_HANDLED_REQUEST_CONFIG
+    { ...CALLER_HANDLED_REQUEST_CONFIG, signal }
   )
   return unwrapApiResult(res.data, 'Failed to load quota')
 }

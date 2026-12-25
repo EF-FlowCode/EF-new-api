@@ -102,9 +102,12 @@ var builtinTextConverters = []TextConverterSpec{
 			Convert: convertOpenAIRequestToGemini,
 		},
 		Resp: TextResponseSide{
-			Convert:       convertOAIChatResponseToGeminiChat,
-			ConvertStream: convertOAIChatStreamResponseToGeminiChat,
-			Aliases:       []string{ResponseConverterOAIChatToGeminiChat},
+			Convert:            convertOAIChatResponseToGeminiChat,
+			ConvertStream:      convertOAIChatStreamResponseToGeminiChat,
+			NewStreamState:     newOAIChatToGeminiChatStreamState,
+			ConvertStreamChunk: convertOAIChatStreamResponseChunkToGeminiChat,
+			FinalizeStream:     finalizeOAIChatStreamResponseToGeminiChat,
+			Aliases:            []string{ResponseConverterOAIChatToGeminiChat},
 		},
 	},
 	{

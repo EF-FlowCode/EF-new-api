@@ -1,15 +1,18 @@
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useAuthStore } from '@/stores/auth-store'
 import { useStatus } from '@/hooks/use-status'
 import { getPricing } from '../api'
 
 export function usePricingData() {
   const { status } = useStatus()
+  const viewerId = useAuthStore((state) => state.auth.user?.id)
 
   const { data, isLoading, error, refetch } = useQuery({
-    queryKey: ['pricing'],
+    queryKey: ['pricing', viewerId ?? null],
     queryFn: () => getPricing(),
-    staleTime: 5 * 60 * 1000,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
   })
 
   // Ensure rates never reach zero to prevent division errors
@@ -50,6 +53,7 @@ export function usePricingData() {
     endpointMap: data?.supported_endpoint ?? {},
     groupEndpointOverrides: data?.group_endpoint_overrides ?? {},
     autoGroups: data?.auto_groups ?? [],
+    modelOrder: data?.model_order,
     isLoading,
     error,
     refetch,

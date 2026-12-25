@@ -16,6 +16,8 @@
 
 ## 日志字段权限
 
+API 和中转错误会隐藏连接地址、凭据及网络底层诊断。通用 API 在有请求号时返回 `request_id`，中转错误消息保留请求号。管理员可按请求号查渠道、错误类型和脱敏诊断。流错误字段在写入和读取时过滤，普通用户仍看不到 `stream_status.end_error` 和 `errors`。历史数据只在读取时过滤，不回填。
+
 普通用户的日志列表、Token 日志与导出使用同一过滤规则：渠道 ID 返回 0、渠道名称为空，
 移除 `other.admin_info`、`root_info`、`audit_info`，以及历史顶层的 `channel_id`、
 `channel_name`、`channel_type`、`reject_reason`。计费明细、推理强度与流状态继续对日志所有者可见。
@@ -36,6 +38,25 @@
 不能为兼容旧页面将拒绝原因双写到数据库顶层，因为旧后端的普通用户过滤未移除该字段。
 
 额度统计与最近 60 秒 RPM/TPM 分开读取，后者只回填自己的字段；额度缓存命中时仍实时查询 RPM/TPM。
+
+## Claude Messages 流结束诊断
+
+Claude Messages 流的消费日志在 `other.stream_status` 中记录下列字段。原生 Messages 默认采集，Claude 转 Chat 在渠道启用严格检查时也会采集。历史记录、其他协议和非流式请求缺少这些字段时，不能推断发生过截断。
+
+| 字段 | 含义 |
+| --- | --- |
+| `message_stop_received` | 是否收到上游 `message_stop` 事件 |
+| `response_status` | 收到该事件时记为 `completed`，否则省略 |
+| `stop_reason` | 上游最后一个非空停止原因，例如 `end_turn`、`tool_use`、`max_tokens` |
+| `last_event` | 最后一个成功解析的 SSE 数据事件类型，心跳 `ping` 也可能是最后一个事件 |
+| `last_output_at_ms` | 服务端处理最后一次有效输出的 Unix 毫秒时间戳，按首字口径判断，心跳和用量事件不刷新时间 |
+| `suspected_truncation` | 以 `eof` 结束、未收到 `message_stop` 且未检测到明确错误时为 `true` |
+
+没有停止原因、事件或有效输出时省略对应字段。事件类型和停止原因仅保存已知枚举，未知值统一为 `other`。诊断字段不存储正文、思考内容或工具参数。
+
+排查时先看 `end_reason` 和 `status`。读取异常、客户端取消及兼容格式的 `[DONE]` 均不按静默 EOF 标记。默认模式下即使 `status=ok`，也可能出现 `suspected_truncation=true`。渠道启用 `strict_stream_terminal` 后，缺少结束事件的静默 EOF 转为明确错误。服务端以成功写出并刷新有效帧作为交付依据，无法证明客户端已经显示了内容。仅写出心跳也不再切换渠道重试。
+
+渠道的 `no_charge_empty_failure` 默认关闭。开启后，在文本流结算前识别未交付内容的失败，走现有预扣退款流程。角色和开始标记不算有效输出。已交付内容后确认中断，发送一次流式错误并按交付部分结算；保留上游可信用量，缺失部分标记估算。完整空响应、客户端主动取消和独立违规费用另按各自规则处理。统计定义见[模型性能指标](performance-metrics.md)。
 
 ## 分组筛选
 

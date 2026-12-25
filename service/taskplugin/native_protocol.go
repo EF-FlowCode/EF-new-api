@@ -75,15 +75,36 @@ func (m *Manager) ResolveGenericRoute(ctx context.Context, key, name string) (*P
 	if model.TaskPluginChannelType(key) == 0 || name == "" {
 		return nil, ErrNotFound
 	}
-	channels, err := taskEntryChannels(ctx)
+	channels, err := listTaskEntryChannels(ctx)
 	if err != nil {
 		return nil, err
 	}
 	route, err := m.resolveTaskRoute(channels, name, "", http.MethodPost, "task", key)
 	if err == nil && route == nil {
 		err = ErrNotFound
+		if m.staleAdvertises(channels, name, key) {
+			err = ErrBindingStale
+		}
 	}
 	return route, err
+}
+
+// staleAdvertises reports whether an enabled channel of the key's type with a
+// stale binding advertises name, so the caller can name the actual cause.
+func (m *Manager) staleAdvertises(channels []model.Channel, name, key string) bool {
+	v := m.view.Load()
+	for _, ch := range channels {
+		s := v.staleFor(ch.Id)
+		if s == nil || s.binding.Key != key || model.TaskPluginKeyForChannel(ch.Type) != key {
+			continue
+		}
+		for advertised := range strings.SplitSeq(ch.Models, ",") {
+			if jsplugin.ASCIIFold(advertised) == jsplugin.ASCIIFold(name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func nativeIntent(ctx context.Context, h *host.Handle, n *NativeRequest) (jsplugin.Route, map[string]any, error) {
@@ -112,16 +133,35 @@ func nativeIntent(ctx context.Context, h *host.Handle, n *NativeRequest) (jsplug
 // ResolveNativeRequest only decodes source code belonging to enabled fixed
 // bindings. Decoders have no HTTP capability; execution and billing happen later.
 func (m *Manager) ResolveNativeRequest(ctx context.Context, n *NativeRequest) (*PublicRoute, error) {
-	channels, err := taskEntryChannels(ctx)
+	channels, err := listTaskEntryChannels(ctx)
 	if err != nil {
 		return nil, err
 	}
 	eligible := []model.Channel{}
 	var chosenName, chosenKind, chosenKey, queryIdentity string
 	var lastError error
+	staleSubmit := false
 	for _, ch := range channels {
 		h, b, ok := m.ProductionHandle(ch.Id)
-		if !ok || model.TaskPluginKeyForChannel(ch.Type) != b.Key {
+		if !ok {
+			// eflow: a stale binding never accepts a submission, but its status
+			// queries must keep working for tasks already paid for. The current
+			// source only selects the query; PublicTask re-matches the route
+			// with each task's stored source before rendering anything.
+			stale := m.view.Load().staleFor(ch.Id)
+			if stale == nil || stale.handle == nil || model.TaskPluginKeyForChannel(ch.Type) != stale.binding.Key {
+				continue
+			}
+			_, intent, err := nativeIntent(ctx, stale.handle, n)
+			if err != nil {
+				continue
+			}
+			if intent["kind"] != "query" {
+				staleSubmit = true
+				continue
+			}
+			h, b = stale.handle, stale.binding
+		} else if model.TaskPluginKeyForChannel(ch.Type) != b.Key {
 			continue
 		}
 		r, intent, err := nativeIntent(ctx, h, n)
@@ -169,6 +209,9 @@ func (m *Manager) ResolveNativeRequest(ctx context.Context, n *NativeRequest) (*
 		_ = r
 	}
 	if len(eligible) == 0 {
+		if staleSubmit {
+			return nil, ErrBindingStale
+		}
 		if lastError != nil {
 			return nil, lastError
 		}

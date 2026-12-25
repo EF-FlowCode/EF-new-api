@@ -262,7 +262,7 @@ export function FAQSection({ enabled, data }: FAQSectionProps) {
         </div>
 
         <div className='rounded-md border'>
-          <Table>
+          <Table pinActions>
             <TableHeader>
               <TableRow>
                 <TableHead className='w-12'>

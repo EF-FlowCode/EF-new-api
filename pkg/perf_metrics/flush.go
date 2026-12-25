@@ -46,22 +46,26 @@ func flushBuckets(currentBucket int64) error {
 
 		bucket := value.(*atomicBucket)
 		drained := bucket.drain()
-		if drained.requestCount == 0 {
+		if drained.requestCount == 0 && drained.outcomeCount == 0 {
 			deleteOldEmptyBucket(k, key)
 			return true
 		}
 
 		err := model.UpsertPerfMetric(&model.PerfMetric{
-			ModelName:      k.model,
-			Group:          k.group,
-			BucketTs:       k.bucketTs,
-			RequestCount:   drained.requestCount,
-			SuccessCount:   drained.successCount,
-			TotalLatencyMs: drained.totalLatencyMs,
-			TtftSumMs:      drained.ttftSumMs,
-			TtftCount:      drained.ttftCount,
-			OutputTokens:   drained.outputTokens,
-			GenerationMs:   drained.generationMs,
+			ModelName:        k.model,
+			OutcomeCount:     drained.outcomeCount,
+			CompleteCount:    drained.completeCount,
+			InterruptedCount: drained.interruptedCount,
+			CancelledCount:   drained.cancelledCount,
+			Group:            k.group,
+			BucketTs:         k.bucketTs,
+			RequestCount:     drained.requestCount,
+			SuccessCount:     drained.successCount,
+			TotalLatencyMs:   drained.totalLatencyMs,
+			TtftSumMs:        drained.ttftSumMs,
+			TtftCount:        drained.ttftCount,
+			OutputTokens:     drained.outputTokens,
+			GenerationMs:     drained.generationMs,
 		})
 		if err != nil {
 			flushErr = err

@@ -19,6 +19,7 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
+	"eflow.local/new-api/i18n"
 	"eflow.local/new-api/middleware"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/pkg/billingexpr"
@@ -88,7 +89,7 @@ func resolveProtocolTestPath(channel *model.Channel, testModel string, endpointT
 			}
 		}
 	}
-	return endpointType, requestPath, fmt.Errorf("渠道 #%d 的上游协议设置不接 %s 请求", channel.Id, requestPath)
+	return endpointType, requestPath, common.NewMessage("The upstream protocol setting of channel #{{id}} does not accept {{path}} requests", map[string]any{"id": channel.Id, "path": requestPath})
 }
 
 func resolveChannelTestUserID(c *gin.Context) (int, error) {
@@ -348,7 +349,7 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 	//// 创建一个用于日志的 info 副本，移除 ApiKey
 	//logInfo := info
 	//logInfo.ApiKey = ""
-	common.SysLog(fmt.Sprintf("testing channel %d with model %s , info %+v ", channel.Id, testModel, info.ToString()))
+	common.SysLog(common.LogText("testing channel %d with model %s , info %+v ", channel.Id, testModel, info.ToString()))
 
 	priceData, err := helper.ModelPriceHelper(c, info, 0, request.GetTokenCountMeta())
 	if err != nil {
@@ -504,7 +505,7 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 		httpResp = resp.(*http.Response)
 		if httpResp.StatusCode != http.StatusOK {
 			err := service.RelayErrorHandler(c.Request.Context(), httpResp, true)
-			common.SysError(fmt.Sprintf(
+			common.SysError(common.LogText(
 				"channel test bad response: channel_id=%d name=%s type=%d model=%s endpoint_type=%s status=%d err=%v",
 				channel.Id,
 				channel.Name,
@@ -565,15 +566,16 @@ func testChannel(channel *model.Channel, testUserID int, testModel string, endpo
 		PromptTokens:     usage.PromptTokens,
 		CompletionTokens: usage.CompletionTokens,
 		ModelName:        info.OriginModelName,
-		TokenName:        "模型测试",
+		TokenName:        "Model test",
 		Quota:            quota,
 		Content:          "模型测试",
+		ContentParts:     []*common.Message{common.NewMessage("Model test")},
 		UseTimeSeconds:   int(consumedTime),
 		IsStream:         info.IsStream,
 		Group:            info.UsingGroup,
 		Other:            other,
 	})
-	common.SysLog(fmt.Sprintf("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
+	common.SysLog(common.LogText("testing channel #%d, response: \n%s", channel.Id, string(respBody)))
 	return testResult{
 		context:     c,
 		localErr:    nil,
@@ -938,15 +940,13 @@ func TestChannel(c *gin.Context) {
 	tik := time.Now()
 	result := testChannel(channel, testUserID, testModel, endpointType, isStream)
 	if result.localErr != nil {
-		resp := gin.H{
-			"success": false,
-			"message": result.localErr.Error(),
-			"time":    0.0,
-		}
+		// 本地错误可能是控制台消息（common.Message，如 Claude Code 测试服务的错误），
+		// ApiErrorStatus 会带上 message_key；其它错误照旧只有 message。
+		extra := gin.H{"time": 0.0}
 		if result.newAPIError != nil {
-			resp["error_code"] = result.newAPIError.GetErrorCode()
+			extra["error_code"] = result.newAPIError.GetErrorCode()
 		}
-		c.JSON(http.StatusOK, resp)
+		common.ApiErrorStatus(c, http.StatusOK, result.localErr, extra)
 		return
 	}
 	tok := time.Now()
@@ -999,7 +999,12 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 		disableThreshold = 10000000
 	}
 	if policy.AutomaticDisableChannelEnabled && !shouldBanChannel && milliseconds > disableThreshold {
-		err := fmt.Errorf("响应时间 %.2fs 超过阈值 %.2fs", float64(milliseconds)/1000.0, float64(disableThreshold)/1000.0)
+		// The reason is stored with the channel and sent in the disable
+		// notice; no request states a language here.
+		err := errors.New(i18n.Translate("", i18n.MsgChannelResponseTimeExceeded, map[string]any{
+			"Seconds":   fmt.Sprintf("%.2f", float64(milliseconds)/1000.0),
+			"Threshold": fmt.Sprintf("%.2f", float64(disableThreshold)/1000.0),
+		}))
 		newAPIError = types.NewOpenAIError(err, types.ErrorCodeChannelResponseTimeExceeded, http.StatusRequestTimeout)
 		shouldBanChannel = true
 	}
@@ -1128,7 +1133,7 @@ func testChannels(channels []*model.Channel, testUserID int, notify bool, allowD
 	testAllChannelsLock.Lock()
 	if testAllChannelsRunning {
 		testAllChannelsLock.Unlock()
-		return errors.New("测试已在运行中")
+		return common.NewMessage("A channel test is already running")
 	}
 	testAllChannelsRunning = true
 	testAllChannelsLock.Unlock()
@@ -1143,7 +1148,8 @@ func testChannels(channels []*model.Channel, testUserID int, notify bool, allowD
 		performChannelTests(context.Background(), channels, testUserID, allowDisable, operation_setting.GetMonitorSetting().ChannelTestConcurrency, nil)
 
 		if notify {
-			service.NotifyRootUser(dto.NotifyTypeChannelTest, "通道测试完成", "所有通道测试已完成")
+			lang := service.RootUserLanguage()
+			service.NotifyRootUser(dto.NotifyTypeChannelTest, i18n.Translate(lang, i18n.MsgChannelTestCompletedSubject), i18n.Translate(lang, i18n.MsgChannelTestCompletedContent))
 		}
 	})
 	return nil

@@ -1,14 +1,11 @@
-import { BILLING_CACHE_VAR_MAP } from './billing-expr'
+import { BILLING_CACHE_VAR_MAP, TIME_FUNCS } from './billing-expr'
 import {
   expressionAmount,
   expressionVersion,
   legacyExpressionView,
   toAmountExpression,
 } from './expression-units'
-
-export const CACHE_MODE_TIMED = 'timed'
-export const CACHE_MODE_GENERIC = 'generic'
-export type CacheMode = typeof CACHE_MODE_TIMED | typeof CACHE_MODE_GENERIC
+import { getZonedTimeParts } from './time-pricing'
 
 export type TierConditionInput = {
   var: 'p' | 'c' | 'len'
@@ -21,7 +18,6 @@ export type VisualTier = {
   conditions: TierConditionInput[]
   input_unit_cost: number
   output_unit_cost: number
-  cache_mode: CacheMode
   cache_read_unit_cost?: number
   cache_create_unit_cost?: number
   cache_create_1h_unit_cost?: number
@@ -38,16 +34,6 @@ export type VisualConfig = {
   tiers: VisualTier[]
 }
 
-export function getTierCacheMode(
-  tier: Partial<VisualTier> | null | undefined
-): CacheMode {
-  if (tier?.cache_mode === CACHE_MODE_TIMED) return CACHE_MODE_TIMED
-  if (tier?.cache_mode === CACHE_MODE_GENERIC) return CACHE_MODE_GENERIC
-  return Number(tier?.cache_create_1h_unit_cost) > 0
-    ? CACHE_MODE_TIMED
-    : CACHE_MODE_GENERIC
-}
-
 export function normalizeVisualTier(
   tier: Partial<VisualTier> = {}
 ): VisualTier {
@@ -55,7 +41,6 @@ export function normalizeVisualTier(
     label: tier.label ?? '',
     input_unit_cost: Number(tier.input_unit_cost) || 0,
     output_unit_cost: Number(tier.output_unit_cost) || 0,
-    cache_mode: getTierCacheMode(tier),
     conditions: Array.isArray(tier.conditions) ? tier.conditions : [],
     ...tier,
     cache_read_unit_cost: Number(tier.cache_read_unit_cost) || 0,
@@ -78,7 +63,6 @@ export function createDefaultVisualConfig(): VisualConfig {
         input_unit_cost: 0,
         output_unit_cost: 0,
         label: 'base',
-        cache_mode: CACHE_MODE_GENERIC,
       }),
     ],
   }
@@ -275,7 +259,8 @@ export function evalExprLocally(
   exprStr: string,
   promptTokens: number,
   completionTokens: number,
-  extraTokenValues: ExtraTokenValues
+  extraTokenValues: ExtraTokenValues,
+  now = new Date()
 ): EvalResult {
   try {
     if (!exprStr || !exprStr.trim()) {
@@ -309,6 +294,20 @@ export function evalExprLocally(
     }
     for (const field of ESTIMATOR_VARS) {
       env[field.var] = extraTokenValues[field.stateKey] || 0
+    }
+    // One instant per estimate, with the same UTC fallback as timeInZone in Go.
+    const zones = new Map<string, ReturnType<typeof getZonedTimeParts>>()
+    for (const name of TIME_FUNCS) {
+      env[name] = (timezone: string) => {
+        const zone = timezone.trim() || 'UTC'
+        let parts = zones.get(zone)
+        if (!parts) {
+          parts = getZonedTimeParts(now, zone) ?? getZonedTimeParts(now, 'UTC')
+          if (!parts) throw new Error('Invalid time zone')
+          zones.set(zone, parts)
+        }
+        return parts[name]
+      }
     }
     const { version, body } = expressionVersion(exprStr)
     const fn = new Function(

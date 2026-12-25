@@ -8,6 +8,7 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
+	"eflow.local/new-api/pkg/billingbreakdown"
 	"eflow.local/new-api/pkg/billingexpr"
 	relaycommon "eflow.local/new-api/relay/common"
 	"eflow.local/new-api/setting/billing_setting"
@@ -76,6 +77,16 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	}
 
 	AppendChannelAffinityAdminInfo(ctx, adminInfo)
+	// eflow: 思考参数冲突按上游口径（8a11b4305）消解而非报错时留个标记（上游走转换诊断，eflow 没有那套），
+	// 只给管理员看。
+	if len(relayInfo.ReasoningAdjustments) > 0 {
+		adminInfo["reasoning_adjustments"] = relayInfo.ReasoningAdjustments
+	}
+
+	// eflow: 上游报告与本地统计的搜索次数对比，只给管理员看，不参与扣费。
+	if counts := relayInfo.SearchCountsForLog(); counts != nil {
+		adminInfo["search_counts"] = counts
+	}
 
 	other["admin_info"] = adminInfo
 	AppendResponseModelLogInfo(relayInfo, other)
@@ -84,6 +95,11 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	appendFinalRequestFormat(relayInfo, other)
 	appendParamOverrideInfo(relayInfo, other)
 	appendStreamStatus(relayInfo, other)
+	// eflow: 已送达内容后中途中断、按已交付部分结算的流，单独打标；分组监控据此计数
+	// （仍按成功算可用率），用量日志也能直接筛出。
+	if relayInfo.StreamInterruptedAfterOutput(ctx) {
+		other[common.LogOtherStreamInterruptedAfterOutput] = true
+	}
 	AppendRiskAuditToOther(other, relayInfo.RiskAudit)
 	// eflow: 按音频秒数计费的模型（阿里 ASR，billing_mode=audio_seconds），
 	// 把标记写进日志，前端用量日志据此把"详情/Tokens"按秒渲染。计费秒数
@@ -145,14 +161,32 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other map[string]any) 
 		"status":     status,
 		"end_reason": string(ss.EndReason),
 	}
+	if terminal, ok := ss.TerminalSnapshot(); ok {
+		streamInfo["message_stop_received"] = terminal.Response == relaycommon.ResponseOutcomeCompleted
+		if terminal.Response != relaycommon.ResponseOutcomeUnknown {
+			streamInfo["response_status"] = string(terminal.Response)
+		}
+		if terminal.StopReason != "" {
+			streamInfo["stop_reason"] = terminal.StopReason
+		}
+		if terminal.LastEvent != "" {
+			streamInfo["last_event"] = terminal.LastEvent
+		}
+		if !terminal.LastOutput.IsZero() {
+			streamInfo["last_output_at_ms"] = terminal.LastOutput.UnixMilli()
+		}
+		// 只标注静默 EOF。明确错误、客户端取消、兼容上游的 [DONE] 仍按原有路径处理。
+		streamInfo["suspected_truncation"] = terminal.Response == relaycommon.ResponseOutcomeUnknown &&
+			ss.EndReason == relaycommon.StreamEndReasonEOF && !ss.ResponseFailed()
+	}
 	if ss.EndError != nil {
-		streamInfo["end_error"] = ss.EndError.Error()
+		streamInfo["end_error"] = common.PublicErrorText(ss.EndError.Error())
 	}
 	if ss.ErrorCount > 0 {
 		streamInfo["error_count"] = ss.ErrorCount
 		messages := make([]string, 0, len(ss.Errors))
 		for _, e := range ss.Errors {
-			messages = append(messages, e.Message)
+			messages = append(messages, common.PublicErrorText(e.Message))
 		}
 		streamInfo["errors"] = messages
 	}
@@ -251,6 +285,8 @@ func GenerateMjOtherInfo(relayInfo *relaycommon.RelayInfo, priceData types.Price
 		other["user_group_ratio"] = priceData.GroupRatioInfo.GroupSpecialRatio
 	}
 	appendRequestPath(nil, relayInfo, other)
+	// eflow: 计费明细：按次单价 × 分组倍率（与 priceData.Quota 的计算一致时逐项记录）。
+	billingbreakdown.Attach(other, perCallBreakdown(billingbreakdown.ModePerCall, priceData.ModelPrice, priceData.GroupRatioInfo.GroupRatio, priceData.GroupRatioInfo.HasSpecialRatio, priceData.OtherRatios, "Price parameter: ", priceData.Quota))
 	return other
 }
 

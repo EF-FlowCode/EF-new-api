@@ -1,4 +1,4 @@
-import { getRouteApi } from '@tanstack/react-router'
+import { useSearch, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SectionPageLayout } from '@/components/layout'
@@ -7,19 +7,20 @@ import { EnforcementTab } from './components/enforcement/enforcement-tab'
 import { ModerationTab } from './components/moderation/moderation-tab'
 import { resolveRiskTab, riskTabSearchValue } from './lib/tabs'
 
-const route = getRouteApi('/_authenticated/risk-center/')
+// eflow: 宽松读取 search，兼容 /risk-center 与 /admin/security/*。
 
 export function RiskCenter() {
   const { t } = useTranslation()
   // 当前标签写在 URL 的 tab 参数里；未激活的标签不挂载，也就不会发请求
   const tab = resolveRiskTab(
-    route.useSearch({ select: (search) => search.tab })
+    (useSearch({ strict: false }) as { tab?: string }).tab ?? undefined
   )
-  const navigate = route.useNavigate()
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const navigate = useNavigate() as unknown as (opts: any) => void
 
   const handleTabChange = (next: string) => {
     void navigate({
-      search: (previous) => ({
+      search: (previous: Record<string, unknown>) => ({
         ...previous,
         tab: riskTabSearchValue(next),
         // 内层视图各标签不通用，换标签时回到新标签的默认视图

@@ -7,7 +7,7 @@ const PRICE_FIELDS = [
   ['inputPrice', 'Input price', '3', true],
   ['outputPrice', 'Output price', '15', true],
   ['cacheReadPrice', 'Cache read price', '0.3', false],
-  ['cacheCreatePrice', 'Cache write price (5m)', '3.75', false],
+  ['cacheCreatePrice', 'Cache write price (5m/30m)', '3.75', false],
   ['cacheCreate1hPrice', 'Cache write price (1h)', '6', false],
   ['cacheCreate12hPrice', 'Cache write price (12h)', '', false],
   ['imageInputPrice', 'Image input price', '', false],

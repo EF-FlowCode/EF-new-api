@@ -16,6 +16,7 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/logger"
+	"eflow.local/new-api/relaykit/relayconvert/reasoning"
 	"eflow.local/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -317,10 +318,30 @@ func smartDetectMimeType(resp *http.Response, url string, fileBytes []byte) stri
 	return "application/octet-stream"
 }
 
+// decodeBase64Payload 解码客户端给的 base64，接受 RFC 4648 变体（无填充、URL-safe）以及首尾
+// 空白和换行，并返回转发给上游用的标准带填充编码。都不匹配时返回标准编码的错误。
+func decodeBase64Payload(raw string) ([]byte, string, error) {
+	raw = strings.TrimSpace(raw)
+	data, stdErr := base64.StdEncoding.DecodeString(raw)
+	if stdErr == nil {
+		if strings.ContainsAny(raw, "\r\n") {
+			raw = base64.StdEncoding.EncodeToString(data)
+		}
+		return data, raw, nil
+	}
+	for _, encoding := range []*base64.Encoding{base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if data, err := encoding.DecodeString(raw); err == nil {
+			return data, base64.StdEncoding.EncodeToString(data), nil
+		}
+	}
+	return nil, "", stdErr
+}
+
 // loadFromBase64 从 base64 字符串加载文件
 func loadFromBase64(base64String string, providedMimeType string) (*types.CachedFileData, error) {
 	var mimeType string
 	var cleanBase64 string
+	base64String = strings.TrimSpace(base64String)
 
 	// 处理 data: 前缀
 	if strings.HasPrefix(base64String, "data:") {
@@ -347,9 +368,9 @@ func loadFromBase64(base64String string, providedMimeType string) (*types.Cached
 		mimeType = providedMimeType
 	}
 
-	decodedData, err := base64.StdEncoding.DecodeString(cleanBase64)
+	decodedData, cleanBase64, err := decodeBase64Payload(cleanBase64)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode base64 data: %w", err)
+		return nil, reasoning.AsClientError(fmt.Errorf("failed to decode base64 data: %w", err))
 	}
 
 	base64Size := int64(len(cleanBase64))
@@ -408,6 +429,10 @@ func GetImageConfig(c *gin.Context, source types.FileSource) (image.Config, stri
 
 	config, format, err := decodeImageConfig(decodedData)
 	if err != nil {
+		// 内联数据不是图片属于请求错误；远程文件不是图片不算
+		if !source.IsURL() {
+			err = reasoning.AsClientError(err)
+		}
 		return image.Config{}, "", err
 	}
 

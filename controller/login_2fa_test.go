@@ -114,9 +114,9 @@ func TestVerify2FALoginRejectsExpiredPendingState(t *testing.T) {
 	h.do(http.MethodGet, "/age-pending", "")
 
 	body := h.do(http.MethodPost, "/2fa", `{"code":"000000"}`)
-	require.Contains(t, body, "会话已过期")
+	require.Contains(t, body, `"message_key":"Session expired, please sign in again"`)
 	// 过期后待验证状态被清掉，再提交也不会进入验证码校验。
-	require.Contains(t, h.do(http.MethodPost, "/2fa", `{"code":"000000"}`), "会话已过期")
+	require.Contains(t, h.do(http.MethodPost, "/2fa", `{"code":"000000"}`), `"message_key":"Session expired, please sign in again"`)
 }
 
 func TestTwoFactorLoginRecordsLoginAudit(t *testing.T) {
@@ -176,4 +176,16 @@ func TestPasskeyOnlyAccountsMustVerifyAfterPassword(t *testing.T) {
 	require.Contains(t, body, `"require_2fa":false`, "old clients do not see a TOTP prompt they cannot satisfy")
 	require.Contains(t, body, `"method":"passkey"`)
 	require.Equal(t, `{"id":0}`, h.do(http.MethodGet, "/whoami", ""), "a Passkey account is not signed in before verifying it")
+}
+
+func TestTwoFactorCodeSignsInOnlyOnce(t *testing.T) {
+	useLogin2FATestDB(t)
+	enableTelegramLoginForTest(t)
+	code, err := totp.GenerateCode("JBSWY3DPEHPK3PXP", time.Now())
+	require.NoError(t, err)
+	for _, want := range []string{`"success":true`, "SECURITY_VERIFICATION_FAILED"} {
+		h := newLogin2FAHarness()
+		require.Contains(t, h.do(http.MethodGet, "/telegram?"+signedTelegramAuthorization(telegramBindTestToken, time.Now()).Encode(), ""), `"require_2fa":true`)
+		require.Contains(t, h.do(http.MethodPost, "/2fa", `{"code":"`+code+`"}`), want)
+	}
 }

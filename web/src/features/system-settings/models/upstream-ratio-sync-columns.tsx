@@ -10,6 +10,10 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { StatusBadge } from '@/components/status-badge'
+import {
+  formatTierConditionSummary,
+  parseTiersFromExpr,
+} from '@/features/pricing/lib/billing-expr'
 import type { RatioType } from '../types'
 import {
   getOrderedRatioTypes,
@@ -76,7 +80,7 @@ export function useUpstreamRatioSyncColumns(
             ratioTypeFilter
           )
           return (
-            <div className='flex min-w-[260px] flex-col gap-2'>
+            <div className='flex min-w-[280px] flex-col gap-2'>
               {fields.map((ratioType) => {
                 const current = row.original.ratioTypes[ratioType]?.current
                 return (
@@ -218,6 +222,7 @@ export function useUpstreamRatioSyncColumns(
                     />
                     <div className='min-w-0 flex-1'>
                       {renderUpstreamValue({
+                        ratioType,
                         upstreamVal,
                         isConfident,
                         isSelected:
@@ -260,6 +265,7 @@ export function useUpstreamRatioSyncColumns(
 }
 
 type RenderUpstreamValueArgs = {
+  ratioType: RatioType
   upstreamVal: number | string | 'same' | null | undefined
   isConfident: boolean
   isSelected: boolean
@@ -295,6 +301,8 @@ function renderUpstreamValue(args: RenderUpstreamValueArgs) {
   }
 
   const text = String(upstreamVal)
+  const tiers =
+    args.ratioType === 'billing_expr' ? parseTiersFromExpr(text) : []
 
   return (
     <div className='flex min-w-0 items-center gap-2'>
@@ -309,18 +317,41 @@ function renderUpstreamValue(args: RenderUpstreamValueArgs) {
           }
         }}
       />
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <span className='inline-block max-w-[240px] cursor-default truncate font-mono text-sm'>
-              {text}
-            </span>
-          </TooltipTrigger>
-          <TooltipContent>
-            <p className='max-w-xs text-xs break-all'>{text}</p>
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      {tiers.length > 0 ? (
+        <details className='min-w-0 text-xs'>
+          <summary className='cursor-pointer'>
+            {t('Tier prices')} ({tiers.length})
+          </summary>
+          {tiers.map((tier, index) => (
+            <div key={index} className='mt-1 break-all'>
+              {tier.label} ·{' '}
+              {formatTierConditionSummary(
+                tier.conditions,
+                t,
+                tier.paramConditions
+              )}
+              <div className='font-mono'>
+                {t('Input price')} {String(tier.input_unit_cost ?? '—')} ·{' '}
+                {t('Output price')} {String(tier.output_unit_cost ?? '—')}
+              </div>
+            </div>
+          ))}
+          <pre className='mt-2 break-all whitespace-pre-wrap'>{text}</pre>
+        </details>
+      ) : (
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className='inline-block max-w-[240px] cursor-default truncate font-mono text-sm'>
+                {text}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>
+              <p className='max-w-xs text-xs break-all'>{text}</p>
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      )}
       {!isConfident && (
         <TooltipProvider>
           <Tooltip>

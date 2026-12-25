@@ -49,6 +49,11 @@ var buildFS embed.FS
 //go:embed web/dist/index.html
 var indexPage []byte
 
+// eflow: 控制台中文语言文件，用来把接口 message 字段按读者语言渲染成中文（i18n/console.go）。
+//
+//go:embed web/src/i18n/locales/zh.json
+var consoleLocaleZh []byte
+
 func main() {
 	startTime := time.Now()
 
@@ -140,6 +145,8 @@ func main() {
 	// Ticket attachment orphan cleanup (master-node only)
 	service.StartTicketAttachmentCleanupTask()
 	service.StartUsageRefundNoticeTask()
+	// eflow: 离线导出文件（共享 /data/log-exports）过期清理，各槽位都跑，重复删除无害
+	service.StartLogExportFileCleanup()
 
 	// Channel upstream model update check task
 	controller.StartChannelUpstreamModelUpdateTask()
@@ -419,6 +426,9 @@ func InitResources() error {
 		// Don't return error, i18n is not critical
 	} else {
 		common.SysLog("i18n initialized with languages: " + strings.Join(i18n.SupportedLanguages(), ", "))
+	}
+	if err := i18n.SetConsoleCatalog(consoleLocaleZh); err != nil {
+		common.SysError(common.LogText("failed to load the web console zh locale: %s", err.Error()))
 	}
 	// Register user language loader for lazy loading
 	i18n.SetUserLangLoader(model.GetUserLanguage)

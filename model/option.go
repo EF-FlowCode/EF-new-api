@@ -469,6 +469,12 @@ func UpdateOptionsBulkValidated(values map[string]string, validator func(current
 }
 
 func updateOptionsValidated(values map[string]string, validator func(current map[string]string) error) error {
+	return UpdateOptionsByActor(0, values, nil, validator)
+}
+
+// UpdateOptionsByActor records only the per-model pricing delta, in the same
+// transaction as the validated option write. Legacy internal writers have no actor.
+func UpdateOptionsByActor(actor int, values, base map[string]string, validator func(current map[string]string) error) error {
 	if _, exists := values[TaskRulesFormatMigrationOption]; exists {
 		return fmt.Errorf("task format migration provenance is read-only")
 	}
@@ -495,11 +501,17 @@ func updateOptionsValidated(values map[string]string, validator func(current map
 		return err
 	}
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		if validator != nil {
-			current, err := optionValuesForUpdate(tx)
+		var current map[string]string
+		if validator != nil || actor > 0 || base != nil {
+			current, err = optionValuesForUpdate(tx)
 			if err != nil {
 				return err
 			}
+			if err = checkPricingBase(current, normalized, base); err != nil {
+				return err
+			}
+		}
+		if validator != nil {
 			if err := validator(current); err != nil {
 				return err
 			}
@@ -509,6 +521,15 @@ func updateOptionsValidated(values map[string]string, validator func(current map
 			return err
 		}
 		normalized = consolidated
+		if raw, ok := normalized[ModelPricingOption]; ok && actor > 0 {
+			old, err := pricingSnapshot(current)
+			if err != nil {
+				return err
+			}
+			if err = recordPriceChanges(tx, actor, old, raw); err != nil {
+				return err
+			}
+		}
 		if err := saveOptionValuesWithTx(tx, normalized); err != nil {
 			return err
 		}
@@ -1114,13 +1135,23 @@ func updateOptionMap(key string, value string) (err error) {
 	return err
 }
 
+// EmailTemplateMessage 把 constant 的邮件模板校验错误转成控制台消息（common.Message），
+// 其它错误原样返回。
+func EmailTemplateMessage(err error) error {
+	var templateErr *constant.EmailTemplateError
+	if errors.As(err, &templateErr) {
+		return common.NewMessage(templateErr.Key, templateErr.Params)
+	}
+	return err
+}
+
 func validateConfigOption(key, value string) error {
 	if key == ModelPricingOption {
 		_, err := unpackModelPricing(value)
 		return err
 	}
 	if err := constant.ValidateEmailTemplateOption(key, value); err != nil {
-		return err
+		return EmailTemplateMessage(err)
 	}
 	if isBooleanOptionKey(key) {
 		if _, err := strconv.ParseBool(value); err != nil {
@@ -1407,6 +1438,9 @@ func validateConfigOption(key, value string) error {
 			return err
 		}
 	}
+	if err := operation_setting.ValidateModelSquareOption(key, value); err != nil {
+		return err
+	}
 	parts := strings.SplitN(key, ".", 2)
 	if len(parts) != 2 {
 		return nil
@@ -1534,5 +1568,5 @@ func validatePasskeyRPIDChange(value string) error {
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("仍有 %d 个 Passkey 绑定在域名 %s，移除后这些 Passkey 将无法使用；请保留该域名，或先让相关用户重新注册", count, strings.Join(removed, ", "))
+	return common.NewMessage("{{count}} Passkeys are still bound to the domain {{domains}} and will stop working once it is removed. Keep the domain, or have those users register again first", map[string]any{"count": count, "domains": strings.Join(removed, ", ")})
 }

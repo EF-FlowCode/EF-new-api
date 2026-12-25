@@ -185,7 +185,10 @@ func handleCozeEvent(c *gin.Context, event string, data string, responseText *st
 		}
 
 		*responseText += content
-
+		// eflow: 首字按第一个内容非空的 message.delta 记录（参照上游 b69778632）。
+		if content != "" && info.IsFirstResponsePending() {
+			info.SetFirstResponseTime()
+		}
 		openaiResponse := dto.ChatCompletionsStreamResponse{
 			Id:      id,
 			Object:  "chat.completion.chunk",

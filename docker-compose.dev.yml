@@ -37,7 +37,7 @@ services:
       - SQL_DSN=root:123456@tcp(mysql:3306)/new_api?charset=utf8mb4&parseTime=True&loc=Local
       - REDIS_CONN_STRING=redis://redis
       - TZ=Asia/Shanghai
-      - BATCH_UPDATE_ENABLED=true
+      - BATCH_UPDATE_ENABLED=false
 #      - SESSION_COOKIE_SECURE=true
 #      - SESSION_COOKIE_TRUSTED_URL=https://dev.example.com
 #      - SMTP_STARTTLS_ENABLED=true

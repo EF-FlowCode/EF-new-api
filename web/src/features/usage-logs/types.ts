@@ -101,6 +101,13 @@ export interface LogOtherData {
     admin_id?: number | string
   }
   request_path?: string
+  // Structured log content (upstream #7712): English source keys plus params,
+  // rendered in the viewer's language. `content` keeps the stored text for
+  // exports and older rows.
+  content_parts?: {
+    key: string
+    params?: Record<string, string | number | boolean>
+  }[]
   request_conversion?: string[]
   ws?: boolean
   audio?: boolean
@@ -190,6 +197,60 @@ export interface LogOtherData {
   is_task?: boolean
   task_id?: string
   reason?: string
+  // eflow: 结算时写入的计费明细（新日志才有），计费过程优先读它，见 lib/format.ts getBillingBreakdown。
+  billing_breakdown?: BillingBreakdown
+}
+
+/**
+ * eflow: 结算时由后端计费代码写入的计费明细（pkg/billingbreakdown.Breakdown）。
+ * 金额单位为元（站内 1 元 = 1 美元），合计 = ((Σ items × Π multipliers) + Σ extras)
+ * × group_ratio（group_included 时不再乘）× Π post。
+ */
+export interface BillingBreakdownItem {
+  key: string
+  label: string
+  qty: number
+  unit: 'tokens' | 'calls' | 'seconds' | 'quota'
+  price: number
+  per: number
+  ratio?: number
+  amount: number
+}
+
+export interface BillingBreakdownFactor {
+  key: string
+  label: string
+  value: number
+}
+
+export interface BillingBreakdown {
+  v: number
+  mode: string
+  tier?: string
+  model_ratio?: number
+  model_price?: number
+  normalizations?: {
+    varName: string
+    rawTokens: number
+    deductions: { varName: string; tokens: number }[]
+    normalizedTokens: number
+  }[]
+  items: BillingBreakdownItem[]
+  subtotal: number
+  multipliers?: BillingBreakdownFactor[]
+  extras?: BillingBreakdownItem[]
+  group_ratio: number
+  user_group_ratio?: boolean
+  group_included?: boolean
+  post?: BillingBreakdownFactor[]
+  total: number
+  quota_per_unit: number
+  quota: number
+  adjust?: string
+  flags?: string[]
+  pre_quota?: number
+  actual_quota?: number
+  session?: { fp: string; source?: string }
 }
 
 /**
@@ -249,6 +310,8 @@ export interface TaskLog {
   fail_reason?: string
   status: string // NOT_START, SUBMITTED, IN_PROGRESS, SUCCESS, FAILURE, QUEUED, UNKNOWN
   channel_status?: 'disabled' // terminal result served after its channel was disabled
+  quota?: number // reserved or settled cost (raw quota)
+  properties?: { input?: string; origin_model_name?: string } | null
   other?: string
   created_at?: number
   updated_at?: number

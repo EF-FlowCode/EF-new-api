@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { useSearch, useNavigate } from '@tanstack/react-router'
 import {
   type SortingState,
   type VisibilityState,
@@ -15,7 +15,7 @@ import {
 import { useMediaQuery } from '@/hooks'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
-import { useTableUrlState } from '@/hooks/use-table-url-state'
+import { useTableUrlState, type NavigateFn } from '@/hooks/use-table-url-state'
 import {
   Table,
   TableBody,
@@ -32,6 +32,8 @@ import {
   TableSkeleton,
   TableEmpty,
   MobileCardList,
+  pinnedActionsCell,
+  pinnedActionsHead,
 } from '@/components/data-table'
 import { PageFooterPortal } from '@/components/layout'
 import { getRedemptions, searchRedemptions } from '../api'
@@ -42,7 +44,7 @@ import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useRedemptionsColumns } from './redemptions-columns'
 import { useRedemptions } from './redemptions-provider'
 
-const route = getRouteApi('/_authenticated/redemption-codes/')
+// eflow: 宽松读取 search，兼容 /redemption-codes 与 /admin/finance/redemptions。
 
 function isDisabledRedemptionRow(redemption: Redemption) {
   return (
@@ -69,8 +71,8 @@ export function RedemptionsTable() {
     onPaginationChange,
     ensurePageInRange,
   } = useTableUrlState({
-    search: route.useSearch(),
-    navigate: route.useNavigate(),
+    search: useSearch({ strict: false }),
+    navigate: useNavigate() as unknown as NavigateFn,
     pagination: { defaultPage: 1, defaultPageSize: isMobile ? 10 : 20 },
     globalFilter: { enabled: true, key: 'filter' },
     columnFilters: [{ columnId: 'status', searchKey: 'status', type: 'array' }],
@@ -223,7 +225,11 @@ export function RedemptionsTable() {
                     <TableRow key={headerGroup.id}>
                       {headerGroup.headers.map((header) => {
                         return (
-                          <TableHead key={header.id} colSpan={header.colSpan}>
+                          <TableHead
+                            key={header.id}
+                            colSpan={header.colSpan}
+                            className={pinnedActionsHead(header.column.id)}
+                          >
                             {header.isPlaceholder
                               ? null
                               : flexRender(
@@ -264,7 +270,12 @@ export function RedemptionsTable() {
                           )}
                         >
                           {row.getVisibleCells().map((cell) => (
-                            <TableCell key={cell.id}>
+                            <TableCell
+                              key={cell.id}
+                              className={pinnedActionsCell(cell.column.id, {
+                                disabled: isDisabledRedemptionRow(redemption),
+                              })}
+                            >
                               {flexRender(
                                 cell.column.columnDef.cell,
                                 cell.getContext()

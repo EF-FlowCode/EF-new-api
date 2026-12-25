@@ -74,6 +74,10 @@ type TieredResult struct {
 	MatchedTier            string             `json:"matched_tier"`
 	CrossedTier            bool               `json:"crossed_tier"`
 	Clamp                  *common.QuotaClamp `json:"-"`
+	// eflow: 计费明细用（billing_breakdown）：tier() 收到的档位金额（表达式单位）与
+	// 表达式最终输出。两者之比就是作用在档位外的请求规则 / 分时倍率。
+	TierCost   float64 `json:"-"`
+	ExprOutput float64 `json:"-"`
 }
 
 // ExprHashString returns the SHA-256 hex digest of an expression string.

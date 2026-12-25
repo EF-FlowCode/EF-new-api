@@ -16,7 +16,7 @@ import (
 )
 
 func TestVLLMAndSGLangRelayThroughRoutePreset(t *testing.T) {
-	for _, channelType := range []int{constant.ChannelTypeVLLM, constant.ChannelTypeSGLang} {
+	for _, channelType := range []int{constant.ChannelTypeVLLM, constant.ChannelTypeSGLang, constant.ChannelTypeSub2API} {
 		t.Run(constant.GetChannelTypeName(channelType), func(t *testing.T) {
 			gin.SetMode(gin.TestMode)
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())

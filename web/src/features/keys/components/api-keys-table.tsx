@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { useSearch, useNavigate } from '@tanstack/react-router'
 import {
   type SortingState,
   type RowSelectionState,
@@ -19,7 +19,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { formatQuota } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { useTableUrlState } from '@/hooks/use-table-url-state'
+import { useTableUrlState, type NavigateFn } from '@/hooks/use-table-url-state'
 import {
   Empty,
   EmptyDescription,
@@ -43,6 +43,8 @@ import {
   DataTableToolbar,
   TableSkeleton,
   TableEmpty,
+  pinnedActionsCell,
+  pinnedActionsHead,
 } from '@/components/data-table'
 import { PageFooterPortal } from '@/components/layout'
 import { StatusBadge } from '@/components/status-badge'
@@ -54,6 +56,7 @@ import {
   ERROR_MESSAGES,
 } from '../constants'
 import { buildTokenSearchKeyword } from '../lib/search-keyword'
+import { getApiKeyStatus } from '../lib/status'
 import { type ApiKey } from '../types'
 import { ApiKeyCell, UnlimitedQuotaBadge } from './api-keys-cells'
 import { useApiKeysColumns } from './api-keys-columns'
@@ -62,10 +65,10 @@ import { useApiKeys } from './api-keys-provider'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { DataTableRowActions } from './data-table-row-actions'
 
-const route = getRouteApi('/_authenticated/keys/')
+// eflow: 宽松读取 search，兼容 /keys 与潜在管理端引用。
 
 function isDisabledApiKeyRow(apiKey: ApiKey) {
-  return apiKey.status !== API_KEY_STATUS.ENABLED
+  return getApiKeyStatus(apiKey) !== API_KEY_STATUS.ENABLED
 }
 
 function ApiKeysMobileSkeleton() {
@@ -127,7 +130,7 @@ function ApiKeysMobileList({
     <div className='divide-border overflow-hidden rounded-lg border'>
       {rows.map((row) => {
         const apiKey = row.original
-        const statusConfig = API_KEY_STATUSES[apiKey.status]
+        const statusConfig = API_KEY_STATUSES[getApiKeyStatus(apiKey)]
         const total = apiKey.used_quota + apiKey.remain_quota
 
         return (
@@ -192,7 +195,7 @@ export function ApiKeysTable() {
   const isMobile = useMediaQuery('(max-width: 640px)')
   const [sorting, setSorting] = useState<SortingState>([])
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
-  const routeSearch = route.useSearch()
+  const routeSearch = useSearch({ strict: false })
 
   const {
     globalFilter,
@@ -204,7 +207,7 @@ export function ApiKeysTable() {
     ensurePageInRange,
   } = useTableUrlState({
     search: routeSearch,
-    navigate: route.useNavigate(),
+    navigate: useNavigate() as unknown as NavigateFn,
     pagination: { defaultPage: 1, defaultPageSize: 20 },
     globalFilter: { enabled: true, key: 'filter' },
     columnFilters: [{ columnId: 'status', searchKey: 'status', type: 'array' }],
@@ -217,6 +220,13 @@ export function ApiKeysTable() {
       ? 'desc'
       : 'asc'
     : undefined
+
+  // 状态由后端筛选，分页和总数才对得上
+  const statusFilter = (
+    columnFilters.find((filter) => filter.id === 'status')?.value as
+      | string[]
+      | undefined
+  )?.[0]
 
   // Selection belongs to the current page and query, including browser back /
   // forward navigation. Clear during render so an old selection is never
@@ -239,13 +249,13 @@ export function ApiKeysTable() {
   const rowSelection = selection.scope === selectionScope ? selection.rows : {}
 
   // Fetch data with React Query
-  // eslint-disable-next-line @tanstack/query/exhaustive-deps
   const { data, isLoading, isFetching, isPlaceholderData, isError } = useQuery({
     queryKey: [
       'keys',
       pagination.pageIndex + 1,
       pagination.pageSize,
       globalFilter,
+      statusFilter,
       sortBy,
       sortOrder,
       refreshTrigger,
@@ -258,6 +268,7 @@ export function ApiKeysTable() {
         const searchParams = {
           p: pagination.pageIndex + 1,
           size: pagination.pageSize,
+          status: statusFilter,
           sort_by: sortBy,
           sort_order: sortOrder,
         }
@@ -287,6 +298,7 @@ export function ApiKeysTable() {
       const result = await getApiKeys({
         p: pagination.pageIndex + 1,
         size: pagination.pageSize,
+        status: statusFilter,
         sort_by: sortBy,
         sort_order: sortOrder,
       })
@@ -332,9 +344,8 @@ export function ApiKeysTable() {
     },
     onSortingChange: setSorting,
     onColumnVisibilityChange: setColumnVisibility,
-    // 关键词已经由搜索接口在服务端匹配并分页，这里不再对当前页做二次过滤（否则手写
-    // 通配符的结果会被前端的字面包含判断滤掉）。
-    globalFilterFn: () => true,
+    // 关键词和状态都已在服务端匹配并分页，这里不再对当前页做二次过滤。
+    manualFiltering: true,
     getCoreRowModel: getCoreRowModel(),
     getFilteredRowModel: getFilteredRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
@@ -368,6 +379,7 @@ export function ApiKeysTable() {
                   columnId: 'status',
                   title: t('Status'),
                   options: API_KEY_STATUS_OPTIONS,
+                  singleSelect: true,
                 },
               ]}
             />
@@ -391,7 +403,11 @@ export function ApiKeysTable() {
                 {table.getHeaderGroups().map((headerGroup) => (
                   <TableRow key={headerGroup.id}>
                     {headerGroup.headers.map((header) => (
-                      <TableHead key={header.id} colSpan={header.colSpan}>
+                      <TableHead
+                        key={header.id}
+                        colSpan={header.colSpan}
+                        className={pinnedActionsHead(header.column.id)}
+                      >
                         {header.isPlaceholder
                           ? null
                           : flexRender(
@@ -425,7 +441,12 @@ export function ApiKeysTable() {
                       )}
                     >
                       {row.getVisibleCells().map((cell) => (
-                        <TableCell key={cell.id}>
+                        <TableCell
+                          key={cell.id}
+                          className={pinnedActionsCell(cell.column.id, {
+                            disabled: isDisabledApiKeyRow(row.original),
+                          })}
+                        >
                           {flexRender(
                             cell.column.columnDef.cell,
                             cell.getContext()

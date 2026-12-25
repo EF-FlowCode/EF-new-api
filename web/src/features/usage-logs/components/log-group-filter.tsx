@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { useAuthStore } from '@/stores/auth-store'
 import { getUserGroups } from '@/lib/api'
 import { cn } from '@/lib/utils'
-import { useIsAdmin } from '@/hooks/use-admin'
+import { useAdminView } from '@/hooks/use-admin-view'
 import { Button } from '@/components/ui/button'
 import {
   Command,
@@ -39,7 +39,7 @@ export function LogGroupFilter({
   const { t } = useTranslation()
   const listId = useId()
   const [open, setOpen] = useState(false)
-  const isAdmin = useIsAdmin()
+  const isAdmin = useAdminView()
   const userId = useAuthStore((state) => state.auth.user?.id)
   const { data, isPending, isError, refetch } = useQuery({
     queryKey: ['usage-log-groups', userId, isAdmin],

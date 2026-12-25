@@ -8,6 +8,7 @@ import {
 import type {
   ChannelStat,
   GroupDetail,
+  GroupHistory,
   GroupListResult,
   GroupMonitoringSettingsPatch,
   GroupSummary,
@@ -86,10 +87,12 @@ export async function updateGroupMonitoringSettings(
   unwrapApiResult(res.data, 'Failed to save monitoring settings')
 }
 
+/** strict：业务失败也抛错，让界面显示「加载失败」而不是「暂无数据」 */
 export async function fetchGroupHistory(
   admin: boolean,
-  groupName: string
-): Promise<{ history: HistoryResponse['history']; intervalMinutes: number }> {
+  groupName: string,
+  options: { strict?: boolean } = {}
+): Promise<GroupHistory> {
   const prefix = admin ? 'admin' : 'public'
   const res = await api.get<
     GroupApiResult<HistoryResponse | HistoryResponse['history'] | null>
@@ -97,7 +100,7 @@ export async function fetchGroupHistory(
     `/api/monitoring/${prefix}/groups/${encodeURIComponent(groupName)}/history`,
     CALLER_HANDLED_REQUEST_CONFIG
   )
-  if (!res.data.success) {
+  if (!res.data.success && !options.strict) {
     return { history: [], intervalMinutes: 5 }
   }
   const raw = unwrapApiResult(res.data, 'Failed to fetch group history')

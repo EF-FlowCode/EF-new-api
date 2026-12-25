@@ -1,4 +1,4 @@
-import type { DashboardChartPreferences, DashboardFilters } from './types'
+import type { DashboardChartPreferences } from './types'
 
 export const TIME_GRANULARITY_STORAGE_KEY = 'data_export_default_time'
 export const DASHBOARD_CHART_PREFERENCES_STORAGE_KEY =
@@ -32,20 +32,8 @@ export const TIME_RANGE_PRESETS = [
   { label: '29 Days', days: 29 },
 ] as const
 
-export const CONSUMPTION_DISTRIBUTION_CHART_OPTIONS = [
-  { value: 'bar', labelKey: 'Bar Chart' },
-  { value: 'area', labelKey: 'Area Chart' },
-] as const
-
 export const MODEL_ANALYTICS_CHART_OPTIONS = [
   { value: 'trend', labelKey: 'Call Trend' },
   { value: 'proportion', labelKey: 'Call Count Distribution' },
   { value: 'top', labelKey: 'Call Count Ranking' },
 ] as const
-
-export const EMPTY_DASHBOARD_FILTERS: DashboardFilters = {
-  start_timestamp: undefined,
-  end_timestamp: undefined,
-  time_granularity: 'hour',
-  username: '',
-}

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
 	relaycommon "eflow.local/new-api/relay/common"
@@ -30,6 +31,57 @@ type responsesCutReader struct{}
 
 func (responsesCutReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
+type responsesFailedWrite struct{ gin.ResponseWriter }
+
+func (w responsesFailedWrite) Write(p []byte) (int, error) {
+	if strings.Contains(string(p), "NOT_DELIVERED") {
+		return 0, io.ErrClosedPipe
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w responsesFailedWrite) WriteString(s string) (int, error) {
+	if strings.Contains(s, "NOT_DELIVERED") {
+		return 0, io.ErrClosedPipe
+	}
+	return w.ResponseWriter.WriteString(s)
+}
+
+func TestResponsesStreamEstimateOnlyDelivered(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 5
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	for _, delivered := range []bool{true, false} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		c.Writer = responsesFailedWrite{c.Writer}
+		info := &relaycommon.RelayInfo{IsStream: true, DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "diagnostic-model"}}
+		info.SetEstimatePromptTokens(900)
+		body := "data: {\"type\":\"response.created\",\"response\":{\"usage\":{\"input_tokens\":80,\"output_tokens\":0}}}\n\n"
+		if delivered {
+			body += "data: {\"type\":\"response.output_text.delta\",\"delta\":\".\"}\n\n"
+		}
+		body += "data: {\"type\":\"response.output_text.delta\",\"delta\":\"NOT_DELIVERED\"}\n\n"
+		usage, err := OaiResponsesStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(body))})
+		if !delivered {
+			if usage != nil || err == nil || !err.IsSkipRetry() {
+				t.Fatalf("committed metadata only: usage=%+v err=%v", usage, err)
+			}
+			continue
+		}
+		if err != nil || usage == nil || usage.PromptTokens != 80 || usage.CompletionTokens != 1 {
+			t.Fatalf("undelivered bytes included: usage=%+v err=%v", usage, err)
+		}
+		if common.GetContextKeyInt(c, constant.ContextKeyBillingAnomaly) != constant.BillingAnomalyOutputEstimated {
+			t.Fatal("expected only the missing output to be marked estimated")
+		}
+		if strings.Contains(rec.Body.String(), "event: error") {
+			t.Fatal("dead writer should not get another event")
+		}
+	}
+}
+
 func TestResponsesStreamContract(t *testing.T) {
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 5
@@ -48,10 +100,15 @@ func TestResponsesStreamContract(t *testing.T) {
 		{name: "top_error", body: "data: {\"type\":\"error\",\"code\":\"server_error\",\"message\":\"failed\"}\n\n", wantError: true},
 		{name: "response_error", body: delta + "data: {\"type\":\"response.error\"}\n\n", wantError: true},
 		{name: "eof_without_terminal", body: delta, wantError: true},
+		{name: "metadata_without_terminal", body: "data: {\"type\":\"response.created\"}\n\n", wantError: true},
+		{name: "failed_with_usage", body: delta + "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"server_error\",\"message\":\"dial tcp secret:443\"},\"usage\":{\"input_tokens\":91,\"output_tokens\":3}}}\n\n", wantError: true, input: 91, output: 3},
+		{name: "custom_input_cut", body: "data: {\"type\":\"response.custom_tool_call_input.delta\",\"delta\":\".\"}\n\n", cut: true, wantError: true},
+		{name: "malformed_after_output", body: delta + "data: {broken}\n\n", wantError: true},
 		{name: "done_without_terminal", body: delta + "data: [DONE]\n\n", wantError: true},
 		{name: "cut_without_terminal", body: delta, cut: true, wantError: true},
 		{name: "explicit_zero", body: delta + "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":0,\"output_tokens\":0,\"total_tokens\":0}}}\n\n"},
 		{name: "input_only", body: delta + "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":100,\"output_tokens\":0}}}\n\n", input: 100},
+		{name: "missing_output", body: delta + "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":100}}}\n\n", input: 100, output: 1},
 		{name: "output_only", body: delta + "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":0,\"output_tokens\":50}}}\n\n", output: 50},
 		{name: "omitted_usage", body: delta + "data: {\"type\":\"response.completed\",\"response\":{}}\n\n", input: 42609, output: 1},
 		// 按上游 55a6cd2a4：工具参数、推理与拒答增量，以及只在终态里出现的输出，都参与省略 usage 时的输出估算。
@@ -70,6 +127,7 @@ func TestResponsesStreamContract(t *testing.T) {
 			writer := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(writer)
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			c.Set(common.RequestIdKey, "req-cut")
 			var reader io.Reader = strings.NewReader(tc.body)
 			if tc.cut {
 				reader = io.MultiReader(reader, responsesCutReader{})
@@ -84,6 +142,23 @@ func TestResponsesStreamContract(t *testing.T) {
 				t.Fatalf("success-limit outcome disagrees with protocol result: %s", info.StreamStatus.Summary())
 			}
 			if tc.wantError {
+				if strings.Contains(tc.body, ".delta") {
+					if apiErr != nil || usage == nil || !info.StreamStatus.HandlerStoppedWithError() {
+						t.Fatalf("delivered failure must settle without replay: usage=%+v err=%v", usage, apiErr)
+					}
+					message := writer.Body.String()
+					if strings.Count(message, "event: error\n") != 1 || !strings.Contains(message, "req-cut") || strings.Contains(message, "secret") || info.StreamStatus.BeginErrorEvent() {
+						t.Fatalf("missing, duplicate or unsanitized error: %s", message)
+					}
+					if tc.input > 0 {
+						if usage.PromptTokens != tc.input || usage.CompletionTokens != tc.output || common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens) {
+							t.Fatalf("expected reported usage: %+v", usage)
+						}
+					} else if usage.PromptTokens != 42609 || usage.CompletionTokens != 1 || !common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens) {
+						t.Fatalf("expected estimates for delivered text: %+v", usage)
+					}
+					return
+				}
 				if apiErr == nil || usage != nil {
 					t.Fatalf("failed stream must return API error and no billable usage: usage=%+v error=%v", usage, apiErr)
 				}

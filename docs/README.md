@@ -7,6 +7,7 @@
 | 我想做什么 | 文档 |
 | --- | --- |
 | 配置模型价格、时间规则和展示单位 | [模型定价](guides/model-pricing.md) |
+| 按分组比较实际价格、模型可见性和推荐排序 | [模型广场](guides/model-square.md) |
 | 配置向量、Rerank 和 Batch 价格 | [知识库定价](guides/knowledge-base-pricing.md) |
 | 使用 Embedding 批处理文件和任务 | [Embedding Batch File](guides/knowledge-batch.md) |
 | 管理客户等级、API 密钥分组和充值优惠 | [客户等级](guides/customer-tiers.md) |
@@ -34,7 +35,7 @@
 | 日志权限、查询和性能 | [日志查询](development/log-query-performance.md) |
 | 延迟、吞吐量等指标的计算口径 | [性能指标](development/performance-metrics.md) |
 | worker 出站请求边界 | [出站协议](development/worker-outbound-contract.md) |
-| 翻译用词一致性 | [通用术语](development/translation-glossary.md)、[法语](development/translation-glossary.fr.md)、[俄语](development/translation-glossary.ru.md) |
+| 翻译用词一致性 | [前端六语言术语表](development/translation-glossary.6lang.md)（优先）、[通用术语](development/translation-glossary.md)、[法语](development/translation-glossary.fr.md)、[俄语](development/translation-glossary.ru.md) |
 
 ## 安装
 

@@ -18,6 +18,7 @@ type ClaudeErrorWithStatusCode = relaydto.ClaudeErrorWithStatusCode
 type ClaudeResponse = relaydto.ClaudeResponse
 type ClaudeUsage = relaydto.ClaudeUsage
 type ClaudeCacheCreationUsage = relaydto.ClaudeCacheCreationUsage
+type ClaudeOutputTokensDetails = relaydto.ClaudeOutputTokensDetails
 type ClaudeServerToolUse = relaydto.ClaudeServerToolUse
 
 func ProcessTools(tools []any) ([]*Tool, []*ClaudeWebSearchTool) {

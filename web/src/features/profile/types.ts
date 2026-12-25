@@ -51,6 +51,8 @@ export interface UserProfile {
   created_time: number
   /** User settings (JSON string) */
   setting?: string
+  /** Sidebar switches (JSON string); empty means nothing is hidden */
+  sidebar_modules?: string
   /** WeChat ID (OAuth) */
   wechat_id?: string
   /** GitHub ID (OAuth) */

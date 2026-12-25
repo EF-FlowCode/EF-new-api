@@ -332,6 +332,110 @@ func TestSearchTokensMasksKeyInResponse(t *testing.T) {
 	}
 }
 
+// 状态筛选按实际状态：库里仍是「启用」的过期 / 耗尽令牌要归到对应状态，
+// 分页总数与筛选一致，两个列表接口口径相同。
+func TestTokenListStatusFilterMySQL(t *testing.T) {
+	db := setupTokenControllerTestDB(t)
+	now := common.GetTimestamp()
+	past, future := now-3600, now+3600
+
+	seed := func(userID int, name string, status int, expiredAt int64, remain int, unlimited bool) {
+		t.Helper()
+		token := &model.Token{
+			UserId: userID, Name: name, Key: fmt.Sprintf("status-%d-%s", userID, name),
+			Status: status, ExpiredTime: expiredAt, RemainQuota: remain, UnlimitedQuota: unlimited,
+		}
+		if err := db.Create(token).Error; err != nil {
+			t.Fatalf("failed to create token %s: %v", name, err)
+		}
+	}
+	seed(1, "on-unlimited", common.TokenStatusEnabled, -1, 0, true)
+	seed(1, "on-limited", common.TokenStatusEnabled, future, 10, false)
+	seed(1, "on-third", common.TokenStatusEnabled, -1, 10, false)
+	seed(1, "off", common.TokenStatusDisabled, -1, 10, false)
+	seed(1, "off-past", common.TokenStatusDisabled, past, 0, false)
+	seed(1, "expired-stored", common.TokenStatusExpired, past, 10, false)
+	seed(1, "expired-stale", common.TokenStatusEnabled, past, 10, false)
+	seed(1, "expired-stale-empty", common.TokenStatusEnabled, past, 0, false)
+	seed(1, "exhausted-stored", common.TokenStatusExhausted, -1, 0, false)
+	seed(1, "exhausted-stale", common.TokenStatusEnabled, -1, 0, false)
+	seed(1, "exhausted-negative", common.TokenStatusEnabled, future, -5, false)
+	for status := common.TokenStatusEnabled; status <= common.TokenStatusExhausted; status++ {
+		seed(2, fmt.Sprintf("other-user-%d", status), status, -1, 10, false)
+	}
+
+	type page struct {
+		Items []tokenResponseItem `json:"items"`
+		Total int                 `json:"total"`
+	}
+	endpoints := []struct {
+		path    string
+		handler gin.HandlerFunc
+	}{
+		{"/api/token/", GetAllTokens},
+		{"/api/token/search", SearchTokens},
+	}
+	request := func(handler gin.HandlerFunc, target string) tokenAPIResponse {
+		t.Helper()
+		ctx, recorder := newAuthenticatedContext(t, http.MethodGet, target, nil, 1)
+		handler(ctx)
+		return decodeAPIResponse(t, recorder)
+	}
+	list := func(handler gin.HandlerFunc, target string) (string, int) {
+		t.Helper()
+		response := request(handler, target)
+		if !response.Success {
+			t.Fatalf("%s failed: %s", target, response.Message)
+		}
+		var result page
+		if err := common.Unmarshal(response.Data, &result); err != nil {
+			t.Fatalf("failed to decode %s: %v", target, err)
+		}
+		names := make([]string, 0, len(result.Items))
+		for _, item := range result.Items {
+			names = append(names, item.Name)
+		}
+		return strings.Join(names, ","), result.Total
+	}
+
+	// 默认按 id 倒序
+	cases := []struct {
+		query string
+		names string
+		total int
+	}{
+		{"p=1&size=20&status=1", "on-third,on-limited,on-unlimited", 3},
+		{"p=1&size=20&status=2", "off-past,off", 2},
+		{"p=1&size=20&status=3", "expired-stale-empty,expired-stale,expired-stored", 3},
+		{"p=1&size=20&status=4", "exhausted-negative,exhausted-stale,exhausted-stored", 3},
+		{"p=1&size=2&status=1", "on-third,on-limited", 3},
+		{"p=2&size=2&status=1", "on-unlimited", 3},
+		{"p=3&size=2&status=1", "", 3},
+		{"p=1&size=2", "exhausted-negative,exhausted-stale", 11},
+		{"p=1&size=2&status=", "exhausted-negative,exhausted-stale", 11},
+	}
+	for _, endpoint := range endpoints {
+		for _, tc := range cases {
+			names, total := list(endpoint.handler, endpoint.path+"?"+tc.query)
+			if names != tc.names || total != tc.total {
+				t.Errorf("%s?%s = [%s] total %d, want [%s] total %d",
+					endpoint.path, tc.query, names, total, tc.names, tc.total)
+			}
+		}
+		for _, invalid := range []string{"0", "5", "-1", "enabled", "1,2"} {
+			if response := request(endpoint.handler, endpoint.path+"?p=1&size=20&status="+invalid); response.Success {
+				t.Errorf("%s accepted invalid status %q", endpoint.path, invalid)
+			}
+		}
+	}
+
+	// 关键词与状态同时生效
+	names, total := list(SearchTokens, "/api/token/search?p=1&size=20&keyword=%25stale%25&status=3")
+	if names != "expired-stale-empty,expired-stale" || total != 2 {
+		t.Errorf("keyword + status = [%s] total %d", names, total)
+	}
+}
+
 func TestGetTokenMasksKeyInResponse(t *testing.T) {
 	db := setupTokenControllerTestDB(t)
 	token := seedToken(t, db, 1, "detail-token", "qrst1234uvwx5678")

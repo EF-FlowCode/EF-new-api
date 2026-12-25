@@ -9,6 +9,7 @@ import (
 
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
+	"eflow.local/new-api/pkg/billingbreakdown"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -115,6 +116,12 @@ func recordPluginQuotaLog(task *Task, delta int, reason string) {
 	if upstream := task.Properties.UpstreamModelName; upstream != "" && upstream != name {
 		other["is_model_mapped"], other["upstream_model_name"] = true, upstream
 	}
+	groupRatio := 1.0
+	if bc := task.PrivateData.BillingContext; bc != nil {
+		groupRatio = bc.GroupRatio
+	}
+	// eflow: 计费明细：实际额度 − 预扣额度 = 本条日志的差额。
+	other[billingbreakdown.OtherKey] = billingbreakdown.NewTaskSettle(task.Quota-delta, task.Quota, quota, groupRatio, common.GetQuotaPerUnit())
 	RecordTaskBillingLog(RecordTaskBillingLogParams{
 		UserId: task.UserId, TokenId: task.PrivateData.TokenId, ChannelId: task.ChannelId,
 		ModelName: name, Group: task.Group,
@@ -164,6 +171,64 @@ func RejectUnsentPluginSubmission(ctx context.Context, id int64) error {
 		}
 	}
 	return err
+}
+
+// RejectProviderPluginSubmission closes a SUBMIT_UNKNOWN task whose saved
+// provider response is an explicit pre-acceptance refusal (classified by the
+// caller from exactly `response`) and refunds the reservation once. The task
+// row lock, the status/phase/evidence checks and the unique audit operation
+// make it a no-op after a review, an acceptance or an earlier rejection.
+// A task that is no longer SUBMIT_UNKNOWN is returned unchanged.
+func RejectProviderPluginSubmission(ctx context.Context, id int64, response, reason string) (*Task, error) {
+	var task Task
+	delta := 0
+	changed := false
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&task, id).Error; err != nil {
+			return err
+		}
+		if task.Status != TaskStatusSubmitUnknown {
+			return nil
+		}
+		if task.PrivateData.Plugin == nil {
+			return ErrTaskPluginIdentity
+		}
+		var sub TaskPluginSubmission
+		if err := tx.First(&sub, "task_id = ?", id).Error; err != nil {
+			return err
+		}
+		if sub.Phase != "response" || sub.Response != response {
+			return ErrPluginSubmissionConflict
+		}
+		delta = -task.Quota
+		audit := TaskPluginReview{OperationID: fmt.Sprintf("provider_rejected:%d", id), TaskID: id, Revision: task.Revision, Action: "provider_rejected", Applied: true, BeforeStatus: task.Status, AfterStatus: TaskStatusFailure, BeforeQuota: task.Quota, AfterQuota: 0, Reason: "provider rejected the submission before acceptance", Evidence: reason, CreatedAt: time.Now().Unix()}
+		if err := pluginQuotaDeltaTx(tx, &task, delta); err != nil {
+			return err
+		}
+		task.Status, task.Progress, task.Quota, task.FinishTime, task.Revision = TaskStatusFailure, "100%", 0, time.Now().Unix(), task.Revision+1
+		task.FailReason = reason
+		if err := tx.Save(&task).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&sub).Updates(map[string]any{"phase": "rejected", "parse_input": "", "response": "", "deadline": 0}).Error; err != nil {
+			return err
+		}
+		if err := tx.Create(&audit).Error; err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		invalidatePluginBilling(&task, delta)
+		if delta != 0 {
+			recordPluginQuotaLog(&task, delta, "plugin submission rejected by provider")
+		}
+	}
+	return &task, nil
 }
 
 type PluginReviewMutation func(*Task, TaskPluginReview) error

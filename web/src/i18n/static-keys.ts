@@ -67,7 +67,6 @@ export const STATIC_I18N_KEYS = [
   'API Key enabled successfully',
   'API Key disabled successfully',
   'Failed to load API keys',
-  'Failed to search API keys',
   'Failed to create API key',
   'Failed to update API key',
   'Failed to delete API key',
@@ -358,4 +357,25 @@ export const STATIC_I18N_KEYS = [
   'Channel priorities changed. Refresh and try again.',
   'Invalid channel priority move',
   'Channel priority is outside the sortable range',
+
+  // Cache price labels from BILLING_VARS and the fixed price editor
+  'Cache Write (5m/30m)',
+  'Cache write price (5m/30m)',
+  'Cache write price (1h)',
+  'Cache write price (12h)',
+  'Image cache read price',
+  'Image Cache Read',
+
+  // Password strength labels from components/password-strength*.ts(x)
+  'Password strength empty',
+  'Password strength weak',
+  'Password strength fair',
+  'Password strength good',
+  'Password strength strong',
+  '8–20 characters',
+  '15 or more characters',
+  'Uppercase and lowercase letters',
+  'A number',
+  'A symbol',
+  'Password must be between 8 and 20 characters',
 ] as const

@@ -1,10 +1,10 @@
 import { useEffect, useRef } from 'react'
-import { useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { useAuthStore } from '@/stores/auth-store'
 import { useIsAdmin } from '@/hooks/use-admin'
 import type { NavigateFn } from '@/hooks/use-table-url-state'
 import {
+  DebouncedSearchInput,
   ServerDataTable,
   getSingleFilter,
   useServerTable,
@@ -32,7 +32,6 @@ import {
 } from '../lib/ticket-scope'
 import { TICKET_STATUS_META, TICKET_TYPE_LABELS } from '../lib/ticket-utils'
 import type { Ticket } from '../types'
-import { TicketCompanySearch } from './ticket-company-search'
 import { TicketMobileCard } from './ticket-mobile-card'
 import { TicketScopeSwitcher } from './ticket-scope-switcher'
 import { TicketsBulkActions } from './tickets-bulk-actions'
@@ -44,12 +43,13 @@ type TicketsTableProps = {
   /** 所在路由的 search 与 navigate（用户端、管理端是两个路由，由路由文件传入） */
   search: ServerTableSearch
   navigate: NavigateFn
+  /** 点行打开工单详情 */
+  onOpen: (ticketId: number) => void
 }
 
 export function TicketsTable(props: TicketsTableProps) {
-  const { admin, search, navigate } = props
+  const { admin, search, navigate, onOpen } = props
   const { t } = useTranslation()
-  const goTo = useNavigate()
   // 导出发票只有管理员及以上能用；客服、财务能进管理端但没有这个按钮
   const canExport = useIsAdmin() && admin
 
@@ -131,6 +131,8 @@ export function TicketsTable(props: TicketsTableProps) {
     sorting: 'url',
     enableRowSelection: admin,
     getRowId: (ticket) => String(ticket.id),
+    initialColumnVisibility: { created_time: false },
+    columnVisibilityKey: admin ? 'admin-tickets' : 'tickets',
     errorMessage: t('Failed to load tickets'),
   })
 
@@ -183,6 +185,24 @@ export function TicketsTable(props: TicketsTableProps) {
     })
   }
 
+  const filtered =
+    controller.params.keyword !== '' ||
+    Object.keys(controller.params.filters).length > 0 ||
+    controller.hasAdditionalFilters
+  let emptyDescription: string | undefined
+  if (filtered) {
+    emptyDescription = t('Try a different keyword or filter.')
+  } else if (!admin) {
+    emptyDescription = t(
+      'Create a ticket to ask a question or request a refund.'
+    )
+  } else if (scopeView === 'unassigned' && !isTicketAdminRole(role)) {
+    // 客服、财务的待认领只含自己所在分配规则对应的类型，空的时候说明一下范围
+    emptyDescription = t(
+      'Only unassigned tickets of the types you handle are listed'
+    )
+  }
+
   return (
     <>
       <ServerDataTable
@@ -200,26 +220,18 @@ export function TicketsTable(props: TicketsTableProps) {
         }
         toolbarFilters={
           admin ? (
-            <TicketCompanySearch
-              key={companyName}
+            <DebouncedSearchInput
               value={companyName}
-              onSearch={searchCompany}
+              onCommit={searchCompany}
+              placeholder={t('Search invoice title')}
+              className='h-9 w-full sm:h-8 sm:w-48'
             />
           ) : undefined
         }
         showRefresh
-        emptyTitle={t('No tickets')}
-        emptyDescription={
-          // 客服、财务的待认领只含自己所在分配规则对应的类型，空的时候说明一下范围
-          admin && scopeView === 'unassigned' && !isTicketAdminRole(role)
-            ? t('Only unassigned tickets of the types you handle are listed')
-            : undefined
-        }
-        onRowClick={(ticket) => {
-          const params = { id: String(ticket.id) }
-          if (admin) void goTo({ to: '/admin-tickets/$id', params })
-          else void goTo({ to: '/tickets/$id', params })
-        }}
+        emptyTitle={filtered ? t('No matching results') : t('No tickets')}
+        emptyDescription={emptyDescription}
+        onRowClick={(ticket) => onOpen(ticket.id)}
         renderMobileCard={(row) => (
           <TicketMobileCard
             row={row}

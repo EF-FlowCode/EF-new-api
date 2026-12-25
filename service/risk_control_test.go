@@ -99,7 +99,7 @@ func TestValidateRiskRuleRequiresGroupsWhenEnabled(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected validation error for enabled rule with empty groups")
 	}
-	if !strings.Contains(err.Error(), "分组") {
+	if !strings.Contains(err.Error(), "group") {
 		t.Fatalf("expected error to mention groups, got %q", err.Error())
 	}
 }

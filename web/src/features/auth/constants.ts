@@ -1,4 +1,9 @@
 import { z } from 'zod'
+import {
+  ACCOUNT_PASSWORD_MAX_LENGTH,
+  ACCOUNT_PASSWORD_MIN_LENGTH,
+  countPasswordCharacters,
+} from '@/lib/password-policy'
 
 // ============================================================================
 // Form Schemas
@@ -19,8 +24,17 @@ export const registerFormSchema = z
     password: z
       .string()
       .min(1, 'Please enter your password')
-      .min(8, 'Password must be at least 8 characters long')
-      .max(20, 'Password must be at most 20 characters long'),
+      // 按 Unicode 字符计数，与后端 validate:"min=8,max=20" 一致
+      .refine(
+        (password) =>
+          countPasswordCharacters(password) >= ACCOUNT_PASSWORD_MIN_LENGTH,
+        'Password must be at least 8 characters long'
+      )
+      .refine(
+        (password) =>
+          countPasswordCharacters(password) <= ACCOUNT_PASSWORD_MAX_LENGTH,
+        'Password must be between 8 and 20 characters'
+      ),
     confirmPassword: z.string().min(1, 'Please confirm your password'),
     invitation_code: z.string().optional(),
   })
@@ -43,8 +57,8 @@ export const otpFormSchema = z.object({
 // Validation Constants
 // ============================================================================
 
-export const PASSWORD_MIN_LENGTH = 8
-export const PASSWORD_MAX_LENGTH = 20
+export const PASSWORD_MIN_LENGTH = ACCOUNT_PASSWORD_MIN_LENGTH
+export const PASSWORD_MAX_LENGTH = ACCOUNT_PASSWORD_MAX_LENGTH
 export const OTP_LENGTH = 6
 export const BACKUP_CODE_LENGTH = 9 // XXXX-XXXX format
 export const BACKUP_CODE_REGEX = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/i

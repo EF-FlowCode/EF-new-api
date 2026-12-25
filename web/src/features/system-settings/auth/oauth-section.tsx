@@ -124,20 +124,39 @@ export function OAuthSection({ defaultValues }: OAuthSectionProps) {
 
     const finalData = flattenedData as OAuthFormValues
 
-    if (finalData['oidc.well_known'] && finalData['oidc.well_known'] !== '') {
+    // eflow: 只有 OIDC 地址变了，或启用 OIDC 而端点还没取到时才请求 discovery，
+    // 其他登录方式的保存、停用 OIDC 都不依赖该地址（上游 33320407f 意图）。
+    const wellKnown = (finalData['oidc.well_known'] ?? '').trim()
+    finalData['oidc.well_known'] = wellKnown
+    const wellKnownChanged =
+      wellKnown !== normalizedDefaults['oidc.well_known']?.trim()
+    const enablingWithoutEndpoints =
+      finalData['oidc.enabled'] &&
+      !normalizedDefaults['oidc.enabled'] &&
+      !(
+        finalData['oidc.authorization_endpoint'] &&
+        finalData['oidc.token_endpoint'] &&
+        finalData['oidc.user_info_endpoint']
+      )
+
+    if (wellKnown && (wellKnownChanged || enablingWithoutEndpoints)) {
       if (
-        !finalData['oidc.well_known'].startsWith('http://') &&
-        !finalData['oidc.well_known'].startsWith('https://')
+        !wellKnown.startsWith('http://') &&
+        !wellKnown.startsWith('https://')
       ) {
         toast.error(t('Well-Known URL must start with http:// or https://'))
         return
       }
 
       try {
-        const res = await axios.create().get(finalData['oidc.well_known'])
+        const res = await axios.create().get(wellKnown)
         const authEndpoint = res.data['authorization_endpoint'] || ''
         const tokenEndpoint = res.data['token_endpoint'] || ''
         const userInfoEndpoint = res.data['userinfo_endpoint'] || ''
+        // 地址能打开但不是 discovery 文档时按失败处理，不用空端点覆盖已有配置。
+        if (!authEndpoint || !tokenEndpoint || !userInfoEndpoint) {
+          throw new Error('Incomplete OIDC discovery document')
+        }
 
         finalData['oidc.authorization_endpoint'] = authEndpoint
         finalData['oidc.token_endpoint'] = tokenEndpoint

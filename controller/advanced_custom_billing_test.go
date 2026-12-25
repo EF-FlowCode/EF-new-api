@@ -10,6 +10,7 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	rootdto "eflow.local/new-api/dto"
+	"eflow.local/new-api/internal/routingfixture"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/relaykit/dto"
 	"github.com/stretchr/testify/require"
@@ -45,7 +46,7 @@ func TestFetchAdvancedCustomManagementBodyUsesConfiguredAuth(t *testing.T) {
 			Type: dto.AdvancedCustomAuthTypeHeader, Name: "X-API-Key", Value: "{api_key}",
 		}},
 	}}
-	settings, err := common.Marshal(rootdto.ChannelOtherSettings{AdvancedCustom: config})
+	settings, err := common.Marshal(rootdto.ChannelOtherSettings{ChannelRouting: routingfixture.ProxyTable(config.Routes...)})
 	require.NoError(t, err)
 	baseURL := server.URL
 	channel := &model.Channel{BaseURL: &baseURL, Key: "sk-secret", OtherSettings: string(settings)}
@@ -80,7 +81,7 @@ func TestFetchAdvancedCustomManagementBodyUsesEnabledKeyAndHeaderOverrides(t *te
 			Type: dto.AdvancedCustomAuthTypeHeader, Name: "X-Route-Key", Value: "route-{api_key}",
 		}},
 	}}
-	settings, err := common.Marshal(rootdto.ChannelOtherSettings{AdvancedCustom: config})
+	settings, err := common.Marshal(rootdto.ChannelOtherSettings{ChannelRouting: routingfixture.ProxyTable(config.Routes...)})
 	require.NoError(t, err)
 	baseURL := server.URL
 	headerOverride := `{"X-Route-Key":"global-{api_key}","X-Static":"static-value","X-Client":"{client_header:X-Client}","Host":"models.example.test","*":""}`
@@ -133,7 +134,7 @@ func TestFetchAdvancedCustomManagementBodyRejectsDisabledMultiKeyChannel(t *test
 		IncomingPath: dto.AdvancedCustomModelListPath,
 		UpstreamPath: "/models",
 	}}}
-	settings, err := common.Marshal(rootdto.ChannelOtherSettings{AdvancedCustom: config})
+	settings, err := common.Marshal(rootdto.ChannelOtherSettings{ChannelRouting: routingfixture.ProxyTable(config.Routes...)})
 	require.NoError(t, err)
 	baseURL := "https://gateway.example"
 	channel := &model.Channel{
@@ -160,7 +161,7 @@ func TestFetchAdvancedCustomBalanceReturnsRawResponse(t *testing.T) {
 	config := &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{
 		{IncomingPath: dto.AdvancedCustomBalancePath, UpstreamPath: "/balance"},
 	}}
-	settings, err := common.Marshal(rootdto.ChannelOtherSettings{AdvancedCustom: config})
+	settings, err := common.Marshal(rootdto.ChannelOtherSettings{ChannelRouting: routingfixture.ProxyTable(config.Routes...)})
 	require.NoError(t, err)
 	baseURL := server.URL
 	channel := &model.Channel{BaseURL: &baseURL, Key: "sk-secret", OtherSettings: string(settings)}
@@ -182,7 +183,7 @@ func TestFetchAdvancedCustomBalanceAcceptsNegativeNumericResponse(t *testing.T) 
 		IncomingPath: dto.AdvancedCustomBalancePath,
 		UpstreamPath: "/balance",
 	}}}
-	settings, err := common.Marshal(rootdto.ChannelOtherSettings{AdvancedCustom: config})
+	settings, err := common.Marshal(rootdto.ChannelOtherSettings{ChannelRouting: routingfixture.ProxyTable(config.Routes...)})
 	require.NoError(t, err)
 	baseURL := server.URL
 	channel := &model.Channel{BaseURL: &baseURL, Key: "sk-secret", OtherSettings: string(settings)}
@@ -204,7 +205,7 @@ func TestFetchAdvancedCustomBalanceKeepsNonJSONResponse(t *testing.T) {
 		IncomingPath: dto.AdvancedCustomBalancePath,
 		UpstreamPath: "/balance",
 	}}}
-	settings, err := common.Marshal(rootdto.ChannelOtherSettings{AdvancedCustom: config})
+	settings, err := common.Marshal(rootdto.ChannelOtherSettings{ChannelRouting: routingfixture.ProxyTable(config.Routes...)})
 	require.NoError(t, err)
 	baseURL := server.URL
 	channel := &model.Channel{BaseURL: &baseURL, Key: "sk-secret", OtherSettings: string(settings)}

@@ -5,6 +5,17 @@ import { buildModelPriceChanges } from './price-change-review'
 const json = (value: Record<string, unknown>) => JSON.stringify(value, null, 2)
 
 describe('model price change review', () => {
+  test('also reviews explicit edits to inactive pricing fields', () => {
+    const base = { ModelPrice: json({ one: 1 }) }
+    const changes = buildModelPriceChanges(base, {
+      ...base,
+      ModelRatio: json({ one: 2 }),
+    })
+    assert.deepEqual(changes[0].lines, [
+      { label: 'ModelRatio', before: null, after: '2' },
+    ])
+  })
+
   test('lists changed models with the absolute prices before and after', () => {
     const changes = buildModelPriceChanges(
       {
@@ -78,6 +89,50 @@ describe('model price change review', () => {
           { label: 'Fixed price', before: '$0.02', after: null },
         ],
       },
+    ])
+  })
+
+  test('cache write labels are independent of the model name', () => {
+    const changes = buildModelPriceChanges(
+      {},
+      {
+        ModelRatio: json({ 'claude-x': 1, 'gpt-x': 1, 'qwen-x': 1 }),
+        CreateCacheRatio: json({ 'claude-x': 1.25, 'gpt-x': 1, 'qwen-x': 1 }),
+      }
+    )
+    const otherLabels = ['Billing Mode', 'Input price', 'Output price']
+    const cacheWriteLabel = (model: string) =>
+      changes
+        .find((change) => change.model === model)
+        ?.lines.find((line) => !otherLabels.includes(line.label))?.label
+    for (const name of ['claude-x', 'gpt-x', 'qwen-x']) {
+      assert.equal(cacheWriteLabel(name), 'Cache write price (5m/30m)')
+    }
+  })
+
+  test('one model keeps one cache label across the change', () => {
+    const before =
+      'v2:(tier("default", p * 3 + c * 15 + cc * 3.75)\n) / 1000000'
+    const after =
+      'v2:(tier("default", p * 3 + c * 15 + cc * 4 + cc1h * 6)\n) / 1000000'
+    const changes = buildModelPriceChanges(
+      {
+        BillingMode: json({ 'vendor-x': 'flat_price' }),
+        BillingExpr: json({ 'vendor-x': before }),
+      },
+      {
+        BillingMode: json({ 'vendor-x': 'flat_price' }),
+        BillingExpr: json({ 'vendor-x': after }),
+      }
+    )
+    assert.equal(changes.length, 1)
+    assert.deepEqual(changes[0].lines, [
+      {
+        label: 'Cache write price (5m/30m)',
+        before: '$3.75 / 1M',
+        after: '$4 / 1M',
+      },
+      { label: 'Cache write price (1h)', before: null, after: '$6 / 1M' },
     ])
   })
 })

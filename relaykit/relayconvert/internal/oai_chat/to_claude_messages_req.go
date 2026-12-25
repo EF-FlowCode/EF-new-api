@@ -36,7 +36,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		if kitutil.GetJsonType(tool.Function.Parameters) != "object" && tool.Type != "function" {
 			continue
 		}
-		inputSchema, _ := sharedclaude.FunctionParametersToInputSchema(tool.Function.Parameters)
+		inputSchema, _, _ := sharedclaude.FunctionParametersToInputSchema(tool.Function.Parameters)
 		claudeTools = append(claudeTools, &dto.Tool{
 			Name:        tool.Function.Name,
 			Description: tool.Function.Description,
@@ -176,7 +176,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 	if textRequest.ReasoningEffort != "" && reasoning.ClaudeRejectsSampling(claudeRequest.Model) {
 		switch effort := strings.ToLower(strings.TrimSpace(textRequest.ReasoningEffort)); effort {
 		case "minimal", "low", "medium", "high", "xhigh", "max":
-			setClaudeAdaptiveThinking(&claudeRequest, reasoning.ClaudeEffort(claudeRequest.Model, effort))
+			sharedclaude.SetAdaptiveThinking(&claudeRequest, reasoning.ClaudeEffort(claudeRequest.Model, effort))
 		}
 	} else if textRequest.ReasoningEffort != "" {
 		switch textRequest.ReasoningEffort {
@@ -211,7 +211,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 				effort = reasoning.ClaudeEffort(claudeRequest.Model, strings.ToLower(strings.TrimSpace(reasoningConfig.Effort)))
 			}
 			if budgetTokens > 0 || effort != "" {
-				setClaudeAdaptiveThinking(&claudeRequest, effort)
+				sharedclaude.SetAdaptiveThinking(&claudeRequest, effort)
 			}
 		} else if budgetTokens > 0 {
 			claudeRequest.Thinking = &dto.Thinking{
@@ -372,7 +372,7 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 					}
 					base64Data, mimeType, err := relaymedia.ResolveBase64Data(c, source, "formatting image for Claude")
 					if err != nil {
-						return nil, fmt.Errorf("get file data failed: %s", err.Error())
+						return nil, fmt.Errorf("get file data failed: %w", err)
 					}
 					claudeMediaMessage := dto.ClaudeMediaMessage{
 						Source: &dto.ClaudeMessageSource{
@@ -444,18 +444,6 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		return nil, sharedclaude.ErrMissingMaxTokens
 	}
 	return &claudeRequest, nil
-}
-
-// setClaudeAdaptiveThinking 给新一代 Claude 设置 adaptive 思考；effort 为空时不写
-// output_config，由上游按默认强度。这些模型拒绝非默认采样参数，一并清掉。
-func setClaudeAdaptiveThinking(claudeRequest *dto.ClaudeRequest, effort string) {
-	claudeRequest.Thinking = &dto.Thinking{Type: "adaptive", Display: "summarized"}
-	if effort != "" {
-		claudeRequest.OutputConfig = json.RawMessage(fmt.Sprintf(`{"effort":%q}`, effort))
-	}
-	claudeRequest.Temperature = nil
-	claudeRequest.TopP = nil
-	claudeRequest.TopK = nil
 }
 
 func parseClaudeStopSequences(stop any) []string {

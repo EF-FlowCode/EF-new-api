@@ -83,11 +83,12 @@ var auditRouteActions = map[string]string{
 	"PUT /api/deployments/:id":    "deployment.update",
 	"DELETE /api/deployments/:id": "deployment.delete",
 
-	"POST /api/log/refunds/:id/execute":  "usage_refund.execute",
-	"POST /api/invitation_code/":         "invitation_code.create",
-	"DELETE /api/invitation_code/:id":    "invitation_code.delete",
-	"PUT /api/ticket/admin/:id/status":   "ticket.status_update",
-	"POST /api/ticket/admin/:id/message": "ticket.reply",
+	"POST /api/log/refunds/:id/execute":          "usage_refund.execute",
+	"POST /api/invitation_code/":                 "invitation_code.create",
+	"DELETE /api/invitation_code/:id":            "invitation_code.delete",
+	"PUT /api/ticket/admin/:id/status":           "ticket.status_update",
+	"POST /api/ticket/admin/:id/message":         "ticket.reply",
+	"POST /api/ticket/admin/:id/invoice/deliver": "ticket.invoice_deliver",
 }
 
 // beginAdminAudit wraps the response writer for staff write requests before the

@@ -1,6 +1,7 @@
 package common
 
 import (
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -10,6 +11,54 @@ import (
 	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRegistrationDeliveryReusesCodeAndProtectsSuccessfulResends(t *testing.T) {
+	for _, backend := range []string{"memory", "redis"} {
+		t.Run(backend, func(t *testing.T) {
+			if backend == "redis" {
+				useVerificationRedis(t)
+			} else {
+				useVerificationMemory(t)
+			}
+			const key = "delivery-race@example.com"
+			defer DeleteKey(key, EmailVerificationPurpose)
+			fail := errors.New("delivery failed")
+			var code string
+			require.ErrorIs(t, DeliverRegistrationCode(key, func(s string) error {
+				code = s
+				return fail
+			}), fail)
+			requireVerification(t, key, code, EmailVerificationPurpose, false)
+			// The first sender completes last. The second has delivered the code.
+			require.ErrorIs(t, DeliverRegistrationCode(key, func(s string) error {
+				code = s
+				require.NoError(t, DeliverRegistrationCode(key, func(other string) error {
+					require.Equal(t, code, other)
+					return nil
+				}))
+				return fail
+			}), fail)
+			requireVerification(t, key, code, EmailVerificationPurpose, true)
+			require.ErrorIs(t, DeliverRegistrationCode(key, func(s string) error {
+				require.Equal(t, code, s)
+				return fail
+			}), fail)
+			requireVerification(t, key, code, EmailVerificationPurpose, true)
+			ok, err := ConsumeVerificationCodeWithKey(key, code, EmailVerificationPurpose)
+			require.NoError(t, err)
+			require.True(t, ok)
+			require.ErrorIs(t, DeliverRegistrationCode(key, func(s string) error {
+				code = s
+				require.ErrorIs(t, DeliverRegistrationCode(key, func(other string) error {
+					require.Equal(t, s, other)
+					return fail
+				}), fail)
+				return fail
+			}), fail)
+			requireVerification(t, key, code, EmailVerificationPurpose, false)
+		})
+	}
+}
 
 func useVerificationMemory(t *testing.T) {
 	t.Helper()

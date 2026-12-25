@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { isAccountPasswordLengthValid } from '@/lib/password-policy'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -13,6 +14,10 @@ import {
 } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
 import { PasswordInput } from '@/components/password-input'
+import {
+  PasswordConfirmationStatus,
+  PasswordStrength,
+} from '@/components/password-strength'
 import {
   SecureVerificationDialog,
   useSecureVerification,
@@ -63,8 +68,8 @@ export function ChangePasswordDialog({
       return
     }
 
-    if (formData.newPassword.length < 8) {
-      toast.error(t('Password must be at least 8 characters'))
+    if (!isAccountPasswordLengthValid(formData.newPassword)) {
+      toast.error(t('Password must be between 8 and 20 characters'))
       return
     }
 
@@ -113,15 +118,28 @@ export function ChangePasswordDialog({
     }
   }
 
+  const handleOpenChange = (next: boolean) => {
+    if (loading) return
+    // 取消或关闭后不保留已填的密码
+    if (!next) {
+      setFormData({
+        originalPassword: '',
+        newPassword: '',
+        confirmPassword: '',
+      })
+    }
+    onOpenChange(next)
+  }
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogContent className='sm:max-w-md'>
         <form onSubmit={handleSubmit}>
           <DialogHeader>
             <DialogTitle>{t('Change Password')}</DialogTitle>
             <DialogDescription>
               {t('Update your password for account:')}{' '}
-              <strong>{username}</strong>
+              <strong className='wrap-anywhere'>{username}</strong>
             </DialogDescription>
           </DialogHeader>
 
@@ -148,12 +166,13 @@ export function ChangePasswordDialog({
                 onChange={(e) => handleChange('newPassword', e.target.value)}
                 disabled={loading}
                 required
-                minLength={8}
                 autoComplete='new-password'
+                aria-describedby='change-password-strength'
               />
-              <p className='text-muted-foreground text-xs'>
-                {t('Must be at least 8 characters')}
-              </p>
+              <PasswordStrength
+                id='change-password-strength'
+                value={formData.newPassword}
+              />
             </div>
 
             <div className='space-y-2'>
@@ -169,6 +188,12 @@ export function ChangePasswordDialog({
                 disabled={loading}
                 required
                 autoComplete='new-password'
+                aria-describedby='change-password-confirmation-status'
+              />
+              <PasswordConfirmationStatus
+                id='change-password-confirmation-status'
+                password={formData.newPassword}
+                confirmation={formData.confirmPassword}
               />
             </div>
           </div>
@@ -177,7 +202,7 @@ export function ChangePasswordDialog({
             <Button
               type='button'
               variant='outline'
-              onClick={() => onOpenChange(false)}
+              onClick={() => handleOpenChange(false)}
               disabled={loading}
             >
               {t('Cancel')}

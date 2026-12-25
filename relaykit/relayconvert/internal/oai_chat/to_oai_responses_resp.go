@@ -195,6 +195,13 @@ func chatToolCallToResponsesOutput(toolCall dto.ToolCallRequest, responseID stri
 	if callID == "" {
 		callID = fmt.Sprintf("%s_call_%d", responseID, index)
 	}
+	if toolCall.Type == dto.CustomType {
+		custom, err := decodeCustomCall(toolCall.Custom)
+		if err != nil {
+			return dto.ResponsesOutput{}, err
+		}
+		return dto.ResponsesOutput{Type: responsesOutputTypeCustomToolCall, ID: callID, Status: status, CallId: callID, Name: custom.Name, Input: chatArgumentsRawMessage(custom.Input)}, nil
+	}
 	if toolCall.Type == "" || toolCall.Type == "function" {
 		if tools.IsCustomTool(toolCall.Function.Name) {
 			return dto.ResponsesOutput{

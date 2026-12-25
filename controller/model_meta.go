@@ -11,6 +11,8 @@ import (
 	"eflow.local/new-api/model"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // GetAllModelsMeta 获取模型列表（分页）
@@ -87,7 +89,7 @@ func CreateModelMeta(c *gin.Context) {
 		return
 	}
 	if m.ModelName == "" {
-		common.ApiErrorMsg(c, "模型名称不能为空")
+		common.ApiErrorT(c, "Model name cannot be empty")
 		return
 	}
 	// 名称冲突检查
@@ -95,11 +97,13 @@ func CreateModelMeta(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	} else if dup {
-		common.ApiErrorMsg(c, "模型名称已存在")
+		common.ApiErrorT(c, "Model name already exists")
 		return
 	}
 
-	if err := m.Insert(); err != nil {
+	m.Id = 0
+	m.DeletedAt = gorm.DeletedAt{}
+	if err := saveModelMeta(c.GetInt("id"), &m, "create"); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -117,13 +121,13 @@ func UpdateModelMeta(c *gin.Context) {
 		return
 	}
 	if m.Id == 0 {
-		common.ApiErrorMsg(c, "缺少模型 ID")
+		common.ApiErrorT(c, "Missing model ID")
 		return
 	}
 
 	if statusOnly {
 		// 只更新状态，防止误清空其他字段
-		if err := model.DB.Model(&model.Model{}).Where("id = ?", m.Id).Update("status", m.Status).Error; err != nil {
+		if err := saveModelMeta(c.GetInt("id"), &m, "status"); err != nil {
 			common.ApiError(c, err)
 			return
 		}
@@ -133,11 +137,11 @@ func UpdateModelMeta(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		} else if dup {
-			common.ApiErrorMsg(c, "模型名称已存在")
+			common.ApiErrorT(c, "Model name already exists")
 			return
 		}
 
-		if err := m.Update(); err != nil {
+		if err := saveModelMeta(c.GetInt("id"), &m, "update"); err != nil {
 			common.ApiError(c, err)
 			return
 		}
@@ -154,12 +158,49 @@ func DeleteModelMeta(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if err := model.DB.Delete(&model.Model{}, id).Error; err != nil {
+	if err := saveModelMeta(c.GetInt("id"), &model.Model{Id: id}, "delete"); err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	model.RefreshPricing()
 	common.ApiSuccess(c, nil)
+}
+
+func saveModelMeta(actorID int, m *model.Model, action string) error {
+	return model.DB.Transaction(func(tx *gorm.DB) error {
+		var before *model.Model
+		if action != "create" {
+			before = &model.Model{}
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(before, m.Id).Error; err != nil {
+				return err
+			}
+		}
+		switch action {
+		case "create":
+			if err := m.InsertTx(tx); err != nil {
+				return err
+			}
+		case "status":
+			if err := tx.Model(&model.Model{}).Where("id = ?", m.Id).Updates(map[string]any{"status": m.Status, "updated_time": common.GetTimestamp()}).Error; err != nil {
+				return err
+			}
+		case "delete":
+			if err := tx.Delete(&model.Model{}, m.Id).Error; err != nil {
+				return err
+			}
+			return model.RecordMetadataChange(tx, actorID, before, nil)
+		case "update":
+			if err := m.UpdateTx(tx); err != nil {
+				return err
+			}
+		}
+		var after model.Model
+		if err := tx.First(&after, m.Id).Error; err != nil {
+			return err
+		}
+		*m = after
+		return model.RecordMetadataChange(tx, actorID, before, &after)
+	})
 }
 
 // enrichModels 批量填充附加信息：端点、渠道、分组、计费类型，避免 N+1 查询

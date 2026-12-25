@@ -150,13 +150,46 @@ export async function exportUserLogs(
   }
 }
 
-// eflow: 离线导出——后台异步生成 ZIP 并发到邮箱，立即返回提示文案（非 blob）。
+// eflow: 离线导出——后台异步生成 ZIP，邮件里发下载链接，立即返回提示文案（非 blob）。
 export async function requestOfflineExport(
   query: URLSearchParams,
   admin = false
 ): Promise<{ success: boolean; message?: string }> {
   const res = await api.get(logExportPath(query, '-async', admin))
   return res.data
+}
+
+// eflow: 下载离线导出生成的 ZIP（邮件链接打开的下载页调用）。只有发起导出的账号能下；
+// 不存在 / 过期时后端回 JSON，抛出带后端 message 的 Error。
+export async function downloadOfflineExport(
+  id: string
+): Promise<{ blob: Blob; filename: string }> {
+  let res
+  try {
+    res = await api.get(`/api/log/export/download/${encodeURIComponent(id)}`, {
+      ...CALLER_HANDLED_REQUEST_CONFIG,
+      responseType: 'blob',
+      disableDuplicate: true,
+    } as never)
+  } catch (error) {
+    const message = axios.isAxiosError(error)
+      ? await readBlobErrorMessage(error.response?.data, true)
+      : undefined
+    throw message ? new Error(message) : error
+  }
+  const blob = res.data as Blob
+  const contentType = String(res.headers?.['content-type'] ?? blob.type ?? '')
+  if (contentType.includes('json') || blob.type.includes('json')) {
+    throw new Error(
+      (await readBlobErrorMessage(blob, true)) || 'Download failed'
+    )
+  }
+  const cd = (res.headers?.['content-disposition'] as string | undefined) || ''
+  const m = /filename="?([^"]+)"?/.exec(cd)
+  return {
+    blob,
+    filename: m ? decodeURIComponent(m[1]) : 'usage-logs.zip',
+  }
 }
 
 // ============================================================================

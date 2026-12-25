@@ -353,6 +353,7 @@ func FinalizeStreamResponse(c context.Context, info convmeta.Meta, state *Respon
 		if len(finalValues) == 0 {
 			continue
 		}
+		countGeminiStreamOutput(info, spec, finalValues)
 		current, currentUsage, err := executeResponseStreamSteps(c, info, state, finalValues, i+1)
 		if err != nil {
 			return nil, err
@@ -398,6 +399,8 @@ func (s *ResponseStreamState) SetUsage(usage *dto.Usage) {
 		case *ChatToResponsesStreamState:
 			typed.Usage = UsageFromChatUsage(usage)
 		case *ResponsesToChatStreamState:
+			typed.Usage = usage
+		case *oaichat.ChatToGeminiStreamState:
 			typed.Usage = usage
 		}
 	}
@@ -582,6 +585,7 @@ func executeResponseStreamSteps(c context.Context, info convmeta.Meta, state *Re
 				usage = stepUsage
 				state.rememberUsage(stepUsage)
 			}
+			countGeminiStreamOutput(info, spec, stepValues)
 			next = append(next, stepValues...)
 		}
 		current = next
@@ -599,10 +603,19 @@ func prepareResponseStreamInfo(info convmeta.Meta, spec ResponseConverterSpec) {
 	if spec.From != types.RelayFormatOpenAI {
 		return
 	}
-	if spec.To != types.RelayFormatClaude && spec.To != types.RelayFormatGemini {
+	if spec.To != types.RelayFormatClaude {
 		return
 	}
 	info.IncrSendResponseCount()
+}
+
+// countGeminiStreamOutput counts a chunk as sent only when it produced output.
+// Held tool-call fragments have not reached the client, so a stream that fails
+// before anything else was sent can still be retried and is not charged.
+func countGeminiStreamOutput(info convmeta.Meta, spec ResponseConverterSpec, values []any) {
+	if info != nil && len(values) > 0 && spec.From == types.RelayFormatOpenAI && spec.To == types.RelayFormatGemini {
+		info.IncrSendResponseCount()
+	}
 }
 
 func executeResponseStreamStep(c context.Context, info convmeta.Meta, spec ResponseConverterSpec, state any, response any) ([]any, *dto.Usage, error) {
@@ -958,6 +971,31 @@ func convertOAIChatStreamResponseToGeminiChat(_ context.Context, info convmeta.M
 		return nil, nil, err
 	}
 	return StreamResponseOpenAI2Gemini(chatResponse, info), canonicalUsageFromResponse(chatResponse), nil
+}
+
+func newOAIChatToGeminiChatStreamState(ResponseStreamOptions) any {
+	return oaichat.NewChatToGeminiStreamState()
+}
+
+func convertOAIChatStreamResponseChunkToGeminiChat(_ context.Context, info convmeta.Meta, response any, state any) ([]any, *dto.Usage, error) {
+	chatResponse, err := asOAIChatStreamResponse(response)
+	if err != nil {
+		return nil, nil, err
+	}
+	streamState, ok := state.(*oaichat.ChatToGeminiStreamState)
+	if !ok || streamState == nil {
+		return nil, nil, errors.New("OAI chat to Gemini chat stream state is required")
+	}
+	return streamValuesFromAny(streamState.ConvertChunk(chatResponse, info)), canonicalUsageFromResponse(chatResponse), nil
+}
+
+func finalizeOAIChatStreamResponseToGeminiChat(_ context.Context, info convmeta.Meta, state any) ([]any, *dto.Usage, error) {
+	streamState, ok := state.(*oaichat.ChatToGeminiStreamState)
+	if !ok || streamState == nil {
+		return nil, nil, errors.New("OAI chat to Gemini chat stream state is required")
+	}
+	response, err := streamState.Finalize(info)
+	return streamValuesFromAny(response), nil, err
 }
 
 func convertClaudeMessagesResponseToOAIChat(_ context.Context, _ convmeta.Meta, response any) (any, *dto.Usage, error) {

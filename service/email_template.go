@@ -7,6 +7,7 @@ import (
 
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
+	"eflow.local/new-api/model"
 )
 
 // GetEmailTemplate 读取保存的自定义主题/正文；若 OptionMap 中对应 key 为空，回落到 spec 默认值。
@@ -112,10 +113,10 @@ func PreviewEmailTemplate(key, subject, body string) (renderedSubject, renderedB
 		}
 	}
 	if err := constant.ValidateEmailTemplateField(spec, "subject", subject); err != nil {
-		return "", "", err
+		return "", "", model.EmailTemplateMessage(err)
 	}
 	if err := constant.ValidateEmailTemplateField(spec, "body", body); err != nil {
-		return "", "", err
+		return "", "", model.EmailTemplateMessage(err)
 	}
 
 	vars := sampleVarsFromSpec(spec)

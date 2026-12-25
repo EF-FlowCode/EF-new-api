@@ -5,12 +5,23 @@ import {
   BILLING_PRICING_VARS,
   parseFlatTokenBillingExpr,
   parseTiersFromExpr,
+  parseWeekdayPricing,
   splitBillingExprAndRequestRules,
   tryParseRequestRuleExpr,
   type BillingVar,
   type ParsedTier,
 } from './billing-expr'
-import { getTimePricingSummary, type TimePricingSummary } from './time-pricing'
+import {
+  getTimePricingSummary,
+  getZonedTimeParts,
+  type TimePricingSummary,
+} from './time-pricing'
+
+export type WeekdaySchedule = NonNullable<
+  ReturnType<typeof parseWeekdayPricing>
+> & {
+  activeIndex: number
+}
 
 export type DynamicPriceOptions = {
   selectedGroup?: string
@@ -51,6 +62,7 @@ export type DynamicPricingSummary = {
   tierRows: DynamicTierPriceRow[]
   priceFields: DynamicPriceEntry[]
   timePricing: TimePricingSummary | null
+  schedule: WeekdaySchedule | null
   currentEffectiveMultiplier: number
   effectiveEntries: DynamicPriceEntry[]
 }
@@ -129,12 +141,39 @@ export function formatDynamicUnitPrice(
   })
 }
 
-export function getDynamicPricingTiers(model: PricingModel): ParsedTier[] {
+function getStandardTiers(model: PricingModel): ParsedTier[] {
   if (!isDynamicPricingModel(model)) return []
   const { billingExpr } = splitBillingExprAndRequestRules(
     model.billing_expr || ''
   )
+  // A partial match would lose the time conditions and any outer multiplier.
+  if (/\bweekday\s*\(/.test(billingExpr) && billingExpr.includes('?')) return []
   return parseTiersFromExpr(billingExpr)
+}
+
+export function getDynamicPricingTiers(model: PricingModel): ParsedTier[] {
+  if (!isDynamicPricingModel(model)) return []
+  const parsed = parseWeekdayPricing(model.billing_expr || '')
+  return parsed ? [parsed.tier] : getStandardTiers(model)
+}
+
+export function scheduleRows(
+  schedule: WeekdaySchedule,
+  options: DynamicPriceOptions
+) {
+  return [...schedule.periods, null].map((period, index) => {
+    const multiplier = period?.multiplier ?? 1
+    return {
+      period,
+      multiplier,
+      label: period ? schedule.peakLabel : schedule.tier.label,
+      active: index === schedule.activeIndex,
+      entries: getDynamicPriceEntries(schedule.tier, {
+        ...options,
+        groupRatioMultiplier: (options.groupRatioMultiplier ?? 1) * multiplier,
+      }),
+    }
+  })
 }
 
 export function hasDynamicRequestRules(model: PricingModel): boolean {
@@ -156,12 +195,13 @@ export function getDynamicPriceEntries(
     const value = Number(tier[variable.field])
     if (!Number.isFinite(value) || value <= 0) return []
 
+    const { label, shortLabel } = variable
     return [
       {
         key: variable.key,
         field: variable.field,
-        label: variable.label,
-        shortLabel: variable.shortLabel,
+        label,
+        shortLabel,
         value,
         formatted: formatDynamicUnitPrice(value, options),
         variable,
@@ -181,12 +221,42 @@ export function getDynamicPricingSummary(
 ): DynamicPricingSummary | null {
   if (!isDynamicPricingModel(model)) return null
 
-  const tiers = getDynamicPricingTiers(model)
+  const parsed = parseWeekdayPricing(model.billing_expr || '')
+  let schedule: WeekdaySchedule | null = null
+  if (parsed) {
+    const local = getZonedTimeParts(options.now ?? new Date(), parsed.timezone)
+    if (local) {
+      const match = parsed.periods.findIndex(
+        ({ startHour, endHour }) =>
+          local.weekday >= 1 &&
+          local.weekday <= 5 &&
+          local.hour >= startHour &&
+          local.hour < endHour
+      )
+      schedule = {
+        ...parsed,
+        activeIndex: match < 0 ? parsed.periods.length : match,
+      }
+    }
+  }
+  const active = schedule?.periods[schedule.activeIndex]
+  const tiers = schedule
+    ? [
+        {
+          ...schedule.tier,
+          label: active ? schedule.peakLabel : schedule.tier.label,
+        },
+      ]
+    : getStandardTiers(model)
   const tier = tiers[0] || null
-  const timePricing = getTimePricingSummary(
-    model.billing_expr || '',
-    options.now
-  )
+  const timePricing = schedule
+    ? {
+        periods: schedule.periods,
+        currentMultiplier: active?.multiplier ?? 1,
+        timezones: [schedule.timezone],
+        ruleCount: 1,
+      }
+    : getTimePricingSummary(model.billing_expr || '', options.now)
   const currentMultiplier = timePricing?.currentMultiplier ?? 1
   const currentEffectiveMultiplier =
     (options.groupRatioMultiplier ?? 1) * currentMultiplier
@@ -217,15 +287,16 @@ export function getDynamicPricingSummary(
     isSpecialExpression: rawExpression.trim().length > 0 && tiers.length === 0,
     rawExpression,
     entries,
-    primaryEntries: entries.filter((entry) =>
+    primaryEntries: effectiveEntries.filter((entry) =>
       PRIMARY_DYNAMIC_FIELDS.has(entry.field)
     ),
-    secondaryEntries: entries.filter(
+    secondaryEntries: effectiveEntries.filter(
       (entry) => !PRIMARY_DYNAMIC_FIELDS.has(entry.field)
     ),
     tierRows,
     priceFields,
     timePricing,
+    schedule,
     currentEffectiveMultiplier,
     effectiveEntries,
   }

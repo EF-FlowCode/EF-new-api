@@ -1,9 +1,10 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useParams, useNavigate, useSearch } from '@tanstack/react-router'
 import { ArrowLeft } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { ModelIcon } from '@/lib/model-icon'
 import { cn } from '@/lib/utils'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Markdown } from '@/components/ui/markdown'
 import {
@@ -36,6 +37,10 @@ import {
   getDynamicPricingSummary,
   getDynamicPricingTiers,
   isDynamicPricingModel,
+  scheduleRows,
+  type DynamicPriceOptions,
+  type DynamicPricingSummary,
+  type WeekdaySchedule,
 } from '../lib/dynamic-price'
 import { parseTags } from '../lib/filters'
 import {
@@ -43,6 +48,7 @@ import {
   hasKnowledgeBatchPrice,
   isFlatTokenPriceModel,
 } from '../lib/flat-token-price'
+import { formatGroupLabel, formatGroupRatio } from '../lib/group-display'
 import {
   DEFAULT_PRICING_ENDPOINT,
   getAvailableGroups,
@@ -56,6 +62,7 @@ import {
   formatGroupPrice,
   formatFixedPrice,
   formatAudioSecondPrice,
+  getEffectivePricingGroup,
 } from '../lib/price'
 import {
   getTaskPriceRows,
@@ -200,7 +207,65 @@ function ModelHeader(props: { model: PricingModel }) {
   )
 }
 
+function ScheduleTable({
+  schedule,
+  options,
+}: {
+  schedule: WeekdaySchedule
+  options: DynamicPriceOptions
+}) {
+  const { t } = useTranslation()
+  const rows = scheduleRows(schedule, options)
+  const hour = (value: number) => String(value).padStart(2, '0') + ':00'
+  return (
+    <Table className='text-xs'>
+      <TableHeader>
+        <TableRow>
+          <TableHead>{t('Time-based pricing')}</TableHead>
+          <TableHead>{t('Multiplier')}</TableHead>
+          {rows[0].entries.map((entry) => (
+            <TableHead key={entry.key} className='text-right'>
+              {t(entry.shortLabel)}
+            </TableHead>
+          ))}
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {rows.map(({ period, active, label, entries, multiplier }, index) => (
+          <TableRow
+            key={index}
+            aria-current={active ? 'time' : undefined}
+            className={cn(active && 'bg-primary/5 font-medium')}
+          >
+            <TableCell>
+              <div className='flex items-center gap-2'>
+                {period ? t('Monday to Friday') : t('All other times')}
+                {active && <Badge>{t('Current')}</Badge>}
+              </div>
+              <div className='text-muted-foreground mt-1 tabular-nums'>
+                {period &&
+                  `${hour(period.startHour)}–${hour(period.endHour)} · `}
+                {label}
+              </div>
+            </TableCell>
+            <TableCell className='tabular-nums'>{multiplier}×</TableCell>
+            {entries.map((entry) => (
+              <TableCell
+                className='text-right font-mono tabular-nums'
+                key={entry.key}
+              >
+                {entry.formatted}
+              </TableCell>
+            ))}
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  )
+}
+
 function PriceSection(props: {
+  dynamicSummary: DynamicPricingSummary | null
   selectedGroup?: string
   model: PricingModel
   priceRate: number
@@ -220,29 +285,29 @@ function PriceSection(props: {
   const isTokenBased = isTokenBasedModel(model)
   // eflow: 按音频秒数计费（阿里 ASR）——结算走 ratio，详情展示「¥X/秒」。
   const isAudioSeconds = model.billing_mode === 'audio_seconds'
+  const groupRatioMultiplier = selectedGroup
+    ? (model.group_ratio?.[selectedGroup] ?? 1)
+    : 1
+  const title = selectedGroup
+    ? t('Price for {{group}}', { group: formatGroupLabel(selectedGroup) })
+    : t('Base Price')
   const dimensionalSummary = getDimensionalPricingSummary(model, {
     showRechargePrice,
     priceRate,
     usdExchangeRate,
-    groupRatioMultiplier: 1,
+    groupRatioMultiplier,
   })
   const tokenUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
-  const baseGroupKey = '_base'
-  const baseGroupRatioMap = { [baseGroupKey]: 1 }
-  const dynamicSummary = getDynamicPricingSummary(model, {
-    tokenUnit,
-    showRechargePrice,
-    priceRate,
-    usdExchangeRate,
-    groupRatioMultiplier: 1,
-  })
+  const baseGroupKey = selectedGroup ?? '_base'
+  const baseGroupRatioMap = { [baseGroupKey]: groupRatioMultiplier }
+  const { dynamicSummary } = props
   const flatPriceEntries = getFlatTokenPriceEntries(model, {
     selectedGroup,
     tokenUnit,
     showRechargePrice,
     priceRate,
     usdExchangeRate,
-    groupRatioMultiplier: 1,
+    groupRatioMultiplier,
   })
 
   const primaryPriceTypes: { label: string; type: PriceType }[] = [
@@ -287,13 +352,14 @@ function PriceSection(props: {
     showRechargePrice,
     priceRate,
     usdExchangeRate,
-    groupRatioMultiplier: 1,
+    groupRatioMultiplier,
   })
   if (taskPriceRows.length > 0) {
     const perSecond = taskPriceRows.some((row) => row.unit === 'second')
+    const perCallUnit = model.task_unit_pricing?.unit === 'call'
     return (
       <section className='border-b py-4'>
-        <SectionTitle>{t('Base Price')}</SectionTitle>
+        <SectionTitle>{title}</SectionTitle>
         <div className='overflow-hidden rounded-lg border'>
           {taskPriceRows.map((row, index) => (
             <div
@@ -313,15 +379,17 @@ function PriceSection(props: {
             </div>
           ))}
         </div>
-        <p className='text-muted-foreground mt-2 text-xs'>
-          {perSecond
-            ? t(
-                'Charged by requested seconds × the per-second price of the resolution.'
-              )
-            : t(
-                'Charged per task by the requested usage; each line is an example request.'
-              )}
-        </p>
+        {!perCallUnit && (
+          <p className='text-muted-foreground mt-2 text-xs'>
+            {perSecond
+              ? t(
+                  'Charged by requested seconds × the per-second price of the resolution.'
+                )
+              : t(
+                  'Charged per task by the requested usage; each line is an example request.'
+                )}
+          </p>
+        )}
       </section>
     )
   }
@@ -329,7 +397,7 @@ function PriceSection(props: {
   if (dimensionalSummary) {
     return (
       <section className='border-b py-4'>
-        <SectionTitle>{t('Base Price')}</SectionTitle>
+        <SectionTitle>{title}</SectionTitle>
         <div className='overflow-hidden rounded-lg border'>
           {dimensionalSummary.rows.map((row, index) => (
             <div
@@ -376,7 +444,7 @@ function PriceSection(props: {
     if (dynamicSummary.isSpecialExpression) {
       return (
         <section className='border-b py-4'>
-          <SectionTitle>{t('Base Price')}</SectionTitle>
+          <SectionTitle>{title}</SectionTitle>
           <div className='rounded-lg border border-amber-200/70 bg-amber-50/70 p-3 dark:border-amber-500/20 dark:bg-amber-500/10'>
             <div className='text-sm font-medium text-amber-800 dark:text-amber-200'>
               {t('Special billing expression')}
@@ -399,7 +467,17 @@ function PriceSection(props: {
 
     return (
       <section className='border-b py-4'>
-        <SectionTitle>{t('Base Price')}</SectionTitle>
+        <div className='flex flex-wrap items-baseline justify-between gap-x-3'>
+          <SectionTitle>{title}</SectionTitle>
+          {dynamicSummary.schedule && (
+            <Badge variant='secondary' className='mb-2'>
+              {dynamicSummary.tier?.label} ·{' '}
+              {t('Current {{multiplier}}x', {
+                multiplier: dynamicSummary.timePricing?.currentMultiplier,
+              })}
+            </Badge>
+          )}
+        </div>
         {dynamicSummary.primaryEntries.length > 0 ? (
           <div className='grid grid-cols-2 gap-2'>
             {dynamicSummary.primaryEntries.map((entry) => (
@@ -476,7 +554,7 @@ function PriceSection(props: {
     )
     return (
       <section className='border-b py-4'>
-        <SectionTitle>{t('Base Price')}</SectionTitle>
+        <SectionTitle>{title}</SectionTitle>
         {model.knowledge?.multimodal && (
           <p className='text-muted-foreground mb-3 text-xs'>
             {t(
@@ -540,7 +618,7 @@ function PriceSection(props: {
   if (isAudioSeconds) {
     return (
       <section className='border-b py-4'>
-        <SectionTitle>{t('Base Price')}</SectionTitle>
+        <SectionTitle>{title}</SectionTitle>
         <div className='flex items-baseline justify-between'>
           <span className='text-muted-foreground text-sm'>{t('Input')}</span>
           <span className='text-foreground font-mono text-sm font-semibold tabular-nums'>
@@ -548,7 +626,8 @@ function PriceSection(props: {
               model,
               showRechargePrice,
               priceRate,
-              usdExchangeRate
+              usdExchangeRate,
+              selectedGroup
             )}
             <span className='text-muted-foreground/40 ml-1 text-xs font-normal'>
               /秒
@@ -565,7 +644,7 @@ function PriceSection(props: {
   if (!isTokenBased) {
     return (
       <section className='border-b py-4'>
-        <SectionTitle>{t('Base Price')}</SectionTitle>
+        <SectionTitle>{title}</SectionTitle>
         <div className='flex items-baseline justify-between'>
           <span className='text-muted-foreground text-sm'>
             {t('Per request')}
@@ -606,7 +685,7 @@ function PriceSection(props: {
 
   return (
     <section className='border-b py-4'>
-      <SectionTitle>{t('Base Price')}</SectionTitle>
+      <SectionTitle>{title}</SectionTitle>
       <div className='grid grid-cols-2 gap-2'>
         {primaryPriceTypes.map((item) => (
           <div key={item.type} className='bg-muted/20 rounded-lg border p-3'>
@@ -772,6 +851,7 @@ function AutoGroupChain(props: { model: PricingModel; autoGroups: string[] }) {
 }
 
 function GroupPricingSection(props: {
+  schedule?: WeekdaySchedule | null
   model: PricingModel
   groupRatio: Record<string, number>
   usableGroup: Record<string, string>
@@ -866,7 +946,8 @@ function GroupPricingSection(props: {
                           : t('Example request')}
                       </TableHead>
                       <TableHead className={`${thClass} text-right`}>
-                        {isTaskUnitPriced(model)
+                        {isTaskUnitPriced(model) &&
+                        model.task_unit_pricing?.unit !== 'call'
                           ? t('Per second')
                           : t('Price per task')}
                       </TableHead>
@@ -1067,56 +1148,71 @@ function GroupPricingSection(props: {
                     {ratio}x
                   </span>
                 </div>
-                <div className='overflow-x-auto'>
-                  <Table className='text-sm'>
-                    <TableHeader>
-                      <TableRow className='hover:bg-transparent'>
-                        <TableHead className={thClass}>{t('Tier')}</TableHead>
-                        {priceFields.map((entry) => (
-                          <TableHead
-                            key={entry.field}
-                            className={`${thClass} text-right`}
-                          >
-                            {t(entry.shortLabel)}
-                          </TableHead>
-                        ))}
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {dynamicTiers.map((tier, tierIndex) => {
-                        const entries = getDynamicPriceEntries(tier, {
-                          tokenUnit,
-                          showRechargePrice,
-                          priceRate,
-                          usdExchangeRate,
-                          groupRatioMultiplier: ratio,
-                        })
-                        const entryMap = new Map(
-                          entries.map((entry) => [entry.field, entry])
-                        )
+                {props.schedule ? (
+                  <ScheduleTable
+                    schedule={props.schedule}
+                    options={{
+                      tokenUnit,
+                      showRechargePrice,
+                      priceRate,
+                      usdExchangeRate,
+                      groupRatioMultiplier: ratio,
+                    }}
+                  />
+                ) : (
+                  <div className='overflow-x-auto'>
+                    <Table className='text-sm'>
+                      <TableHeader>
+                        <TableRow className='hover:bg-transparent'>
+                          <TableHead className={thClass}>{t('Tier')}</TableHead>
+                          {priceFields.map((entry) => (
+                            <TableHead
+                              key={entry.field}
+                              className={`${thClass} text-right`}
+                            >
+                              {t(entry.shortLabel)}
+                            </TableHead>
+                          ))}
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {dynamicTiers.map((tier, tierIndex) => {
+                          const entries = getDynamicPriceEntries(tier, {
+                            tokenUnit,
+                            showRechargePrice,
+                            priceRate,
+                            usdExchangeRate,
+                            groupRatioMultiplier: ratio,
+                          })
+                          const entryMap = new Map(
+                            entries.map((entry) => [entry.field, entry])
+                          )
 
-                        return (
-                          <TableRow key={`${group}-${tier.label || tierIndex}`}>
-                            <TableCell className='text-muted-foreground py-2.5 text-xs'>
-                              {tier.label || t('Default')}
-                            </TableCell>
-                            {priceFields.map((fieldEntry) => {
-                              const entry = entryMap.get(fieldEntry.field)
-                              return (
-                                <TableCell
-                                  key={fieldEntry.field}
-                                  className='py-2.5 text-right font-mono'
-                                >
-                                  {entry?.formatted ?? '-'}
-                                </TableCell>
-                              )
-                            })}
-                          </TableRow>
-                        )
-                      })}
-                    </TableBody>
-                  </Table>
-                </div>
+                          return (
+                            <TableRow
+                              key={`${group}-${tier.label || tierIndex}`}
+                            >
+                              <TableCell className='text-muted-foreground py-2.5 text-xs'>
+                                {tier.label || t('Default')}
+                              </TableCell>
+                              {priceFields.map((fieldEntry) => {
+                                const entry = entryMap.get(fieldEntry.field)
+                                return (
+                                  <TableCell
+                                    key={fieldEntry.field}
+                                    className='py-2.5 text-right font-mono'
+                                  >
+                                    {entry?.formatted ?? '-'}
+                                  </TableCell>
+                                )
+                              })}
+                            </TableRow>
+                          )
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
+                )}
               </div>
             )
           })}
@@ -1270,17 +1366,74 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
     usdExchangeRate,
     tokenUnit,
     showRechargePrice = false,
-    selectedGroup,
+    selectedGroup: requestedGroup,
     groupEndpointOverrides,
   } = props
+  const groups = getAvailableGroups(model, usableGroup)
+  const [choice, setChoice] = useState<{
+    model: string
+    group: string
+    initial?: string
+  }>()
+  const preferred =
+    choice &&
+    choice.model === model.model_name &&
+    choice.initial === requestedGroup
+      ? choice.group
+      : requestedGroup
+  const selectedGroup = getEffectivePricingGroup(
+    { ...model, enable_groups: groups, group_ratio: groupRatio },
+    preferred
+  )
+  const [now, setNow] = useState(() => new Date())
+  const dynamic = isDynamicPricingModel(model)
+  useEffect(() => {
+    if (!dynamic) return
+    const timer = window.setInterval(() => setNow(new Date()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [dynamic])
+  const options = {
+    tokenUnit,
+    showRechargePrice,
+    priceRate,
+    usdExchangeRate,
+    now,
+    groupRatioMultiplier: selectedGroup ? (groupRatio[selectedGroup] ?? 1) : 1,
+  }
+  const summary = getDynamicPricingSummary(model, options)
+  const schedule = summary?.schedule
 
   return (
     <>
       <ModelHeader model={model} />
 
+      {selectedGroup && groups.length > 1 && (
+        <label className='flex flex-wrap items-center justify-between gap-2 pt-4 text-sm font-medium'>
+          <span>{t('Compare group prices')}</span>
+          <select
+            className='border-input bg-background max-w-full truncate rounded-md border px-3 py-2 text-sm'
+            value={selectedGroup}
+            onChange={(e) =>
+              setChoice({
+                model: model.model_name,
+                group: e.target.value,
+                initial: requestedGroup,
+              })
+            }
+          >
+            {groups.map((group) => (
+              <option key={group} value={group}>
+                {formatGroupLabel(group)} ·{' '}
+                {formatGroupRatio(groupRatio[group] ?? 1)}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <PriceSection
+        dynamicSummary={summary}
         selectedGroup={selectedGroup}
-        model={model}
+        model={{ ...model, group_ratio: groupRatio }}
         priceRate={priceRate}
         usdExchangeRate={usdExchangeRate}
         tokenUnit={tokenUnit}
@@ -1294,13 +1447,28 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
         groupEndpointOverrides={groupEndpointOverrides}
       />
 
-      {isDynamicPricingModel(model) && model.billing_expr && (
-        <div className='border-b'>
-          <DynamicPricingBreakdown billingExpr={model.billing_expr} />
-        </div>
+      {schedule ? (
+        <section className='border-b py-4'>
+          <SectionTitle>
+            {t('Time-based pricing')} · {schedule.timezone} ·{' '}
+            {tokenUnit === 'K' ? '1K' : '1M'} Token
+          </SectionTitle>
+          <ScheduleTable schedule={schedule} options={options} />
+        </section>
+      ) : (
+        dynamic &&
+        model.billing_expr &&
+        !(
+          summary?.isSpecialExpression && model.billing_expr.includes('weekday')
+        ) && (
+          <div className='border-b'>
+            <DynamicPricingBreakdown billingExpr={model.billing_expr} />
+          </div>
+        )
       )}
 
       <GroupPricingSection
+        schedule={schedule}
         model={model}
         groupRatio={groupRatio}
         usableGroup={usableGroup}

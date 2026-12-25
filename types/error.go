@@ -86,15 +86,16 @@ const (
 )
 
 type NewAPIError struct {
-	Err            error
-	RelayError     any
-	skipRetry      bool
-	forceRetry     bool
-	recordErrorLog *bool
-	errorType      ErrorType
-	errorCode      ErrorCode
-	StatusCode     int
-	Metadata       json.RawMessage
+	Err             error
+	RelayError      any
+	skipRetry       bool
+	forceRetry      bool
+	recordErrorLog  *bool
+	publicRequestID string
+	errorType       ErrorType
+	errorCode       ErrorCode
+	StatusCode      int
+	Metadata        json.RawMessage
 }
 
 // Unwrap enables errors.Is / errors.As to work with NewAPIError by exposing the underlying error.
@@ -151,11 +152,7 @@ func (e *NewAPIError) MaskSensitiveError() string {
 	if e.Err == nil {
 		return string(e.errorCode)
 	}
-	errStr := e.Err.Error()
-	if e.errorCode == ErrorCodeCountTokenFailed {
-		return errStr
-	}
-	return common.MaskSensitiveInfo(errStr)
+	return e.projection().MaskSensitiveError()
 }
 
 func (e *NewAPIError) MaskSensitiveErrorWithStatusCode() string {
@@ -230,66 +227,22 @@ func (e *NewAPIError) IsForceRetry() bool {
 	return e.forceRetry
 }
 
+func (e *NewAPIError) ForClient(requestID string) *NewAPIError {
+	copy := *e
+	copy.publicRequestID = requestID
+	return &copy
+}
+
+func (e *NewAPIError) projection() *relaytypes.NewAPIError {
+	return relaytypes.ErrorProjection(e.Err, e.RelayError, relaytypes.ErrorType(e.errorType), relaytypes.ErrorCode(e.errorCode), e.Metadata, e.publicRequestID)
+}
+
 func (e *NewAPIError) ToOpenAIError() OpenAIError {
-	var result OpenAIError
-	switch e.errorType {
-	case ErrorTypeOpenAIError:
-		if openAIError, ok := e.RelayError.(OpenAIError); ok {
-			result = openAIError
-		}
-	case ErrorTypeClaudeError:
-		if claudeError, ok := e.RelayError.(ClaudeError); ok {
-			result = OpenAIError{
-				Message: e.Error(),
-				Type:    claudeError.Type,
-				Param:   "",
-				Code:    e.errorCode,
-			}
-		}
-	default:
-		result = OpenAIError{
-			Message: e.Error(),
-			Type:    string(e.errorType),
-			Param:   "",
-			Code:    e.errorCode,
-		}
-	}
-	if e.errorCode != ErrorCodeCountTokenFailed {
-		result.Message = common.MaskSensitiveInfo(result.Message)
-	}
-	if result.Message == "" {
-		result.Message = string(e.errorType)
-	}
-	return result
+	return e.projection().ToOpenAIError()
 }
 
 func (e *NewAPIError) ToClaudeError() ClaudeError {
-	var result ClaudeError
-	switch e.errorType {
-	case ErrorTypeOpenAIError:
-		if openAIError, ok := e.RelayError.(OpenAIError); ok {
-			result = ClaudeError{
-				Message: e.Error(),
-				Type:    fmt.Sprintf("%v", openAIError.Code),
-			}
-		}
-	case ErrorTypeClaudeError:
-		if claudeError, ok := e.RelayError.(ClaudeError); ok {
-			result = claudeError
-		}
-	default:
-		result = ClaudeError{
-			Message: e.Error(),
-			Type:    string(e.errorType),
-		}
-	}
-	if e.errorCode != ErrorCodeCountTokenFailed {
-		result.Message = common.MaskSensitiveInfo(result.Message)
-	}
-	if result.Message == "" {
-		result.Message = string(e.errorType)
-	}
-	return result
+	return e.projection().ToClaudeError()
 }
 
 type NewAPIErrorOptions func(*NewAPIError)

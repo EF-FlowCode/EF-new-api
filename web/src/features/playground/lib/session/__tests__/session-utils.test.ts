@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { DEFAULT_SESSION_TITLE } from '../../../constants'
+import { DEFAULT_SESSION_TITLE, MAX_SESSIONS } from '../../../constants'
 import type { Message } from '../../../types'
+import {
+  appendUserMessagePair,
+  createRegeneratedMessages,
+  removeMessageByKey,
+  switchMessageVersionByKey,
+} from '../../message/conversation-message-utils'
+import {
+  applyStreamingChunk,
+  completeAssistantMessage,
+} from '../../message/message-streaming-utils'
 import { buildChatCompletionPayload } from '../../streaming/payload-builder'
 import {
   addSession,
+  addSessionWithLimit,
   createSessionStore,
   deriveSessionTitle,
   getActiveSession,
@@ -72,6 +83,127 @@ describe('playground sessions', () => {
     assert.ok(sessionMatchesQuery(session, 'rolling'))
     assert.ok(sessionMatchesQuery(session, ''))
     assert.ok(!sessionMatchesQuery(session, 'mysql'))
+  })
+
+  test('a new session over the limit removes only the least recently updated one', () => {
+    const sessions = Array.from({ length: MAX_SESSIONS }, (_, index) => ({
+      id: `s${index}`,
+      title: `Chat ${index}`,
+      createdAt: index,
+      updatedAt: 1000 + index,
+      messages: [userMessage(`u${index}`, 'hi')],
+    }))
+    const full = { sessions, activeId: 's0' }
+
+    const { store, evicted } = addSessionWithLimit(full)
+    assert.equal(store.sessions.length, MAX_SESSIONS)
+    assert.equal(evicted?.id, 's0')
+    assert.ok(!store.sessions.some((session) => session.id === 's0'))
+    assert.equal(getActiveSession(store)?.messages.length, 0)
+
+    // Below the limit nothing is removed; an empty active session is reused.
+    const roomy = { sessions: sessions.slice(0, 3), activeId: 's1' }
+    assert.equal(addSessionWithLimit(roomy).evicted, null)
+    assert.equal(addSessionWithLimit(roomy).store.sessions.length, 4)
+    const reused = addSessionWithLimit(store)
+    assert.equal(reused.store, store)
+    assert.equal(reused.evicted, null)
+
+    // Over the limit (history kept from before the limit): still one at a time.
+    const overfull = {
+      sessions: [
+        ...sessions,
+        ...sessions.map((session) => ({
+          ...session,
+          id: `x${session.id}`,
+          updatedAt: session.updatedAt + 5000,
+        })),
+      ],
+      activeId: 'xs0',
+    }
+    const trimmed = addSessionWithLimit(overfull)
+    assert.equal(trimmed.store.sessions.length, overfull.sessions.length)
+    assert.equal(trimmed.evicted?.id, 's0')
+  })
+})
+
+describe('sidebar order (updatedAt)', () => {
+  function answered(): Message[] {
+    return [
+      userMessage('u1', 'Question'),
+      {
+        key: 'a1',
+        from: 'assistant',
+        status: 'complete',
+        versions: [
+          { id: 'v1', content: 'First' },
+          { id: 'v2', content: 'Second' },
+        ],
+      },
+    ]
+  }
+
+  function storeAt(messages: Message[], updatedAt: number) {
+    const store = createSessionStore(messages)
+    return {
+      ...store,
+      sessions: store.sessions.map((session) => ({ ...session, updatedAt })),
+    }
+  }
+
+  const updatedAt = (store: ReturnType<typeof storeAt>) =>
+    getActiveSession(store)!.updatedAt
+
+  test('browsing and tidying do not move a session to the top', () => {
+    const store = storeAt(answered(), 100)
+
+    const switched = updateActiveSessionMessages(
+      store,
+      switchMessageVersionByKey(answered(), 'a1', 0),
+      999
+    )
+    assert.equal(updatedAt(switched), 100)
+
+    const deleted = updateActiveSessionMessages(
+      store,
+      removeMessageByKey(answered(), 'a1'),
+      999
+    )
+    assert.equal(updatedAt(deleted), 100)
+
+    assert.equal(updatedAt(updateActiveSessionMessages(store, [], 999)), 100)
+    assert.equal(updatedAt(setActiveSystemPrompt(store, 'Be brief')), 100)
+    assert.equal(updatedAt(renameSession(store, store.activeId, 'Notes')), 100)
+  })
+
+  test('sending, regenerating and finishing an answer do', () => {
+    const store = storeAt(answered(), 100)
+
+    const sent = appendUserMessagePair(answered(), 'Next')
+    assert.equal(updatedAt(updateActiveSessionMessages(store, sent, 200)), 200)
+
+    const regenerated = createRegeneratedMessages(answered(), 'a1')!
+    assert.equal(
+      updatedAt(updateActiveSessionMessages(store, regenerated, 300)),
+      300
+    )
+
+    const running = storeAt(regenerated, 300)
+    const streaming = regenerated.map((message) =>
+      message.key === 'a1'
+        ? applyStreamingChunk(message, 'content', 'partial')
+        : message
+    )
+    const midStream = updateActiveSessionMessages(running, streaming, 350)
+    assert.equal(updatedAt(midStream), 300)
+
+    const done = streaming.map((message) =>
+      message.key === 'a1' ? completeAssistantMessage(message) : message
+    )
+    assert.equal(
+      updatedAt(updateActiveSessionMessages(midStream, done, 400)),
+      400
+    )
   })
 })
 

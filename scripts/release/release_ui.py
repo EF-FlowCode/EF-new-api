@@ -12,7 +12,7 @@ from release import ROOT, PRIVATE, read, run, save
 from release_baseline import candidate_roles
 from release_core import ReleaseError, file_hash, source_volume
 
-IMAGE = 'new-api-release-ui:pw1.58.2'
+IMAGE = 'new-api-release-ui:pw1.66.0'
 ARTIFACTS = ('api_and_ui.json', 'ui-saved-prices.png', 'ui-public-pricing.png',
              'ui-maintenance.png', 'ui-failure.txt', 'ui-failure.png')
 

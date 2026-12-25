@@ -1,10 +1,10 @@
-import { isModelFetchableChannel } from '../constants'
+import { canManuallyFetchModels } from '../constants'
 import type {
   Channel,
   FetchModelsPreviewParams,
   FetchModelsResponse,
 } from '../types'
-import { hasAdvancedCustomModelListRoute } from './advanced-custom'
+import { hasModelListRoute } from './advanced-custom'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
   transformChannelToFormDefaults,
@@ -12,6 +12,10 @@ import {
   transformFormDataToUpdatePayload,
   type ChannelFormValues,
 } from './channel-form'
+import {
+  getModelMappingSyncBaseline,
+  type ModelMappingSyncBaseline,
+} from './model-mapping-sync'
 import {
   findMissingModelsInMapping,
   formatModelsArray,
@@ -36,6 +40,11 @@ export type ChannelMutationBaseline = {
 export type ChannelMutationHydration = {
   formValues: ChannelFormValues
   baseline: ChannelMutationBaseline
+  /**
+   * What the redirect model-list sync starts from for this channel (upstream
+   * be5e3153d resets it whenever another channel is loaded).
+   */
+  redirectSync: ModelMappingSyncBaseline
 }
 
 function createDefaultFormValues(): ChannelFormValues {
@@ -67,17 +76,23 @@ export function hydrateChannelMutation(
         modelMapping: '',
         statusCodeMapping: '',
       },
+      redirectSync: { aliases: [], targets: [] },
     }
   }
 
+  const formValues = transformChannelToFormDefaults(channel)
   return {
-    formValues: transformChannelToFormDefaults(channel),
+    formValues,
     baseline: {
       models: parseModelsString(channel.models || ''),
       modelMapping: channel.model_mapping || '',
       statusCodeMapping: channel.status_code_mapping || '',
       status: channel.status,
     },
+    redirectSync: getModelMappingSyncBaseline(
+      formValues.model_mapping || '',
+      formValues.models || ''
+    ),
   }
 }
 
@@ -135,7 +150,7 @@ export async function loadUnlockedChannelKey(
 
 type ModelDiscoveryFormValues = Pick<
   ChannelFormValues,
-  'type' | 'key' | 'base_url' | 'advanced_custom' | 'header_override' | 'proxy'
+  'type' | 'key' | 'base_url' | 'channel_routing' | 'header_override' | 'proxy'
 >
 
 type ModelDiscoveryChannel = Pick<Channel, 'id' | 'type' | 'base_url'>
@@ -145,10 +160,20 @@ export type ModelDiscoveryBlockReason =
   | 'create-key-required'
   | 'changed-connection-key-required'
 
+/**
+ * How models are discovered: `saved` lists the saved channel (editing with an
+ * unchanged connection and no new key, GET /api/channel/fetch_models/:id),
+ * `preview` sends unsaved edit values and `fetch` the values of a new channel
+ * (both POST /api/channel/fetch_models).
+ */
+export type ModelDiscoveryRequest =
+  | { kind: 'saved'; channelId: number }
+  | { kind: 'preview'; request: FetchModelsPreviewParams }
+  | { kind: 'fetch'; request: FetchModelsPreviewParams }
+
 export type ModelDiscoveryPlan =
   | { kind: 'blocked'; reason: ModelDiscoveryBlockReason }
-  | { kind: 'preview'; request: FetchModelsPreviewParams | null }
-  | { kind: 'fetch'; request: FetchModelsPreviewParams }
+  | ModelDiscoveryRequest
 
 export function planModelDiscovery(input: {
   formValues: ModelDiscoveryFormValues
@@ -156,9 +181,11 @@ export function planModelDiscovery(input: {
 }): ModelDiscoveryPlan {
   const { formValues, currentChannel } = input
   const type = formValues.type
-  const advancedCustom = formValues.advanced_custom?.trim() || ''
+  // eflow: Custom channels list models through the model-list route of the
+  // routing table being edited (the retired advanced_custom is not read).
+  const routing = formValues.channel_routing?.trim() || ''
 
-  if (!isModelFetchableChannel(type, formValues.advanced_custom)) {
+  if (!canManuallyFetchModels(type, routing)) {
     return { kind: 'blocked', reason: 'unsupported-channel' }
   }
 
@@ -168,45 +195,39 @@ export function planModelDiscovery(input: {
     const savedBaseUrl = currentChannel.base_url?.trim() || ''
     const connectionChanged =
       type !== currentChannel.type || baseUrl !== savedBaseUrl
-    const advancedCustomPreview =
-      type === 8 && hasAdvancedCustomModelListRoute(advancedCustom)
+    const routingPreview = type === 8 && hasModelListRoute(routing)
 
-    if (connectionChanged && !key && !advancedCustomPreview) {
+    if (connectionChanged && !key && !routingPreview) {
       return {
         kind: 'blocked',
         reason: 'changed-connection-key-required',
       }
     }
 
-    const savedAdvancedCustomPreview =
-      advancedCustomPreview && currentChannel.type === 8
+    const savedRoutingPreview = routingPreview && currentChannel.type === 8
+
+    if (!key && !routingPreview && !connectionChanged) {
+      return { kind: 'saved', channelId: currentChannel.id }
+    }
 
     return {
       kind: 'preview',
-      request:
-        key || advancedCustomPreview || connectionChanged
-          ? {
-              type,
-              key: key || undefined,
-              base_url: baseUrl,
-              channel_id: savedAdvancedCustomPreview
-                ? currentChannel.id
-                : undefined,
-              advanced_custom: advancedCustomPreview
-                ? advancedCustom
-                : undefined,
-              header_override: advancedCustomPreview
-                ? formValues.header_override || ''
-                : undefined,
-              proxy: advancedCustomPreview ? formValues.proxy || '' : undefined,
-            }
-          : null,
+      request: {
+        type,
+        key: key || undefined,
+        base_url: baseUrl,
+        channel_id: savedRoutingPreview ? currentChannel.id : undefined,
+        channel_routing: routingPreview ? routing : undefined,
+        header_override: routingPreview
+          ? formValues.header_override || ''
+          : undefined,
+        proxy: routingPreview ? formValues.proxy || '' : undefined,
+      },
     }
   }
 
-  const advancedCustomPreview =
-    type === 8 && hasAdvancedCustomModelListRoute(advancedCustom)
-  if (!formValues.key?.trim() && !advancedCustomPreview) {
+  const routingPreview = type === 8 && hasModelListRoute(routing)
+  if (!formValues.key?.trim() && !routingPreview) {
     return { kind: 'blocked', reason: 'create-key-required' }
   }
 
@@ -216,30 +237,42 @@ export function planModelDiscovery(input: {
       type,
       key: formValues.key,
       base_url: formValues.base_url || '',
-      advanced_custom: advancedCustomPreview ? advancedCustom : undefined,
-      header_override: advancedCustomPreview
+      channel_routing: routingPreview ? routing : undefined,
+      header_override: routingPreview
         ? formValues.header_override || ''
         : undefined,
-      proxy: advancedCustomPreview ? formValues.proxy || '' : undefined,
+      proxy: routingPreview ? formValues.proxy || '' : undefined,
     },
   }
 }
 
 export type ModelDiscoveryResult =
   | { kind: 'fetched'; models: string[] }
-  | { kind: 'empty' }
+  | { kind: 'failed'; message?: string }
 
-export async function executeModelDiscovery(
-  plan: Extract<ModelDiscoveryPlan, { kind: 'fetch' }>,
-  fetchAvailableModels: (
+export type ModelDiscoveryFetchers = {
+  fetchSavedModels: (channelId: number) => Promise<FetchModelsResponse>
+  fetchPreviewModels: (
     request: FetchModelsPreviewParams
   ) => Promise<FetchModelsResponse>
+}
+
+/** Runs a discovery request; request errors propagate to the caller. */
+export async function executeModelDiscovery(
+  plan: ModelDiscoveryRequest,
+  fetchers: ModelDiscoveryFetchers
 ): Promise<ModelDiscoveryResult> {
-  const response = await fetchAvailableModels(plan.request)
-  if (response.success && response.data) {
-    return { kind: 'fetched', models: response.data }
+  const response =
+    plan.kind === 'saved'
+      ? await fetchers.fetchSavedModels(plan.channelId)
+      : await fetchers.fetchPreviewModels(plan.request)
+  if (!response.success) {
+    return { kind: 'failed', message: response.message || undefined }
   }
-  return { kind: 'empty' }
+  return {
+    kind: 'fetched',
+    models: Array.isArray(response.data) ? response.data : [],
+  }
 }
 
 export type MissingModelsResolution = 'cancel' | 'submit' | 'add'
@@ -303,11 +336,13 @@ export type ChannelMutationOutcome =
   | {
       status: 'validation-error'
       reason: 'invalid-status-code-mapping'
+      field: 'status_code_mapping'
       entries: string[]
     }
   | {
       status: 'validation-error'
       reason: 'invalid-model-mapping'
+      field: 'model_mapping'
       message: string
     }
   | {
@@ -354,6 +389,7 @@ export async function executeChannelMutation(
       return {
         status: 'validation-error',
         reason: 'invalid-status-code-mapping',
+        field: 'status_code_mapping',
         entries: invalidEntries,
       }
     }
@@ -377,6 +413,7 @@ export async function executeChannelMutation(
       return {
         status: 'validation-error',
         reason: 'invalid-model-mapping',
+        field: 'model_mapping',
         message: validation.error || 'Invalid model mapping',
       }
     }

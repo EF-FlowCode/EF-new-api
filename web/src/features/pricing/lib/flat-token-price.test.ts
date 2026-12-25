@@ -147,7 +147,7 @@ describe('flat token prices', () => {
         ['Input', 3],
         ['Output', 15],
         ['Cache Read', 1],
-        ['Cache Write (5m)', 3.75],
+        ['Cache Write (5m/30m)', 3.75],
         ['Cache Write (1h)', 6],
       ]
     )

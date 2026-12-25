@@ -78,6 +78,23 @@ export function BalanceQueryDialog({
     setIsQuerying(true)
     try {
       const response = await updateChannelBalance(currentRow.id)
+      if (currentRow.type === 59) {
+        setCurrentRow({
+          ...currentRow,
+          balance_state: response.unlimited
+            ? 'unlimited'
+            : response.success
+              ? 'finite'
+              : 'failed',
+        })
+        void queryClient.invalidateQueries({
+          queryKey: channelsQueryKeys.lists(),
+        })
+      }
+      if (response.unlimited) {
+        toast.success(t('Unlimited'))
+        return
+      }
       if (response.success && response.balance !== undefined) {
         const newBalance = response.balance
         const now = Math.floor(Date.now() / 1000)
@@ -90,6 +107,7 @@ export function BalanceQueryDialog({
         setCurrentRow({
           ...currentRow,
           balance: newBalance,
+          balance_state: 'finite',
           balance_updated_time: now,
         })
 
@@ -167,9 +185,14 @@ export function BalanceQueryDialog({
               <span>{t('Current Balance')}</span>
             </div>
             <div className='text-2xl font-bold'>
-              {balance !== null
-                ? formatBalance(balance)
-                : formatBalance(currentRow.balance)}
+              {currentRow.balance_state === 'failed' && (
+                <span>{t('Failed to update balance')} </span>
+              )}
+              {currentRow.balance_state === 'unlimited'
+                ? t('Unlimited')
+                : balance !== null
+                  ? formatBalance(balance)
+                  : formatBalance(currentRow.balance)}
             </div>
             <div className='text-muted-foreground mt-2 text-xs'>
               {t('Last updated:')}{' '}

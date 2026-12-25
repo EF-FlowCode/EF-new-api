@@ -9,6 +9,7 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
+	"eflow.local/new-api/i18n"
 	"eflow.local/new-api/model"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -49,12 +50,12 @@ func TestFetchModelsPreviewSupportsAdvancedCustomModelRoute(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	advancedCustom := `{"advanced_routes":[{"incoming_path":"/v1/models","upstream_path":"` + server.URL + `/models"}]}`
+	routing := `{"default":"adapter","routes":[{"incoming_path":"/v1/models","upstream_path":"` + server.URL + `/models","mode":"proxy"}]}`
 	body, err := common.Marshal(map[string]any{
 		"base_url":        server.URL,
 		"type":            constant.ChannelTypeCustom,
 		"key":             "preview-key",
-		"advanced_custom": advancedCustom,
+		"channel_routing": routing,
 	})
 	require.NoError(t, err)
 
@@ -69,14 +70,39 @@ func TestFetchModelsPreviewSupportsAdvancedCustomModelRoute(t *testing.T) {
 	require.JSONEq(t, `{"success":true,"message":"","data":["preview-model"]}`, recorder.Body.String())
 }
 
+// A saved Custom channel previews from its stored table; a retired
+// advanced_custom is not a model-list route.
+func TestFetchModelsPreviewOfSavedChannelReadsRoutingTableMySQL(t *testing.T) {
+	db := setupChannelRoutingTest(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.Equal(t, "/table-models", r.URL.Path)
+		_, _ = w.Write([]byte(`{"data":[{"id":"table-model"}]}`))
+	}))
+	t.Cleanup(server.Close)
+	settings := `{"advanced_custom":{"advanced_routes":[{"incoming_path":"/v1/models","upstream_path":"` + server.URL + `/retired-models"}]},` +
+		`"channel_routing":{"default":"adapter","routes":[{"incoming_path":"/v1/models","upstream_path":"` + server.URL + `/table-models","converter":"none","mode":"proxy"}]}}`
+	channel := createRoutingChannel(t, db, "custom", constant.ChannelTypeCustom, settings)
+	preview, err := buildAdvancedCustomModelPreviewChannel(fetchModelsRequest{ChannelID: channel.Id})
+	require.NoError(t, err)
+	models, err := fetchChannelUpstreamModelIDs(preview)
+	require.NoError(t, err)
+	require.Equal(t, []string{"table-model"}, models)
+	require.Equal(t, settings, storedSettings(t, db, channel.Id), "a preview never writes")
+}
+
 func TestBuildAdvancedCustomModelPreviewChannelRejectsInvalidConfig(t *testing.T) {
-	raw := `{"advanced_routes":[]}`
-	_, err := buildAdvancedCustomModelPreviewChannel(fetchModelsRequest{
-		Type:           constant.ChannelTypeCustom,
-		Key:            "preview-key",
-		AdvancedCustom: &raw,
-	})
-	require.Error(t, err)
+	for _, raw := range []string{
+		`{"default":"reject","routes":[{"incoming_path":"/v1/models","mode":"reject"}]}`,
+		`{"routes":"nope"}`,
+		` `,
+	} {
+		_, err := buildAdvancedCustomModelPreviewChannel(fetchModelsRequest{
+			Type:           constant.ChannelTypeCustom,
+			Key:            "preview-key",
+			ChannelRouting: &raw,
+		})
+		require.Error(t, err, raw)
+	}
 }
 
 func TestNormalizeModelNames(t *testing.T) {
@@ -208,7 +234,9 @@ func TestBuildUpstreamModelUpdateTaskNotificationContent_OmitOverflowDetails(t *
 		})
 	}
 
+	require.NoError(t, i18n.Init())
 	content := buildUpstreamModelUpdateTaskNotificationContent(
+		i18n.LangEn,
 		24,
 		12,
 		56,
@@ -227,10 +255,14 @@ func TestBuildUpstreamModelUpdateTaskNotificationContent_OmitOverflowDetails(t *
 		},
 	)
 
-	require.Contains(t, content, "其余 4 个渠道已省略")
-	require.Contains(t, content, "其余 1 个已省略")
-	require.Contains(t, content, "失败渠道 ID（展示 10/12）")
-	require.Contains(t, content, "其余 2 个已省略")
+	require.Contains(t, content, i18n.Translate(i18n.LangEn, i18n.MsgChannelUpstreamUpdateMoreChannels, map[string]any{"Count": 4}))
+	require.Contains(t, content, i18n.Translate(i18n.LangEn, i18n.MsgChannelUpstreamUpdateMoreOmitted, map[string]any{"Count": 1}))
+	require.Contains(t, content, i18n.Translate(i18n.LangEn, i18n.MsgChannelUpstreamUpdateFailedChannels, map[string]any{
+		"Shown": 10,
+		"Total": 12,
+		"Ids":   "1, 2, 3, 4, 5, 6, 7, 8, 9, 10",
+	}))
+	require.Contains(t, content, i18n.Translate(i18n.LangEn, i18n.MsgChannelUpstreamUpdateMoreOmitted, map[string]any{"Count": 2}))
 }
 
 func TestShouldSendUpstreamModelUpdateNotification(t *testing.T) {

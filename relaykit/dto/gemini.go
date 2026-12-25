@@ -484,6 +484,7 @@ type GeminiChatCandidate struct {
 
 type GeminiGroundingMetadata struct {
 	WebSearchQueries             []string        `json:"webSearchQueries,omitempty"`
+	ImageSearchQueries           []string        `json:"imageSearchQueries,omitempty"`
 	RetrievalQueries             []string        `json:"retrievalQueries,omitempty"`
 	GroundingChunks              json.RawMessage `json:"groundingChunks,omitempty"`
 	GroundingSupports            json.RawMessage `json:"groundingSupports,omitempty"`

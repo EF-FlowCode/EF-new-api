@@ -23,7 +23,7 @@ import uuid
 CONTRACT = "eflow-rolling-v10"
 PREFIX = "new-api-rolling"
 GATEWAY_IMAGE = "nginx:1.28-alpine"
-BACKUP_IMAGE = "mysql:8.4.8"
+BACKUP_IMAGE = "new-api-backup-client:8.4.13.1"
 # zfs_snapshot is chosen by the release plan only with a passing restore drill.
 BACKUP_STRATEGIES = ("stopped_full", "zfs_snapshot")
 # Announced maintenance: in-flight requests get this long to finish before the

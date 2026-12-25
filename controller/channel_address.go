@@ -1,10 +1,10 @@
 package controller
 
 import (
-	"errors"
 	"net/url"
 	"strings"
 
+	"eflow.local/new-api/common"
 	"eflow.local/new-api/model"
 
 	"gorm.io/gorm"
@@ -22,7 +22,7 @@ func normalizeTagBaseURL(raw *string) (*string, error) {
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, errors.New("Base URL 必须是以 http:// 或 https:// 开头的完整地址")
+		return nil, common.NewMessage("Base URL must be a complete address starting with http:// or https://")
 	}
 	return &trimmed, nil
 }

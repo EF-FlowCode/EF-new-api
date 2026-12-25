@@ -7,7 +7,7 @@ export const meta = {
     en: "Volcengine Doubao Seedance video generation (text-to-video, image-to-video, and video-to-video)",
     zh: "火山引擎豆包 Seedance 视频生成（文生视频、图生视频、视频生视频）",
   },
-  version: "1.0.2-eflow.1",
+  version: "1.0.3-eflow.1",
   author: { name: "QuantumNous" },
   channelTypes: [54, 45], // VolcEngine-type channels serve Ark video models with the same wire format
   // eflow: "*" also accepts a model a bound channel advertises once it has an
@@ -281,15 +281,29 @@ export const native = {
   },
 };
 
+// Media parts of a request: the image list and metadata.content first. A single
+// input_reference / image is used as the first frame only when neither has any.
+function requestMedia(req) {
+  const metadata = req.metadata || {};
+  const images = Array.isArray(req.images) ? req.images : [];
+  const content = Array.isArray(metadata.content) ? metadata.content : [];
+  const media = images
+    .map((url) => ({ type: "image_url", image_url: { url: url } }))
+    .concat(content)
+    .filter((item) => item && item.type !== "text");
+  const reference = req.input_reference ?? req.image;
+  if (!media.length && reference !== undefined && reference !== null) {
+    if (typeof reference !== "string" || !reference.trim()) throw new Error("input_reference or image must be a non-empty string");
+    media.push({ type: "image_url", image_url: { url: reference.trim() }, role: "first_frame" });
+  }
+  return media;
+}
+
 export function buildSubmitRequest(ctx) {
   const req = ctx.requestBody;
   const metadata = req.metadata || {};
   const body = Object.assign({ model: req.model || "", content: [] }, metadata);
-  const imageContent = [];
-  const images = Array.isArray(req.images) ? req.images : [];
-  for (const url of images) imageContent.push({ type: "image_url", image_url: { url: url } });
-  const metadataContent = Array.isArray(body.content) ? body.content : [];
-  body.content = imageContent.concat(metadataContent).filter((item) => item && item.type !== "text");
+  body.content = requestMedia(req);
   const hasReference = body.content.length > 0;
   if (trimmed(req.prompt) || !hasReference) body.content.push({ type: "text", text: req.prompt || "" });
   if (Array.isArray(body.content)) body.content = rewriteDraftTaskContent(body.content, ctx.originTasks);
@@ -501,7 +515,7 @@ protocols.openai_video = {
       return {
         kind: "submit",
         model: ctx.model,
-        action: req.input_reference || req.image ? "image_to_video" : "text_to_video",
+        action: requestMedia(req).length ? "image_to_video" : "text_to_video",
         requestBody: Object.assign({}, req, { model: ctx.model }),
       };
     }
@@ -534,7 +548,7 @@ protocols.openai_video = {
     return {
       kind: "submit",
       model: ctx.model,
-      action: req.input_reference || req.image ? "image_to_video" : "text_to_video",
+      action: requestMedia(req).length ? "image_to_video" : "text_to_video",
       requestBody: Object.assign({}, req, { model: ctx.model }),
     };
   },

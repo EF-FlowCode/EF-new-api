@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"eflow.local/new-api/common"
+	"eflow.local/new-api/i18n"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/setting/system_setting"
 
@@ -42,10 +43,7 @@ func TelegramBindStart(c *gin.Context) {
 	}
 	settings := system_setting.GetLegacyOAuthSettings()
 	if !settings.TelegramOAuthEnabled {
-		c.JSON(200, gin.H{
-			"message": "管理员未开启通过 Telegram 登录以及注册",
-			"success": false,
-		})
+		common.ApiErrorT(c, "{{provider}} login and registration has not been enabled by administrator", providerParams("Telegram"))
 		return
 	}
 	token := common.GetRandomString(32)
@@ -86,49 +84,35 @@ func TelegramBind(c *gin.Context) {
 	}
 	settings := system_setting.GetLegacyOAuthSettings()
 	if !settings.TelegramOAuthEnabled {
-		c.JSON(200, gin.H{
-			"message": "管理员未开启通过 Telegram 登录以及注册",
-			"success": false,
-		})
+		common.ApiErrorT(c, "{{provider}} login and registration has not been enabled by administrator", providerParams("Telegram"))
 		return
 	}
 	params := c.Request.URL.Query()
 	flowToken := params.Get(telegramBindFlowParam)
 	params.Del(telegramBindFlowParam)
 	if !consumeTelegramBindFlow(c, flowToken) {
-		c.JSON(200, gin.H{
-			"message": "绑定流程已失效，请重新发起 Telegram 绑定",
-			"success": false,
-		})
+		common.ApiErrorT(c, "The binding flow has expired. Start Telegram binding again")
 		return
 	}
 	telegramId, err := verifyTelegramAuthorization(params, settings.TelegramBotToken, time.Now())
 	if err != nil {
 		common.SysLog("TelegramBind authorization failed: " + err.Error())
-		c.JSON(200, gin.H{
-			"message": "无效的请求",
-			"success": false,
-		})
+		common.ApiErrorT(c, "Invalid request")
 		return
 	}
 	if model.IsTelegramIdAlreadyTaken(telegramId) {
-		c.JSON(200, gin.H{
-			"message": "该 Telegram 账户已被绑定",
-			"success": false,
-		})
+		common.ApiErrorT(c, "This {{provider}} account has already been bound", providerParams("Telegram"))
 		return
 	}
 
 	// 路由已挂 SessionAuth；这里只更新绑定列，避免完整用户快照覆盖并发的状态变更。
 	userId := c.GetInt("id")
 	if err := model.UpdateUserBindColumn(userId, "telegram_id", telegramId); err != nil {
-		c.JSON(200, gin.H{
-			"message": err.Error(),
-			"success": false,
-		})
+		common.ApiError(c, err)
 		return
 	}
 
+	notifySecurityChange(c, userId, securityEvent{key: i18n.MsgEmailSecurityLoginLinked, provider: "Telegram"})
 	c.Redirect(302, common.LegacyConsolePath("/console/personal"))
 }
 
@@ -138,36 +122,24 @@ func TelegramLogin(c *gin.Context) {
 	}
 	settings := system_setting.GetLegacyOAuthSettings()
 	if !settings.TelegramOAuthEnabled {
-		c.JSON(200, gin.H{
-			"message": "管理员未开启通过 Telegram 登录以及注册",
-			"success": false,
-		})
+		common.ApiErrorT(c, "{{provider}} login and registration has not been enabled by administrator", providerParams("Telegram"))
 		return
 	}
 	params := c.Request.URL.Query()
 	telegramId, err := verifyTelegramAuthorization(params, settings.TelegramBotToken, time.Now())
 	if err != nil {
 		common.SysLog("TelegramLogin authorization failed: " + err.Error())
-		c.JSON(200, gin.H{
-			"message": "无效的请求",
-			"success": false,
-		})
+		common.ApiErrorT(c, "Invalid request")
 		return
 	}
 
 	user := model.User{TelegramId: telegramId}
 	if err := user.FillUserByTelegramId(); err != nil {
-		c.JSON(200, gin.H{
-			"message": err.Error(),
-			"success": false,
-		})
+		common.ApiError(c, err)
 		return
 	}
 	if user.Status != common.UserStatusEnabled {
-		c.JSON(http.StatusOK, gin.H{
-			"message": "用户已被封禁",
-			"success": false,
-		})
+		common.ApiErrorT(c, "User has been banned")
 		return
 	}
 	completeLogin(&user, c, loginMethodTelegram)

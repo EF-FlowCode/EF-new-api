@@ -3,7 +3,7 @@ import { describe, test } from 'node:test'
 import type { PricingModel } from '../types'
 import { isFlatTokenPriceModel } from './flat-token-price'
 import { isTokenBasedModel } from './model-helpers'
-import { getTaskPriceRows, isTaskPricedModel } from './task-price'
+import { getTaskCardRows, getTaskPriceRows, isTaskPricedModel } from './task-price'
 
 // seedance-2.5: a ratio-mode model (fallback ratio 37.5) whose real price is
 // the Doubao task rule; the market must not present it as a token price.
@@ -32,6 +32,64 @@ const model: PricingModel = {
 }
 
 describe('task price', () => {
+  test('同一分辨率示例价格一致时卡片按次显示，详情保留时长示例，价格不同时不合并', () => {
+    const doubao = ['720p', '1080p', '4k', '720p'].map((resolution, i) => ({
+      label: resolution + (i === 3 ? ' · 10s' : ' · 5s'),
+      facts: { resolution, seconds: i === 3 ? 10 : 5 },
+      amount: [1, 2, 3, 1][i],
+    }))
+    const video = {
+      ...model,
+      model_name: 'future-video-model',
+      task_price_examples: { doubao },
+    }
+    const rows = getTaskCardRows(video, { groupRatioMultiplier: 0.5 })
+    assert.deepEqual(
+      rows.map((row) => [row.label, row.price, row.unit]),
+      [
+        ['720p', 0.5, 'call'],
+        ['1080p', 1, 'call'],
+        ['4K', 1.5, 'call'],
+      ]
+    )
+    assert.equal(getTaskPriceRows(video).length, 4)
+    doubao[3].amount = 2
+    assert.deepEqual(getTaskCardRows(video, {}), getTaskPriceRows(video))
+  })
+
+  test('每个分辨率只有一个示例时无法判断与时长无关，保持原示例', () => {
+    const video = {
+      ...model,
+      task_price_examples: {
+        doubao: [
+          { label: '480p · 5s', facts: { resolution: '480p', seconds: 5 }, amount: 1 },
+          { label: '1080p · 5s', facts: { resolution: '1080p', seconds: 5 }, amount: 2 },
+        ],
+      },
+    }
+    assert.deepEqual(getTaskCardRows(video, {}), getTaskPriceRows(video))
+  })
+
+  test('多插件示例分别折叠，没有分辨率的示例保持原样', () => {
+    const video = {
+      ...model,
+      task_price_examples: {
+        doubao: [
+          { label: '720p · 5s', facts: { resolution: '720p', seconds: 5 }, amount: 1 },
+          { label: '720p · 10s', facts: { resolution: '720p', seconds: 10 }, amount: 1 },
+        ],
+        other: [{ label: '8s 1080p', facts: { seconds: 8 }, amount: 3 }],
+      },
+    }
+    assert.deepEqual(
+      getTaskCardRows(video, {}).map((row) => [row.label, row.unit]),
+      [
+        ['720p', 'call'],
+        ['8s 1080p', undefined],
+      ]
+    )
+  })
+
   test('a task-priced model is neither token-based nor a flat token price', () => {
     assert.equal(isTaskPricedModel(model), true)
     assert.equal(isTokenBasedModel(model), false)
@@ -80,6 +138,35 @@ describe('task price', () => {
       [
         ['480p', 1, 'second'],
         ['1080p', 4, 'second'],
+      ]
+    )
+  })
+
+  test('per-call pricing by resolution replaces the example list', () => {
+    const unit: PricingModel = {
+      ...model,
+      model_name: 'future-video-model',
+      task_price_examples: undefined,
+      task_unit_pricing: {
+        unit: 'call',
+        dimension: 'resolution',
+        sample_quantity: 1,
+        rows: [
+          { key: '720p', amount: 1 },
+          { key: '4k', amount: 3 },
+        ],
+      },
+    }
+    assert.equal(isTaskPricedModel(unit), true)
+    assert.deepEqual(
+      getTaskCardRows(unit, { groupRatioMultiplier: 0.5 }).map((row) => [
+        row.label,
+        row.price,
+        row.unit,
+      ]),
+      [
+        ['720p', 0.5, 'call'],
+        ['4K', 1.5, 'call'],
       ]
     )
   })

@@ -18,6 +18,7 @@ export type UpdateOptionRequest = {
 
 export type UpdateOptionsBulkRequest = {
   options: UpdateOptionRequest[]
+  pricing_base?: Record<string, string>
 }
 
 export type UpdateOptionResponse = {
@@ -393,6 +394,7 @@ export type UpstreamRatiosResponse = {
   message: string
   data: {
     differences: DifferencesMap
+    skipped_models?: Record<string, string[]>
     test_results: TestResult[]
   }
 }

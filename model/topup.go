@@ -138,18 +138,27 @@ func GetTopUpById(id int) *TopUp {
 }
 
 func GetTopUpByTradeNo(tradeNo string) *TopUp {
-	var topUp *TopUp
-	var err error
-	err = DB.Where("trade_no = ?", tradeNo).First(&topUp).Error
-	if err != nil {
-		return nil
-	}
+	topUp, _ := FindTopUpByTradeNo(tradeNo)
 	return topUp
+}
+
+// FindTopUpByTradeNo 订单不存在时返回 (nil, nil)，数据库错误原样返回，
+// 让支付回调能区分“没有这个订单”和“暂时查不到”。
+func FindTopUpByTradeNo(tradeNo string) (*TopUp, error) {
+	var topUp TopUp
+	err := DB.Where("trade_no = ?", tradeNo).First(&topUp).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &topUp, nil
 }
 
 func UpdatePendingTopUpStatus(tradeNo string, expectedPaymentProvider string, targetStatus string) error {
 	if tradeNo == "" {
-		return errors.New("未提供支付单号")
+		return errors.New("payment order number not provided")
 	}
 
 	refCol := "`trade_no`"
@@ -180,7 +189,7 @@ func UpdatePendingTopUpStatus(tradeNo string, expectedPaymentProvider string, ta
 // complete this order.
 func RechargeEpay(tradeNo string, actualPaymentMethod string, paidMoney string, callerIp string) (alreadyDone bool, err error) {
 	if tradeNo == "" {
-		return false, errors.New("未提供支付单号")
+		return false, errors.New("payment order number not provided")
 	}
 
 	refCol := "`trade_no`"
@@ -236,13 +245,14 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, paidMoney string, 
 
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, "epay topup")
 	common.SysLog(fmt.Sprintf("易支付充值成功 trade_no=%s user_id=%d quota_to_add=%d money=%.2f", topUp.TradeNo, topUp.UserId, quotaToAdd, topUp.Money))
-	RecordTopupLog(topUp.UserId, fmt.Sprintf("使用在线充值成功，充值金额: %v，支付金额：%f", logger.LogQuota(quotaToAdd), topUp.Money), callerIp, topUp.PaymentMethod, PaymentProviderEpay)
+	RecordTopupLog(topUp.UserId, fmt.Sprintf("使用在线充值成功，充值金额: %v，支付金额：%f", logger.LogQuota(quotaToAdd), topUp.Money), callerIp, topUp.PaymentMethod, PaymentProviderEpay,
+		common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", topUp.Money)}))
 	return false, nil
 }
 
 func Recharge(referenceId string, customerId string, callerIp string) (alreadyDone bool, err error) {
 	if referenceId == "" {
-		return false, errors.New("未提供支付单号")
+		return false, errors.New("payment order number not provided")
 	}
 
 	var quota int
@@ -255,7 +265,7 @@ func Recharge(referenceId string, customerId string, callerIp string) (alreadyDo
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		err := lockForUpdate(tx).Where(refCol+" = ?", referenceId).First(topUp).Error
 		if err != nil {
-			return errors.New("充值订单不存在")
+			return errors.New("top-up order not found")
 		}
 
 		if topUp.PaymentProvider != PaymentProviderStripe {
@@ -267,7 +277,7 @@ func Recharge(referenceId string, customerId string, callerIp string) (alreadyDo
 			return nil
 		}
 		if topUp.Status != common.TopUpStatusPending {
-			return errors.New("充值订单状态错误")
+			return errors.New("invalid top-up order status")
 		}
 
 		quota, err = common.QuotaFromDecimalStrict(
@@ -293,14 +303,15 @@ func Recharge(referenceId string, customerId string, callerIp string) (alreadyDo
 
 	if err != nil {
 		common.SysError("topup failed: " + err.Error())
-		return false, errors.New("充值失败，请稍后重试")
+		return false, common.NewMessage("Top-up failed, please try again later")
 	}
 	if alreadyDone || !credited {
 		return alreadyDone, nil
 	}
 
 	syncCreditUserQuotaCache(topUp.UserId, quota, "stripe topup")
-	RecordTopupLog(topUp.UserId, fmt.Sprintf("使用在线充值成功，充值金额: %v，支付金额：%d", logger.FormatQuota(quota), topUp.Amount), callerIp, topUp.PaymentMethod, PaymentMethodStripe)
+	RecordTopupLog(topUp.UserId, fmt.Sprintf("使用在线充值成功，充值金额: %v，支付金额：%d", logger.FormatQuota(quota), topUp.Amount), callerIp, topUp.PaymentMethod, PaymentMethodStripe,
+		common.NewMessage("Online top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quota), "amount": topUp.Amount}))
 
 	return false, nil
 }
@@ -331,6 +342,7 @@ const searchTopUpCountHardLimit = 10000
 
 // TopUpFilter holds optional filter conditions for topup queries.
 type TopUpFilter struct {
+	UserID    int
 	Keyword   string
 	Status    string
 	StartTime int64
@@ -361,13 +373,13 @@ func GetUserTopUps(userId int, filter TopUpFilter, pageInfo *common.PageInfo) (t
 	if err = query.Limit(searchTopUpCountHardLimit).Count(&total).Error; err != nil {
 		tx.Rollback()
 		common.SysError("failed to count user topups: " + err.Error())
-		return nil, 0, errors.New("查询充值记录失败")
+		return nil, 0, common.NewMessage("Failed to query top-up records")
 	}
 
 	if err = query.Order("id desc").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Find(&topups).Error; err != nil {
 		tx.Rollback()
 		common.SysError("failed to query user topups: " + err.Error())
-		return nil, 0, errors.New("查询充值记录失败")
+		return nil, 0, common.NewMessage("Failed to query top-up records")
 	}
 
 	if err = tx.Commit().Error; err != nil {
@@ -398,13 +410,13 @@ func GetAllTopUps(filter TopUpFilter, pageInfo *common.PageInfo) (topups []*TopU
 	if err = query.Limit(searchTopUpCountHardLimit).Count(&total).Error; err != nil {
 		tx.Rollback()
 		common.SysError("failed to count topups: " + err.Error())
-		return nil, 0, errors.New("查询充值记录失败")
+		return nil, 0, common.NewMessage("Failed to query top-up records")
 	}
 
 	if err = query.Order("id desc").Limit(pageInfo.GetPageSize()).Offset(pageInfo.GetStartIdx()).Find(&topups).Error; err != nil {
 		tx.Rollback()
 		common.SysError("failed to query topups: " + err.Error())
-		return nil, 0, errors.New("查询充值记录失败")
+		return nil, 0, common.NewMessage("Failed to query top-up records")
 	}
 
 	if err = tx.Commit().Error; err != nil {
@@ -413,8 +425,11 @@ func GetAllTopUps(filter TopUpFilter, pageInfo *common.PageInfo) (topups []*TopU
 	return topups, total, nil
 }
 
-// applyTopUpQueryFilters applies keyword / status / time range filters to a GORM query.
+// applyTopUpQueryFilters combines optional filters with the caller's access scope.
 func applyTopUpQueryFilters(query *gorm.DB, filter TopUpFilter) (*gorm.DB, error) {
+	if filter.UserID > 0 {
+		query = query.Where("user_id = ?", filter.UserID)
+	}
 	if filter.Keyword != "" {
 		pattern, err := sanitizeLikePattern(filter.Keyword)
 		if err != nil {
@@ -437,7 +452,7 @@ func applyTopUpQueryFilters(query *gorm.DB, filter TopUpFilter) (*gorm.DB, error
 // ManualCompleteTopUp 管理员手动完成订单并给用户充值
 func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 	if tradeNo == "" {
-		return errors.New("未提供订单号")
+		return common.NewMessage("Order number not provided")
 	}
 
 	refCol := "`trade_no`"
@@ -453,7 +468,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		topUp := &TopUp{}
 		// 行级锁，避免并发补单
 		if err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
-			return errors.New("充值订单不存在")
+			return common.NewMessage("Top-up order does not exist")
 		}
 
 		// 幂等处理：已成功直接返回
@@ -465,7 +480,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		}
 
 		if topUp.Status != common.TopUpStatusPending {
-			return errors.New("订单状态不是待支付，无法补单")
+			return common.NewMessage("Order is not pending payment and cannot be completed")
 		}
 
 		// 计算应充值额度：
@@ -510,13 +525,14 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 	// 事务外记录日志，避免阻塞；重复补单不重复记录授信日志。
 	if credited {
 		syncCreditUserQuotaCache(userId, quotaToAdd, "manual topup")
-		RecordTopupLog(userId, fmt.Sprintf("管理员补单成功，充值金额: %v，支付金额：%f", logger.FormatQuota(quotaToAdd), payMoney), callerIp, paymentMethod, "admin")
+		RecordTopupLog(userId, fmt.Sprintf("管理员补单成功，充值金额: %v，支付金额：%f", logger.FormatQuota(quotaToAdd), payMoney), callerIp, paymentMethod, "admin",
+			common.NewMessage("Administrator completed the order, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%f", payMoney)}))
 	}
 	return nil
 }
 func RechargeCreem(referenceId string, customerEmail string, customerName string, callerIp string) (alreadyDone bool, err error) {
 	if referenceId == "" {
-		return false, errors.New("未提供支付单号")
+		return false, errors.New("payment order number not provided")
 	}
 
 	var quota int
@@ -528,7 +544,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		err := lockForUpdate(tx).Where(refCol+" = ?", referenceId).First(topUp).Error
 		if err != nil {
-			return errors.New("充值订单不存在")
+			return errors.New("top-up order not found")
 		}
 
 		if topUp.PaymentProvider != PaymentProviderCreem {
@@ -540,7 +556,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 			return nil
 		}
 		if topUp.Status != common.TopUpStatusPending {
-			return errors.New("充值订单状态错误")
+			return errors.New("invalid top-up order status")
 		}
 
 		topUp.CompleteTime = common.GetTimestamp()
@@ -584,21 +600,22 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 
 	if err != nil {
 		common.SysError("creem topup failed: " + err.Error())
-		return false, errors.New("充值失败，请稍后重试")
+		return false, common.NewMessage("Top-up failed, please try again later")
 	}
 	if alreadyDone || !credited {
 		return alreadyDone, nil
 	}
 
 	syncCreditUserQuotaCache(topUp.UserId, quota, "creem topup")
-	RecordTopupLog(topUp.UserId, fmt.Sprintf("使用Creem充值成功，充值额度: %v，支付金额：%.2f", quota, topUp.Money), callerIp, topUp.PaymentMethod, PaymentMethodCreem)
+	RecordTopupLog(topUp.UserId, fmt.Sprintf("使用Creem充值成功，充值额度: %v，支付金额：%.2f", quota, topUp.Money), callerIp, topUp.PaymentMethod, PaymentMethodCreem,
+		common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Creem", "quota": quota, "amount": fmt.Sprintf("%.2f", topUp.Money)}))
 
 	return false, nil
 }
 
 func RechargeWaffo(tradeNo string, callerIp string) (alreadyDone bool, err error) {
 	if tradeNo == "" {
-		return false, errors.New("未提供支付单号")
+		return false, errors.New("payment order number not provided")
 	}
 
 	var quotaToAdd int
@@ -610,7 +627,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (alreadyDone bool, err error
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error
 		if err != nil {
-			return errors.New("充值订单不存在")
+			return errors.New("top-up order not found")
 		}
 
 		if topUp.PaymentProvider != PaymentProviderWaffo {
@@ -623,7 +640,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (alreadyDone bool, err error
 		}
 
 		if topUp.Status != common.TopUpStatusPending {
-			return errors.New("充值订单状态错误")
+			return errors.New("invalid top-up order status")
 		}
 
 		var quotaErr error
@@ -645,15 +662,16 @@ func RechargeWaffo(tradeNo string, callerIp string) (alreadyDone bool, err error
 
 	if err != nil {
 		common.SysError("waffo topup failed: " + err.Error())
-		return false, errors.New("充值失败，请稍后重试")
+		return false, common.NewMessage("Top-up failed, please try again later")
 	}
 	if alreadyDone {
 		return true, nil
 	}
-	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, "waffo topup")
+	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, common.LogText("waffo topup"))
 
 	if quotaToAdd > 0 {
-		RecordTopupLog(topUp.UserId, fmt.Sprintf("Waffo充值成功，充值额度: %v，支付金额: %.2f", logger.FormatQuota(quotaToAdd), topUp.Money), callerIp, topUp.PaymentMethod, PaymentMethodWaffo)
+		RecordTopupLog(topUp.UserId, fmt.Sprintf("Waffo充值成功，充值额度: %v，支付金额: %.2f", logger.FormatQuota(quotaToAdd), topUp.Money), callerIp, topUp.PaymentMethod, PaymentMethodWaffo,
+			common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Waffo", "quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%.2f", topUp.Money)}))
 	}
 
 	return false, nil
@@ -661,7 +679,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (alreadyDone bool, err error
 
 func RechargeWaffoPancake(tradeNo string) (err error) {
 	if tradeNo == "" {
-		return errors.New("未提供支付单号")
+		return errors.New("payment order number not provided")
 	}
 
 	var quotaToAdd int
@@ -673,7 +691,7 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		err := lockForUpdate(tx).Where(refCol+" = ?", tradeNo).First(topUp).Error
 		if err != nil {
-			return errors.New("充值订单不存在")
+			return errors.New("top-up order not found")
 		}
 
 		if topUp.PaymentProvider != PaymentProviderWaffoPancake {
@@ -685,7 +703,7 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 		}
 
 		if topUp.Status != common.TopUpStatusPending {
-			return errors.New("充值订单状态错误")
+			return errors.New("invalid top-up order status")
 		}
 
 		var quotaErr error
@@ -706,13 +724,14 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 	})
 
 	if err != nil {
-		common.SysError("waffo pancake topup failed: " + err.Error())
-		return errors.New("充值失败，请稍后重试")
+		common.SysError(common.LogText("waffo pancake topup failed: %s", err.Error()))
+		return errors.New("top-up failed")
 	}
 	syncCreditUserQuotaCache(topUp.UserId, quotaToAdd, "waffo pancake topup")
 
 	if quotaToAdd > 0 {
-		RecordLog(topUp.UserId, LogTypeTopup, fmt.Sprintf("Waffo Pancake充值成功，充值额度: %v，支付金额: %.2f", logger.FormatQuota(quotaToAdd), topUp.Money))
+		RecordLog(topUp.UserId, LogTypeTopup, fmt.Sprintf("Waffo Pancake充值成功，充值额度: %v，支付金额: %.2f", logger.FormatQuota(quotaToAdd), topUp.Money),
+			common.NewMessage("{{provider}} top-up succeeded, amount added: {{quota}}, payment amount: {{amount}}", map[string]any{"provider": "Waffo Pancake", "quota": logger.FormatQuota(quotaToAdd), "amount": fmt.Sprintf("%.2f", topUp.Money)}))
 	}
 
 	return nil

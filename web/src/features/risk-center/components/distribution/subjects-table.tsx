@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { useSearch, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { getRequestErrorMessage } from '@/lib/api'
@@ -14,7 +14,7 @@ import type { RiskSubject } from '../../types'
 import { SubjectUnblockDialog } from './subject-unblock-dialog'
 import { useSubjectsColumns } from './subjects-columns'
 
-const route = getRouteApi('/_authenticated/risk-center/')
+// eflow: 宽松读取 search，兼容 /risk-center 与 /admin/security/distribution。
 
 type SubjectsTableProps = {
   /** 所在视图不可见时不请求 */
@@ -57,8 +57,8 @@ export function SubjectsTable({
         signal
       ),
     columns,
-    search: route.useSearch(),
-    navigate: route.useNavigate(),
+    search: useSearch({ strict: false }),
+    navigate: useNavigate() as never,
     paramPrefix: 'subjects',
     defaultPageSize: 10,
     searchKey: 'keyword',

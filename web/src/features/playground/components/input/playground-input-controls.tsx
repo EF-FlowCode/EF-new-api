@@ -88,22 +88,26 @@ export function PlaygroundInputControls({
       </PromptInputButton>
     )
 
+  // 按输入卡自身宽度（容器查询）而不是视口切换单行 / 两行：会话侧栏展开与否、
+  // 全站侧栏宽度都会改变输入卡的实际宽度。@xl = 36rem。
   return (
-    <div className='flex w-full flex-col gap-2.5 md:flex-row md:items-center md:justify-between'>
-      <div className='flex min-w-0 items-center justify-end md:hidden'>
-        {renderSelector()}
-      </div>
+    <div className='@container/controls w-full'>
+      <div className='flex w-full flex-col gap-2.5 @xl/controls:flex-row @xl/controls:items-center @xl/controls:justify-between'>
+        <div className='flex min-w-0 items-center justify-end @xl/controls:hidden'>
+          {renderSelector()}
+        </div>
 
-      <div className='flex items-center justify-between gap-2 md:justify-start'>
-        {tools}
-        <div className='flex items-center gap-1.5 md:hidden'>
+        <div className='flex items-center justify-between gap-2 @xl/controls:justify-start'>
+          {tools}
+          <div className='flex items-center gap-1.5 @xl/controls:hidden'>
+            {renderSubmitButton()}
+          </div>
+        </div>
+
+        <div className='hidden min-w-0 items-center gap-2 @xl/controls:flex'>
+          {renderSelector()}
           {renderSubmitButton()}
         </div>
-      </div>
-
-      <div className='hidden min-w-0 items-center gap-2 md:flex'>
-        {renderSelector()}
-        {renderSubmitButton()}
       </div>
     </div>
   )

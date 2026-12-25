@@ -2,7 +2,6 @@ package model
 
 import (
 	"context"
-	"fmt"
 	"strings"
 
 	"sync"
@@ -26,8 +25,9 @@ type Pricing struct {
 	// TaskPriceExamples (eflow) carries computed example prices only; it stays in
 	// PublicPricing while the rules above are stripped.
 	TaskPriceExamples map[string][]TaskPriceExample `json:"task_price_examples,omitempty"`
-	// TaskUnitPricing (eflow): per-second price per resolution when the task
-	// rule is linear in seconds; the market shows it instead of examples.
+	// TaskUnitPricing (eflow): per-resolution price, per second when linear in
+	// seconds or per call when independent of seconds; the market shows it
+	// instead of the example requests.
 	TaskUnitPricing        *TaskUnitPricing                    `json:"task_unit_pricing,omitempty"`
 	Knowledge              *KnowledgePricing                   `json:"knowledge,omitempty"`
 	ModelName              string                              `json:"model_name"`
@@ -134,32 +134,22 @@ func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
 	return make([]constant.EndpointType, 0)
 }
 
-// getPricingEndpointTypesForAbility honors per-route endpoint capabilities for
-// Advanced Custom channels while preserving the legacy Custom defaults for
-// management-only or unconfigured channels.
+// getPricingEndpointTypesForAbility lists the endpoint types a channel offers
+// for the ability's model: a channel whose routing serves only its routes
+// (reject by default — Advanced Custom with relay routes, vLLM / SGLang)
+// offers the routes' endpoints; every other channel its type's endpoints.
 func getPricingEndpointTypesForAbility(ability AbilityWithChannel, channelCache map[int]*Channel) []constant.EndpointType {
-	if !constant.SupportsAdvancedCustomRoutes(ability.ChannelType) {
-		return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
-	}
-	channel := channelCache[ability.ChannelId]
-	if channel == nil {
-		if cached, err := CacheGetChannel(ability.ChannelId); err == nil {
-			channel = cached
+	channel, cached := channelCache[ability.ChannelId]
+	if !cached {
+		if loaded, err := CacheGetChannel(ability.ChannelId); err == nil {
+			channel = loaded
 		} else if loaded, loadErr := GetChannelById(ability.ChannelId, false); loadErr == nil {
 			channel = loaded
 		}
 		channelCache[ability.ChannelId] = channel
 	}
-	if channel != nil {
-		config := channel.GetOtherSettings().AdvancedCustom
-		if config != nil && config.HasRelayRoutes() {
-			endpoints := config.SupportedEndpointTypesForModel(ability.Model)
-			converted := make([]constant.EndpointType, 0, len(endpoints))
-			for _, endpoint := range endpoints {
-				converted = append(converted, constant.EndpointType(string(endpoint)))
-			}
-			return converted
-		}
+	if endpoints, ok := channelRoutingEndpointTypes(channel, ability.Model); ok {
+		return endpoints
 	}
 	return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
 }
@@ -168,7 +158,7 @@ func updatePricing() {
 	//modelRatios := common.GetModelRatios()
 	enableAbilities, err := GetAllEnableAbilityWithChannels()
 	if err != nil {
-		common.SysLog(fmt.Sprintf("GetAllEnableAbilityWithChannels error: %v", err))
+		common.SysLog(common.LogText("GetAllEnableAbilityWithChannels error: %v", err))
 		return
 	}
 	// 预加载模型元数据与供应商一次，避免循环查询

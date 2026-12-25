@@ -1,7 +1,8 @@
 /* portal.css —— e-flowcode 营销门户首页样式
- * 所有规则都套 .portal-root 父选择器,不污染 sign-in / dashboard / 其它路由。 */
-
-@import url('https://cdn.jsdelivr.net/npm/lxgw-wenkai-webfont@1.7.0/lxgwwenkai-regular.css');
+ * 所有规则都套 .portal-root 父选择器,不污染 sign-in / dashboard / 其它路由。
+ *
+ * 视觉方向:温暖纸感的极简风。全页只有一个强调色(主题 --primary),
+ * 卡片统一用 --card + 细边框,功能区分只靠图标色块;不做拟物、不倾斜。 */
 
 @font-face {
   font-family: 'JetBrains Mono Portal';
@@ -10,51 +11,78 @@
   src: url('https://cdn.jsdelivr.net/gh/JetBrains/JetBrainsMono@master/fonts/webfonts/JetBrainsMono-Regular.woff2')
     format('woff2');
 }
-@font-face {
-  font-family: 'JetBrains Mono Portal';
-  font-display: swap;
-  font-weight: 700;
-  src: url('https://cdn.jsdelivr.net/gh/JetBrains/JetBrainsMono@master/fonts/webfonts/JetBrainsMono-Bold.woff2')
-    format('woff2');
-}
 
-/* portal 直接消费 theme.css 里的 atelier token,跟着 :root[data-theme=...] 切。
- * --brand / --paper / --ink / --rule 都从全局拿,不在 portal 这层重新声明,避免主题脱节。
- * 字体是 portal 独占的(霞鹜文楷 + JetBrains Mono),还是局部声明。
- * 背景柔光 body 已经按 --primary 铺好了 fixed radial-gradient,portal-root 透出即可。 */
+/* portal 直接消费 theme.css 里的 shadcn token,跟着 :root[data-theme=...] 切。
+ * 不用 atelier 名(--paper / --brand),它们只在 4 套纸感主题里有值,
+ * frost / midnight 下会串色。 */
 .portal-root {
-  --portal-serif: 'LXGW WenKai', 'Noto Serif SC', 'Songti SC', 'STSong', serif;
   --portal-sans:
-    'HarmonyOS Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+    'HarmonyOS Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei',
+    system-ui, sans-serif;
   --portal-mono:
     'JetBrains Mono Portal', ui-monospace, 'Cascadia Mono', 'SF Mono', Menlo,
     Consolas, monospace;
 
-  /* 直接绑 shadcn 名:--primary / --background / --foreground 等在 6 套主题里
-   * 都被各自的 :root[data-theme=...] 块明确定义,不会出现 vermilion 默认值
-   * 串进 slate-dark 的情况(atelier 名 --paper / --brand 走 :root 默认块对所有
-   * 主题都生效,fallback 拿不到,会染串色)。 */
   --portal-brand: var(--primary);
-  --portal-brand-deep: var(--primary);
   --portal-paper: var(--background);
-  --portal-paper-deep: var(--secondary);
+  --portal-card: var(--card);
   --portal-ink: var(--foreground);
   --portal-ink-soft: var(--muted-foreground);
-  --portal-ink-mute: var(--muted-foreground);
   --portal-rule: var(--border);
+  --portal-width: 1200px;
+  --portal-pad: 32px;
 
   font-family: var(--portal-sans);
   color: var(--portal-ink);
   min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  isolation: isolate;
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-  /* 透明,让 body 的主题径向柔光透上来。叠一层极淡噪点保留纸质感。 */
+}
+
+/* ───────── 右侧大幅渐变 logo ─────────
+ * logo.svg 是透明底矢量线稿。.logo-art-ink 铺主题渐变,再用两层遮罩取交集:
+ * logo 线条 × 往页面中间渐隐的线性渐变。全程无 filter / blur,不额外起合成层,
+ * 滚动和 sticky 顶栏的毛玻璃都不会被它拖慢。放在内容层下面,不挡点击。 */
+.portal-root .logo-art {
+  position: absolute;
+  z-index: -1;
+  top: 40px;
+  right: max(-140px, calc((100vw - var(--portal-width)) / 2 - 520px));
+  width: clamp(520px, 46vw, 860px);
+  aspect-ratio: 257 / 270;
+  pointer-events: none;
+  /* 柔光用纯径向渐变代替 blur,效果接近、开销小得多 */
   background: radial-gradient(
-      circle at 1px 1px,
-      color-mix(in srgb, var(--portal-ink) 4%, transparent) 1px,
-      transparent 0
-    )
-    0 0 / 4px 4px;
+    closest-side,
+    color-mix(in srgb, var(--portal-brand) 12%, transparent),
+    transparent
+  );
+}
+.portal-root .logo-art-ink {
+  position: absolute;
+  inset: 0;
+  opacity: 0.5;
+  background: linear-gradient(
+    135deg,
+    var(--portal-brand) 0%,
+    color-mix(in oklch, var(--portal-brand) 45%, #f59e0b) 55%,
+    color-mix(in oklch, var(--portal-brand) 35%, #8b5cf6) 100%
+  );
+  -webkit-mask-image:
+    var(--logo-url), linear-gradient(to left, #000 45%, transparent 100%);
+  -webkit-mask-size: 100% 100%;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-composite: source-in;
+  mask-image:
+    var(--logo-url), linear-gradient(to left, #000 45%, transparent 100%);
+  mask-size: 100% 100%;
+  mask-repeat: no-repeat;
+  mask-composite: intersect;
 }
 
 .portal-root *,
@@ -64,10 +92,14 @@
 }
 .portal-root ::selection {
   background: var(--portal-brand);
-  color: var(--portal-paper);
+  color: var(--primary-foreground);
 }
 .portal-root a {
   color: inherit;
+}
+.portal-root :is(a, button):focus-visible {
+  outline: 2px solid var(--portal-brand);
+  outline-offset: 3px;
 }
 
 /* ───────── nav ───────── */
@@ -75,47 +107,18 @@
   position: sticky;
   top: 0;
   z-index: 50;
-  background: color-mix(in srgb, var(--portal-paper) 82%, transparent);
-  backdrop-filter: blur(10px) saturate(140%);
+  background: color-mix(in srgb, var(--portal-paper) 80%, transparent);
+  backdrop-filter: blur(12px) saturate(140%);
   border-bottom: 1px solid var(--portal-rule);
 }
 .portal-root .nav-inner {
-  max-width: 1240px;
+  max-width: var(--portal-width);
   margin: 0 auto;
-  padding: 16px 32px;
+  padding: 14px var(--portal-pad);
   display: grid;
   grid-template-columns: auto 1fr auto auto auto;
   align-items: center;
-  gap: 24px;
-}
-@media (max-width: 820px) {
-  .portal-root .nav-inner {
-    grid-template-columns: auto 1fr auto auto;
-    gap: 8px 12px;
-    padding: 14px 16px;
-  }
-
-  .portal-root .nav-links {
-    grid-row: 2;
-    grid-column: 1 / -1;
-    justify-self: stretch;
-    justify-content: space-between;
-  }
-
-  .portal-root .nav-link {
-    padding: 6px 8px;
-  }
-
-  .portal-root .theme-picker-slot {
-    grid-row: 1;
-    grid-column: 3;
-  }
-
-  .portal-root .nav-cta,
-  .portal-root .nav-account {
-    grid-row: 1;
-    grid-column: 4;
-  }
+  gap: 20px;
 }
 .portal-root .brand {
   display: flex;
@@ -128,526 +131,604 @@
   width: 36px;
   height: 36px;
   border-radius: 50%;
-  object-fit: cover;
-  background: var(--portal-paper-deep);
-  border: 1px solid var(--portal-rule);
+  flex: none;
   display: block;
+  object-fit: cover;
+  background: #fff;
+  border: 1px solid var(--portal-rule);
+  box-shadow: 0 2px 6px -2px
+    color-mix(in srgb, var(--portal-ink) 25%, transparent);
 }
 .portal-root .brand-name {
-  font-family: var(--portal-mono);
-  font-size: 13px;
+  font-size: 18px;
   font-weight: 700;
-  color: var(--portal-ink-soft);
-}
-.portal-root .brand-name::before {
-  content: '/ ';
-  color: var(--portal-ink-mute);
+  letter-spacing: -0.02em;
 }
 .portal-root .nav-links {
   display: flex;
-  gap: 4px;
+  gap: 2px;
   justify-self: end;
 }
 .portal-root .nav-link {
   text-decoration: none;
   color: var(--portal-ink-soft);
   padding: 8px 14px;
-  border-radius: 6px;
+  border-radius: 8px;
   font-size: 14px;
   font-weight: 500;
   transition:
     color 0.15s,
     background 0.15s;
-  font-family: var(--portal-sans);
-  cursor: pointer;
 }
 .portal-root .nav-link:hover {
   color: var(--portal-ink);
-  background: color-mix(in srgb, var(--portal-ink) 8%, transparent);
+  background: color-mix(in srgb, var(--portal-ink) 6%, transparent);
 }
 /* 主按钮和站内 shadcn 主按钮同色（--primary），切页时不再一黑一红 */
 .portal-root .nav-cta {
   text-decoration: none;
   color: var(--primary-foreground);
   background: var(--portal-brand);
-  padding: 10px 18px;
-  border-radius: 6px;
+  padding: 9px 18px;
+  border-radius: 8px;
   font-size: 14px;
   font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
   transition: background 0.15s;
-  font-family: var(--portal-sans);
 }
 .portal-root .nav-cta:hover {
   background: color-mix(in oklch, var(--portal-brand) 88%, black);
 }
-/* 头像槽与「登录 →」按钮同高，登录前后导航栏不跳动 */
+/* 头像槽与「登录」按钮同高，登录前后导航栏不跳动 */
 .portal-root .nav-account {
   display: flex;
   align-items: center;
-  min-height: 40px;
-}
-
-@media (max-width: 460px) {
-  .portal-root .brand-name {
-    display: none;
-  }
+  min-height: 38px;
 }
 
 /* ───────── hero ───────── */
 .portal-root .hero {
-  max-width: 1240px;
+  width: 100%;
+  max-width: var(--portal-width);
   margin: 0 auto;
-  padding: 80px 32px 64px;
+  padding: clamp(56px, 7vw, 104px) var(--portal-pad) clamp(48px, 5vw, 72px);
   display: grid;
-  grid-template-columns: 1.15fr 0.85fr;
-  gap: 56px;
-  align-items: start;
-  position: relative;
-}
-@media (max-width: 900px) {
-  .portal-root .hero {
-    grid-template-columns: 1fr;
-    gap: 32px;
-    padding-top: 48px;
-  }
-}
-.portal-root .hero-l,
-.portal-root .hero-r {
-  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  gap: clamp(40px, 5vw, 72px);
+  align-items: center;
 }
 .portal-root .hero-l {
-  padding-top: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.portal-root .hero-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  margin-bottom: 24px;
+  border: 1px solid var(--portal-rule);
+  border-radius: 999px;
+  background: var(--portal-card);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--portal-ink-soft);
+}
+.portal-root .hero-eyebrow .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #22a06b;
+  box-shadow: 0 0 0 3px color-mix(in srgb, #22a06b 22%, transparent);
 }
 .portal-root .hero-title {
-  font-family: var(--portal-serif);
-  font-size: clamp(48px, 7vw, 88px);
-  font-weight: 700;
-  line-height: 1.02;
-  letter-spacing: -0.02em;
+  font-size: clamp(40px, 4.6vw, 64px);
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -0.03em;
   color: var(--portal-ink);
-  margin: 0 0 28px;
+  margin: 0 0 20px;
+  text-wrap: balance;
 }
 .portal-root .hero-title em {
   font-style: normal;
   color: var(--portal-brand);
-  position: relative;
-  white-space: nowrap;
 }
-.portal-root .hero-title em::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: -6px;
-  height: 8px;
-  /* 用 mask 让手绘线跟着主题 brand 色走,SVG 里的描边颜色只是 mask 形状 */
-  background-color: var(--portal-brand);
-  -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 8' preserveAspectRatio='none'><path d='M0 5 Q 50 0, 100 4 T 200 3' stroke='black' stroke-width='2' fill='none' stroke-linecap='round'/></svg>")
-    center / 100% 100% no-repeat;
-  mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 8' preserveAspectRatio='none'><path d='M0 5 Q 50 0, 100 4 T 200 3' stroke='black' stroke-width='2' fill='none' stroke-linecap='round'/></svg>")
-    center / 100% 100% no-repeat;
-  opacity: 0.7;
+.portal-root .hero-intro {
+  color: var(--portal-ink-soft);
+  font-size: clamp(16px, 1.2vw, 18px);
+  line-height: 1.75;
+  margin: 0 0 32px;
+  max-width: 30em;
+  text-wrap: pretty;
 }
 .portal-root .hero-ctas {
-  display: inline-flex;
+  display: flex;
   gap: 12px;
-  margin-bottom: 36px;
   flex-wrap: wrap;
 }
 .portal-root .btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
-  padding: 14px 22px;
-  border-radius: 6px;
-  font-size: 14px;
+  height: 48px;
+  padding: 0 24px;
+  border-radius: 10px;
+  font-size: 16px;
   font-weight: 600;
   text-decoration: none;
   cursor: pointer;
-  border: none;
   transition:
     transform 0.15s,
-    background 0.15s;
-  font-family: var(--portal-sans);
+    background 0.15s,
+    border-color 0.15s;
 }
 .portal-root .btn-primary {
   background: var(--portal-brand);
   color: var(--primary-foreground);
-  box-shadow: 0 4px 12px
-    color-mix(in srgb, var(--portal-brand) 30%, transparent);
+  box-shadow: 0 6px 16px -6px
+    color-mix(in srgb, var(--portal-brand) 55%, transparent);
 }
 .portal-root .btn-primary:hover {
   background: color-mix(in oklch, var(--portal-brand) 88%, black);
   transform: translateY(-1px);
 }
+.portal-root .btn-primary svg {
+  transition: transform 0.15s;
+}
+.portal-root .btn-primary:hover svg {
+  transform: translateX(2px);
+}
 .portal-root .btn-ghost {
-  background: transparent;
+  background: var(--portal-card);
   color: var(--portal-ink);
-  border: 1px solid var(--portal-ink);
+  border: 1px solid var(--portal-rule);
 }
 .portal-root .btn-ghost:hover {
-  background: var(--portal-ink);
-  color: var(--portal-paper);
+  border-color: color-mix(in srgb, var(--portal-ink) 35%, transparent);
+}
+
+/* 数据行:模型数 · 可用率 · 工坊数 */
+.portal-root .hero-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px 0;
+  margin: 40px 0 0;
+  padding-top: 24px;
+  border-top: 1px solid var(--portal-rule);
+}
+.portal-root .hero-stats > div {
+  padding: 0 28px;
+  border-left: 1px solid var(--portal-rule);
+}
+.portal-root .hero-stats > div:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+.portal-root .hero-stats dt {
+  font-size: 13px;
+  color: var(--portal-ink-soft);
+  margin-bottom: 4px;
+}
+.portal-root .hero-stats dd {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ───────── 右侧代码窗 ───────── */
 .portal-root .codewin {
-  /* 代码窗永远是深底浅字(窗内语法色都是给深底调的);不能用会随暗色主题翻成
-   * 浅色的 --portal-ink/--portal-paper,否则暗色主题下窗体反相泛白、字看不清。 */
-  background: #0e1a17;
-  color: #f5f1e8;
-  border-radius: 8px;
+  /* 代码窗固定暖炭底、浅字(语法色都按深底调);不能用会随暗色主题翻浅的
+   * --portal-ink,否则暗色主题下窗体反相泛白。 */
+  min-width: 0;
+  background: #221e1b;
+  color: #ece4d8;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--portal-ink) 14%, transparent);
   box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.08) inset,
-    0 24px 48px -16px rgba(14, 26, 23, 0.45);
+    0 1px 0 rgba(255, 255, 255, 0.06) inset,
+    0 30px 60px -30px rgba(40, 28, 20, 0.45),
+    0 12px 24px -16px rgba(40, 28, 20, 0.25);
   overflow: hidden;
-  position: relative;
-  transform: rotate(0.4deg);
 }
 .portal-root .codewin-head {
-  padding: 12px 18px;
-  background: rgba(255, 255, 255, 0.02);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
   display: flex;
   align-items: center;
   gap: 8px;
   font-family: var(--portal-mono);
-  font-size: 12px;
-  color: rgba(245, 241, 232, 0.5);
+  font-size: 12.5px;
 }
-.portal-root .cw-bullets {
-  display: flex;
-  gap: 6px;
-  margin-right: 8px;
-}
-.portal-root .cw-bullets span {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-}
-.portal-root .cw-bullets span:nth-child(1) {
-  background: #ff5f57;
-}
-.portal-root .cw-bullets span:nth-child(2) {
-  background: #febc2e;
-}
-.portal-root .cw-bullets span:nth-child(3) {
-  background: #28c840;
-}
-.portal-root .cw-tab {
-  margin-left: auto;
-  background: rgba(255, 255, 255, 0.08);
-  padding: 3px 10px;
-  border-radius: 4px;
-  font-size: 11px;
-}
-.portal-root .codewin-body {
-  padding: 22px 24px 24px;
-  font-family: var(--portal-mono);
-  font-size: 13px;
-  line-height: 1.75;
-  overflow-x: auto;
-}
-.portal-root .cw-line {
-  display: block;
-  white-space: pre;
-}
-/* 窄屏折行，避免右侧被裁且看不出能横滑 */
-@media (max-width: 720px) {
-  .portal-root .cw-line {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-}
-.portal-root .cw-comment {
-  color: rgba(245, 241, 232, 0.4);
-}
-.portal-root .cw-key {
-  color: #c084fc;
-}
-.portal-root .cw-str {
-  color: #5dd6a9;
-}
-.portal-root .cw-fn {
-  color: #fbbf24;
-}
-.portal-root .cw-var {
-  color: #93c5fd;
-}
-.portal-root .cw-punct {
-  color: rgba(245, 241, 232, 0.5);
-}
-.portal-root .cw-plain {
-  color: #f5f1e8;
-}
-.portal-root .codewin-foot {
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  padding: 12px 18px;
-  font-family: var(--portal-mono);
-  font-size: 11px;
-  color: rgba(245, 241, 232, 0.45);
-  display: flex;
-  justify-content: space-between;
-}
+.portal-root .cw-tabs,
+.portal-root .codewin button,
 .portal-root .codewin-foot a {
-  color: color-mix(in oklch, var(--portal-brand) 75%, white);
-  text-decoration: none;
-}
-.portal-root .codewin-foot .blink {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: color-mix(in oklch, var(--portal-brand) 75%, white);
-  box-shadow: 0 0 8px color-mix(in oklch, var(--portal-brand) 75%, white);
-  animation: portal-pulse 1.6s ease-in-out infinite;
-  margin-right: 6px;
-}
-@keyframes portal-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
-}
-
-/* ───────── 通用 section head ───────── */
-.portal-root .section-head {
-  display: flex;
-  align-items: end;
-  justify-content: space-between;
-  margin-bottom: 32px;
-  gap: 24px;
-}
-.portal-root .section-h {
-  font-family: var(--portal-serif);
-  font-size: 42px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 1.1;
-  color: var(--portal-ink);
-  margin: 0;
-}
-
-/* ───────── 工坊墙 ───────── */
-.portal-root .wall-wrap {
-  max-width: 1240px;
-  margin: 0 auto;
-  padding: 64px 32px 96px;
-  border-top: 1px solid var(--portal-rule);
-}
-.portal-root .wall {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 32px 24px;
-}
-@media (max-width: 1000px) {
-  .portal-root .wall {
-    grid-template-columns: repeat(3, 1fr);
-  }
-}
-@media (max-width: 720px) {
-  .portal-root .wall {
-    grid-template-columns: repeat(2, 1fr);
-  }
-}
-@media (max-width: 460px) {
-  .portal-root .wall {
-    grid-template-columns: 1fr;
-  }
-  /* 单列时按内容高度，不再保持近正方形（否则每张卡大半是空白）；
-   * 这条写在基础 .note 规则之前，靠多一级 .wall 提高优先级 */
-  .portal-root .wall .note {
-    aspect-ratio: auto;
-    min-height: 168px;
-  }
-}
-
-.portal-root .note {
-  position: relative;
-  aspect-ratio: 1 / 1.05;
-  padding: 24px 22px 20px;
-  border-radius: 2px;
-  box-shadow:
-    0 1px 1px rgba(0, 0, 0, 0.06),
-    0 14px 28px -10px rgba(14, 26, 23, 0.22);
-  /* 便签背景是写死的浅色纸(下面 .c-image 等),所以文字/箭头一律用固定深墨,
-   * 不能用会随暗色主题翻浅的 --portal-ink,否则暗色下浅底浅字、标题消失。
-   * .c-market 那张反相卡在下方单独覆盖,不受影响。 */
-  text-decoration: none;
-  color: #0e1a17;
-  display: flex;
-  flex-direction: column;
-  transition:
-    transform 0.3s cubic-bezier(0.4, 0, 0.2, 1),
-    box-shadow 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  transform-origin: center top;
-}
-.portal-root .note:nth-child(odd) {
-  transform: rotate(-1.1deg);
-}
-.portal-root .note:nth-child(even) {
-  transform: rotate(1.4deg);
-}
-.portal-root .note:nth-child(3n) {
-  transform: rotate(-1.8deg);
-}
-.portal-root .note:nth-child(4n) {
-  transform: rotate(2deg);
-}
-.portal-root .note:hover {
-  transform: rotate(0deg) translateY(-8px) scale(1.03);
-  box-shadow:
-    0 2px 4px rgba(0, 0, 0, 0.08),
-    0 28px 44px -12px rgba(14, 26, 23, 0.36);
-  z-index: 2;
-}
-.portal-root .note::before {
-  content: '';
-  position: absolute;
-  top: -8px;
-  left: 50%;
-  transform: translateX(-50%) rotate(-2deg);
-  width: 56px;
-  height: 16px;
-  background: color-mix(in srgb, var(--portal-brand) 30%, transparent);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
-}
-.portal-root .note .idx {
-  font-family: var(--portal-mono);
-  font-size: 11px;
-  color: rgba(14, 26, 23, 0.4);
-  letter-spacing: 0.08em;
-  margin-bottom: 10px;
-}
-.portal-root .note .name {
-  font-family: var(--portal-serif);
-  font-size: 22px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-  margin: 0 0 2px;
-  color: #0e1a17;
-}
-.portal-root .note .en {
-  font-family: var(--portal-mono);
-  font-size: 11px;
-  color: rgba(14, 26, 23, 0.5);
-  margin-bottom: 12px;
-}
-.portal-root .note .desc {
-  font-size: 13px;
-  line-height: 1.55;
-  color: rgba(14, 26, 23, 0.72);
-  flex: 1;
-}
-.portal-root .note .arrow {
-  margin-top: 12px;
-  align-self: flex-end;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  background: rgba(14, 26, 23, 0.1);
   display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 6px;
+}
+.portal-root .cw-tabs {
+  gap: 2px;
+}
+.portal-root .codewin button {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 7px;
+  color: #a69c90;
+  cursor: pointer;
   transition:
-    background 0.2s,
+    background 0.15s,
+    color 0.15s;
+}
+.portal-root .codewin button:hover {
+  color: #ece4d8;
+}
+.portal-root .codewin button[aria-pressed='true'] {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.portal-root .codewin .cw-copy {
+  margin-left: auto;
+  font-family: var(--portal-sans);
+}
+.portal-root .codewin-body {
+  margin: 0;
+  padding: 22px 24px;
+  font: 13.5px/1.85 var(--portal-mono);
+  color: #d9cfc2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 2;
+}
+.portal-root .cw-key {
+  color: #f0a58f;
+}
+.portal-root .cw-str {
+  color: #b8d08e;
+}
+.portal-root .cw-fn {
+  color: #ecc97c;
+}
+.portal-root .codewin-foot {
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 12px 24px;
+  color: #a69c90;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.portal-root .codewin-foot a {
+  color: #ece4d8;
+  font-weight: 500;
+  text-decoration: none;
+  flex: none;
+}
+.portal-root .codewin-foot a:hover {
+  text-decoration: underline;
+}
+.portal-root .codewin :is(button, a):focus-visible {
+  outline-color: #ecc97c;
+}
+
+/* ───────── 模型条 ───────── */
+.portal-root .model-strip {
+  width: 100%;
+  max-width: var(--portal-width);
+  margin: 0 auto;
+  padding: 0 var(--portal-pad);
+}
+.portal-root .model-strip,
+.portal-root .model-strip ul,
+.portal-root .model-strip li,
+.portal-root .model-strip a {
+  display: flex;
+  align-items: center;
+}
+.portal-root .model-strip ul {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 22px 0;
+  list-style: none;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px 24px;
+  border-block: 1px solid var(--portal-rule);
+}
+.portal-root .model-strip li {
+  gap: 9px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--portal-ink-soft);
+}
+.portal-root .model-strip a {
+  flex: none;
+  gap: 6px;
+  align-self: stretch;
+  padding-left: 28px;
+  margin-left: 28px;
+  border-left: 1px solid var(--portal-rule);
+  color: var(--portal-brand);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.portal-root .model-strip a:hover {
+  text-decoration: underline;
+}
+
+/* ───────── 工坊 ───────── */
+.portal-root .studios {
+  width: 100%;
+  max-width: var(--portal-width);
+  margin: 0 auto;
+  padding: clamp(56px, 6vw, 88px) var(--portal-pad) clamp(64px, 7vw, 104px);
+}
+.portal-root .section-head {
+  margin-bottom: 32px;
+}
+.portal-root .section-kicker {
+  display: block;
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--portal-brand);
+}
+.portal-root .section-h {
+  font-size: clamp(26px, 2.6vw, 36px);
+  font-weight: 800;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  margin: 0;
+}
+.portal-root .studio-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+.portal-root .studio {
+  --tone: var(--portal-brand);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 24px;
+  border-radius: 14px;
+  border: 1px solid var(--portal-rule);
+  background: var(--portal-card);
+  color: var(--portal-ink);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+  transition:
+    transform 0.2s ease,
+    border-color 0.2s ease,
+    box-shadow 0.2s ease;
+}
+.portal-root .studio:is(:hover, :focus-visible) {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--tone) 45%, var(--portal-rule));
+  box-shadow: 0 16px 32px -20px
+    color-mix(in srgb, var(--portal-ink) 35%, transparent);
+}
+.portal-root .studio-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  margin-bottom: 18px;
+  color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 13%, transparent);
+}
+.portal-root .studio-name {
+  margin: 0 0 6px;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.portal-root .studio-desc {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--portal-ink-soft);
+  text-wrap: pretty;
+}
+.portal-root .studio-arrow {
+  position: absolute;
+  top: 24px;
+  right: 22px;
+  color: var(--portal-ink-soft);
+  opacity: 0.45;
+  transition:
+    opacity 0.2s,
     transform 0.2s,
     color 0.2s;
 }
-.portal-root .note:hover .arrow {
-  background: var(--portal-ink);
-  color: var(--portal-paper);
-  transform: translateX(2px);
+.portal-root .studio:is(:hover, :focus-visible) .studio-arrow {
+  opacity: 1;
+  color: var(--tone);
+  transform: translate(2px, -2px);
 }
-.portal-root .note .arrow svg {
-  width: 12px;
-  height: 12px;
+.portal-root .studio-docs {
+  background: transparent;
+  border-style: dashed;
 }
 
-.portal-root .c-image {
-  background: #f4d8c4;
+/* 图标色:中饱和、明度相近,浅色/深色主题下都清楚 */
+.portal-root .tone-image {
+  --tone: #e0613f;
 }
-.portal-root .c-video {
-  background: #d4d2e8;
+.portal-root .tone-video {
+  --tone: #7a5fd6;
 }
-.portal-root .c-diagram {
-  background: #cdddd9;
+.portal-root .tone-canvas {
+  --tone: #c98a12;
 }
-.portal-root .c-docx {
-  background: #d6e2c9;
+.portal-root .tone-voice {
+  --tone: #d1477a;
 }
-.portal-root .c-canvas {
-  background: #f0e4b6;
+.portal-root .tone-omni {
+  --tone: #1f9a8a;
 }
-.portal-root .c-voice {
-  background: #efcec9;
+.portal-root .tone-diagram {
+  --tone: #2f7fd0;
 }
-.portal-root .c-omni {
-  background: #c4dad3;
+.portal-root .tone-docx {
+  --tone: #4f9a3c;
 }
-/* 反相卡和代码窗一样固定深底浅字；用 --portal-ink 做底会在夜阑下翻成浅底，
- * 配上写死的米白字就看不见了 */
-.portal-root .c-market {
-  background: #0e1a17;
-  color: #f5f1e8;
+
+/* ───────── footer ───────── */
+/* 分隔线要和上面内容同宽,所以左右留白走 margin 而不是 padding */
+.portal-root .portal-foot {
+  width: calc(100% - 2 * var(--portal-pad));
+  max-width: calc(var(--portal-width) - 2 * var(--portal-pad));
+  margin: auto auto 0;
+  padding: 28px 0 36px;
+  border-top: 1px solid var(--portal-rule);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 32px;
+  flex-wrap: wrap;
 }
-.portal-root .c-market::before {
-  background: rgba(245, 241, 232, 0.25);
+.portal-root .foot-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 15px;
+  font-weight: 700;
 }
-.portal-root .c-market .name {
-  color: #f5f1e8;
-}
-.portal-root .c-market .desc {
-  color: rgba(245, 241, 232, 0.7);
-}
-.portal-root .c-market .idx,
-.portal-root .c-market .en {
-  color: rgba(245, 241, 232, 0.5);
-}
-.portal-root .c-market .arrow {
-  background: rgba(245, 241, 232, 0.15);
-  color: #f5f1e8;
+.portal-root .foot-brand .brand-mark {
+  width: 28px;
+  height: 28px;
 }
 
 /* ───────── 入场动效 ───────── */
-.portal-root .portal-foot {
-  max-width: 1240px;
-  margin: 0 auto;
-  padding: 24px 32px 32px;
-  border-top: 1px solid var(--portal-rule);
-}
-@media (max-width: 820px) {
-  .portal-root .portal-foot {
-    padding: 20px 16px 24px;
-  }
-}
 @keyframes portal-fade-up {
   from {
     opacity: 0;
-    transform: translateY(16px);
+    transform: translateY(12px);
   }
   to {
     opacity: 1;
     transform: translateY(0);
   }
 }
-.portal-root .hero-title,
-.portal-root .hero-ctas,
-.portal-root .codewin {
-  animation: portal-fade-up 0.7s cubic-bezier(0.4, 0, 0.2, 1) both;
-}
-.portal-root .hero-title {
-  animation-delay: 0.08s;
-}
-.portal-root .hero-ctas {
-  animation-delay: 0.16s;
+.portal-root :is(.hero-l, .codewin) {
+  animation: portal-fade-up 0.6s cubic-bezier(0.4, 0, 0.2, 1) both;
 }
 .portal-root .codewin {
-  animation-delay: 0.24s;
+  animation-delay: 0.12s;
+}
+
+/* ───────── 响应式 ───────── */
+@media (max-width: 1040px) {
+  .portal-root .studio-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 940px) {
+  .portal-root .logo-art {
+    top: 60px;
+    right: -120px;
+    width: 420px;
+    opacity: 0.3;
+  }
+  .portal-root .hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .portal-root .model-strip {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .portal-root .model-strip ul {
+    justify-content: center;
+  }
+  .portal-root .model-strip a {
+    justify-content: center;
+    margin: 0;
+    padding: 16px 0 0;
+    border: 0;
+  }
+}
+@media (max-width: 820px) {
+  .portal-root {
+    --portal-pad: 18px;
+  }
+  .portal-root .nav-inner {
+    grid-template-columns: auto 1fr auto auto;
+    gap: 8px 12px;
+  }
+  .portal-root .nav-links {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    justify-self: stretch;
+    justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  .portal-root .nav-link {
+    padding: 6px 8px;
+    font-size: 13px;
+  }
+  .portal-root .theme-picker-slot {
+    grid-row: 1;
+    grid-column: 3;
+  }
+  .portal-root .nav-cta,
+  .portal-root .nav-account {
+    grid-row: 1;
+    grid-column: 4;
+  }
+  .portal-root .portal-foot {
+    flex-direction: column;
+    align-items: center;
+  }
+}
+@media (max-width: 560px) {
+  .portal-root .hero {
+    padding-top: 40px;
+  }
+  .portal-root .btn {
+    flex: 1;
+    padding: 0 16px;
+  }
+  .portal-root .hero-stats > div {
+    padding: 0 18px;
+  }
+  .portal-root .hero-stats dd {
+    font-size: 22px;
+  }
+  .portal-root .studio-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .portal-root .cw-copy span {
+    display: none;
+  }
+  .portal-root .codewin-body {
+    padding: 16px;
+    font-size: 12px;
+  }
+  .portal-root .codewin-foot {
+    padding: 12px 16px;
+    font-size: 12px;
+  }
+  .portal-root .model-strip li {
+    font-size: 15px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .portal-root :is(.hero-l, .codewin, .studio, .btn, .studio-arrow, svg) {
+    animation: none;
+    transition: none;
+  }
+  .portal-root :is(.studio, .btn):hover {
+    transform: none;
+  }
 }

@@ -61,6 +61,7 @@ export function UpstreamRatioSyncTable({
   const { t } = useTranslation()
   const [search, setSearch] = useState('')
   const [ratioTypeFilter, setRatioTypeFilter] = useState<string>('')
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 })
 
   const dataSource = useMemo<ModelRow[]>(() => {
     return Object.entries(differences).map(([model, ratioTypes]) => {
@@ -161,15 +162,23 @@ export function UpstreamRatioSyncTable({
     handleBulkUnselect
   )
 
+  const lastPage = Math.max(
+    0,
+    Math.ceil(filteredData.length / pagination.pageSize) - 1
+  )
+  if (pagination.pageIndex > lastPage) {
+    setPagination({ ...pagination, pageIndex: lastPage })
+  }
+
   const table = useReactTable({
     data: filteredData,
     columns,
     getCoreRowModel: getCoreRowModel(),
     getPaginationRowModel: getPaginationRowModel(),
     getRowId: (row) => row.key,
-    initialState: {
-      pagination: { pageSize: 10 },
-    },
+    state: { pagination },
+    onPaginationChange: setPagination,
+    autoResetPageIndex: false,
   })
 
   if (dataSource.length === 0) {
@@ -206,14 +215,20 @@ export function UpstreamRatioSyncTable({
           <Input
             placeholder={t('Search model name...')}
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value)
+              table.setPageIndex(0)
+            }}
             disabled={isDisabled}
             className='ps-8'
           />
         </div>
         <Select
           value={ratioTypeFilter}
-          onValueChange={setRatioTypeFilter}
+          onValueChange={(value) => {
+            setRatioTypeFilter(value)
+            table.setPageIndex(0)
+          }}
           disabled={isDisabled}
         >
           <SelectTrigger className='w-full sm:w-56'>

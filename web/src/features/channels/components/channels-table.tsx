@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { useSearch, useNavigate } from '@tanstack/react-router'
 import {
   flexRender,
   getCoreRowModel,
@@ -17,7 +17,7 @@ import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
-import { useTableUrlState } from '@/hooks/use-table-url-state'
+import { useTableUrlState, type NavigateFn } from '@/hooks/use-table-url-state'
 import { Input } from '@/components/ui/input'
 import {
   Table,
@@ -34,6 +34,8 @@ import {
   TableSkeleton,
   TableEmpty,
   MobileCardList,
+  pinnedActionsCell,
+  pinnedActionsHead,
 } from '@/components/data-table'
 import { DataTablePagination } from '@/components/data-table/pagination'
 import { PageFooterPortal } from '@/components/layout'
@@ -70,7 +72,9 @@ import { useChannelsColumns } from './channels-columns'
 import { useChannels } from './channels-provider'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 
-const route = getRouteApi('/_authenticated/channels/')
+// eflow: 渠道表同时挂在 /channels 与 /admin/channels/list 下，
+// search/navigate 用宽松路由读取，不再绑定单一 route id。
+
 
 function isDisabledChannelRow(channel: Channel) {
   return (
@@ -107,8 +111,8 @@ export function ChannelsTable() {
     onPaginationChange,
     ensurePageInRange,
   } = useTableUrlState({
-    search: route.useSearch(),
-    navigate: route.useNavigate(),
+    search: useSearch({ strict: false }),
+    navigate: useNavigate() as unknown as NavigateFn,
     pagination: {
       defaultPage: 1,
       defaultPageSize: isMobile ? 10 : DEFAULT_PAGE_SIZE,
@@ -560,6 +564,7 @@ export function ChannelsTable() {
             },
             {
               columnId: 'group',
+              translateOptionLabels: false,
               title: t('Group'),
               options: groupFilterOptions,
               singleSelect: true,
@@ -607,6 +612,7 @@ export function ChannelsTable() {
                         <TableHead
                           key={header.id}
                           style={{ width: header.getSize() }}
+                          className={pinnedActionsHead(header.column.id)}
                         >
                           {header.isPlaceholder
                             ? null
@@ -676,6 +682,9 @@ export function ChannelsTable() {
                           <TableCell
                             key={cell.id}
                             data-column-id={cell.column.id}
+                            className={pinnedActionsCell(cell.column.id, {
+                              disabled: isDisabledChannelRow(row.original),
+                            })}
                           >
                             {flexRender(
                               cell.column.columnDef.cell,

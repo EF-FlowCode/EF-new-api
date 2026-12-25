@@ -130,7 +130,7 @@ export function AmountDiscountVisualEditor({
         <div className='rounded-md border'>
           {/* Desktop table view */}
           <div className='hidden sm:block'>
-            <Table>
+            <Table pinActions>
               <TableHeader>
                 <TableRow>
                   <TableHead>{t('Recharge Amount')}</TableHead>

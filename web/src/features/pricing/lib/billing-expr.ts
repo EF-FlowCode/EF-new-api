@@ -74,8 +74,8 @@ export const BILLING_VARS: BillingVar[] = [
     key: 'cc',
     field: 'cacheCreatePrice',
     tierField: 'cache_create_unit_cost',
-    label: 'Cache create price',
-    shortLabel: 'Cache Write (5m)',
+    label: 'Cache write price (5m/30m)',
+    shortLabel: 'Cache Write (5m/30m)',
     side: 'input',
     group: 'cache',
   },
@@ -83,7 +83,7 @@ export const BILLING_VARS: BillingVar[] = [
     key: 'cc1h',
     field: 'cacheCreate1hPrice',
     tierField: 'cache_create_1h_unit_cost',
-    label: 'Cache create (1h) price',
+    label: 'Cache write price (1h)',
     shortLabel: 'Cache Write (1h)',
     side: 'input',
     group: 'cache',
@@ -93,7 +93,7 @@ export const BILLING_VARS: BillingVar[] = [
     key: 'cc12h',
     field: 'cacheCreate12hPrice',
     tierField: 'cache_create_12h_unit_cost',
-    label: 'Cache create (12h) price',
+    label: 'Cache write price (12h)',
     shortLabel: 'Cache Write (12h)',
     side: 'input',
     group: 'cache',
@@ -540,6 +540,67 @@ export function parseFlatTokenBillingExpr(
 
   if (coefficients.p === undefined || coefficients.c === undefined) return null
   return { label: call.label, coefficients }
+}
+
+// Public pricing must never execute a model's expression. Only accept a
+// complete time condition and two identical linear prices scaled as a whole.
+export function parseWeekdayPricing(expr: string) {
+  if (!expr.includes('weekday')) return null
+  const legacy = legacyExpressionView(expr)
+  if (legacy === null) return null
+  const body = unwrapExprParens(legacy)
+  const calls = findTierCalls(body)
+  if (calls.length !== 2) return null
+  const [peak, base] = calls
+  if (
+    body.slice(peak.endIdx + 1, base.startIdx).trim() !== ':' ||
+    body.slice(base.endIdx + 1).trim() !== ''
+  )
+    return null
+  const prefix = body.slice(0, peak.startIdx).trim()
+  if (!prefix.endsWith('?')) return null
+  const condition = unwrapExprParens(prefix.slice(0, -1))
+  const days =
+    /^weekday\(\s*"([^"]+)"\s*\)\s*>=\s*1\s*&&\s*weekday\(\s*"\1"\s*\)\s*<=\s*5\s*&&\s*([\s\S]+)$/.exec(
+      condition
+    )
+  if (!days) return null
+  const [, timezone, windows] = days
+  // Without the outer parentheses the second window also applies on weekends.
+  const hours = unwrapExprParens(windows)
+  if (windows.includes('||') && hours === windows.trim()) return null
+  const scaled = /^\(([^()]+)\)\s*\*\s*(\d+(?:\.\d+)?)$/.exec(peak.bodyExpr)
+  if (!scaled) return null
+  const multiplier = Number(scaled[2])
+  if (!(multiplier > 0) || !Number.isFinite(multiplier)) return null
+  const standard = body.slice(base.startIdx, base.endIdx + 1)
+  const flat = parseFlatTokenBillingExpr(standard)
+  const peakPrice = parseFlatTokenBillingExpr(
+    'tier("price", ' + scaled[1] + ')'
+  )
+  if (
+    !flat ||
+    !peakPrice ||
+    FLAT_TOKEN_BILLING_VARS.some(
+      (key) => flat.coefficients[key] !== peakPrice.coefficients[key]
+    )
+  )
+    return null
+
+  const periods = []
+  for (const part of hours.split('||')) {
+    const match =
+      /^hour\(\s*"([^"]+)"\s*\)\s*>=\s*(\d{1,2})\s*&&\s*hour\(\s*"\1"\s*\)\s*<\s*(\d{1,2})$/.exec(
+        unwrapExprParens(part)
+      )
+    if (!match || match[1] !== timezone) return null
+    const startHour = Number(match[2])
+    const endHour = Number(match[3])
+    if (startHour >= endHour || endHour > 24) return null
+    periods.push({ timezone, startHour, endHour, multiplier })
+  }
+  const [tier] = parseTiersFromExpr(standard)
+  return { tier, peakLabel: peak.label, timezone, periods }
 }
 
 export function parseTiersFromExpr(exprStr: string): ParsedTier[] {

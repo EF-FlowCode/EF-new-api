@@ -86,6 +86,23 @@ func TestTokenCacheHealthyHashKeepsLiveCounters(t *testing.T) {
 	require.Equal(t, "cached-name", cached.Name, "healthy hash must only get its TTL refreshed")
 }
 
+func TestTokenCacheWalletGrantRepair(t *testing.T) {
+	useAuthCacheTestRedis(t)
+	ctx := context.Background()
+	token := Token{Id: 311, UserId: 309, Key: "quota-test", Status: common.TokenStatusEnabled, ExpiredTime: -1, RemainQuota: 100, AllowUserQuotaQuery: true}
+	_, err := cacheInitToken(token)
+	require.NoError(t, err)
+	key := getTokenCacheKey(token.Key)
+	require.NoError(t, common.RDB.HDel(ctx, key, "AllowUserQuotaQuery").Err())
+	require.NoError(t, common.RDB.HSet(ctx, key, "RemainQuota", "43").Err())
+	_, err = cacheInitToken(token)
+	require.NoError(t, err)
+	saved, err := cacheGetTokenByKey(token.Key)
+	require.NoError(t, err)
+	require.True(t, saved.AllowUserQuotaQuery)
+	require.Equal(t, 43, saved.RemainQuota)
+}
+
 func TestUserCacheRepairsUnreadableHash(t *testing.T) {
 	ctx := context.Background()
 	for _, tc := range []struct {

@@ -51,16 +51,27 @@ type enabledOptionRequirement struct {
 	message      string
 }
 
+// Web console messages of the option checks (common.Message keys).
+const (
+	msgGitHubOAuthMissingCredentials   = "GitHub OAuth cannot be enabled. Enter the Client ID and Client Secret first"
+	msgDiscordOAuthMissingCredentials  = "Discord OAuth cannot be enabled. Enter the Client ID and Client Secret first"
+	msgOIDCMissingCredentials          = "OIDC login cannot be enabled. Enter the client credentials and the Authorization, Token and UserInfo endpoints first"
+	msgTelegramOAuthMissingCredentials = "Telegram OAuth cannot be enabled. Enter the Bot Token and Bot Name first"
+	msgLinuxDOOAuthMissingCredentials  = "LinuxDO OAuth cannot be enabled. Enter the Client ID and Client Secret first"
+	msgWeChatAuthMissingCredentials    = "WeChat login cannot be enabled. Enter the server address and Token first"
+	msgTurnstileMissingCredentials     = "Turnstile verification cannot be enabled. Enter the Site Key and Secret Key first"
+)
+
 var enabledOptionRequirements = []enabledOptionRequirement{
 	{
 		enabledKey:   "GitHubOAuthEnabled",
 		requiredKeys: []string{"GitHubClientId", "GitHubClientSecret"},
-		message:      "无法启用 GitHub OAuth，请先填写 Client ID 和 Client Secret",
+		message:      msgGitHubOAuthMissingCredentials,
 	},
 	{
 		enabledKey:   "discord.enabled",
 		requiredKeys: []string{"discord.client_id", "discord.client_secret"},
-		message:      "无法启用 Discord OAuth，请先填写 Client ID 和 Client Secret",
+		message:      msgDiscordOAuthMissingCredentials,
 	},
 	{
 		enabledKey: "oidc.enabled",
@@ -71,27 +82,27 @@ var enabledOptionRequirements = []enabledOptionRequirement{
 			"oidc.token_endpoint",
 			"oidc.user_info_endpoint",
 		},
-		message: "无法启用 OIDC 登录，请先填写客户端凭据和 Authorization、Token、UserInfo 端点",
+		message: msgOIDCMissingCredentials,
 	},
 	{
 		enabledKey:   "TelegramOAuthEnabled",
 		requiredKeys: []string{"TelegramBotToken", "TelegramBotName"},
-		message:      "无法启用 Telegram OAuth，请先填写 Bot Token 和 Bot Name",
+		message:      msgTelegramOAuthMissingCredentials,
 	},
 	{
 		enabledKey:   "LinuxDOOAuthEnabled",
 		requiredKeys: []string{"LinuxDOClientId", "LinuxDOClientSecret"},
-		message:      "无法启用 LinuxDO OAuth，请先填写 Client ID 和 Client Secret",
+		message:      msgLinuxDOOAuthMissingCredentials,
 	},
 	{
 		enabledKey:   "WeChatAuthEnabled",
 		requiredKeys: []string{"WeChatServerAddress", "WeChatServerToken"},
-		message:      "无法启用微信登录，请先填写服务器地址和 Token",
+		message:      msgWeChatAuthMissingCredentials,
 	},
 	{
 		enabledKey:   "TurnstileCheckEnabled",
 		requiredKeys: []string{"TurnstileSiteKey", "TurnstileSecretKey"},
-		message:      "无法启用 Turnstile 校验，请先填写 Site Key 和 Secret Key",
+		message:      msgTurnstileMissingCredentials,
 	},
 }
 
@@ -165,7 +176,7 @@ func validateOptionDependencies(current, updates map[string]string, complianceCo
 		}
 		for _, key := range requirement.requiredKeys {
 			if strings.TrimSpace(merged[key]) == "" {
-				return errors.New(requirement.message)
+				return common.NewMessage(requirement.message)
 			}
 		}
 	}
@@ -173,7 +184,7 @@ func validateOptionDependencies(current, updates map[string]string, complianceCo
 	if optionKeysTouched(updates, "EmailDomainRestrictionEnabled", "EmailDomainWhitelist") &&
 		isOptionEnabled(merged, "EmailDomainRestrictionEnabled") &&
 		!hasValidEmailDomain(merged["EmailDomainWhitelist"]) {
-		return errors.New("无法启用邮箱域名限制，请至少填写一个有效域名")
+		return common.NewMessage("Email domain restriction cannot be enabled. Enter at least one valid domain")
 	}
 	return nil
 }
@@ -193,7 +204,7 @@ func optionValue(current, updates map[string]string, key string) string {
 
 func writeOptionValidationError(c *gin.Context, err error) {
 	if errors.Is(err, errPaymentComplianceRequired) {
-		common.ApiErrorI18n(c, i18n.MsgPaymentComplianceRequired)
+		common.ApiErrorT(c, "Payment, redemption, subscription, and invitation reward features are disabled. The administrator must confirm compliance terms before enabling them.")
 		return
 	}
 	common.ApiError(c, err)
@@ -206,12 +217,10 @@ func writeOptionValidationError(c *gin.Context, err error) {
 // to save a corrected value rather than wait.
 func writeOptionSaveError(c *gin.Context, err error) {
 	if errors.Is(err, model.ErrOptionSavedNotPublished) {
-		common.SysError("option saved but not published: " + err.Error())
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "设置已写入数据库，但当前进程未能应用，请查看系统日志并修正后重新保存",
-			"data":    gin.H{"saved": true},
-		})
+		common.SysError(common.LogText("option saved but not published: %s", err.Error()))
+		common.ApiErrorStatus(c, http.StatusOK,
+			common.NewMessage("Settings were written to the database but this process could not apply them. Check the system log, fix the value and save again"),
+			gin.H{"data": gin.H{"saved": true}})
 		return
 	}
 	writeOptionValidationError(c, err)
@@ -297,10 +306,11 @@ type OptionUpdateRequest struct {
 }
 
 type OptionsBulkUpdateRequest struct {
-	Options []OptionUpdateRequest `json:"options"`
+	Options     []OptionUpdateRequest `json:"options"`
+	PricingBase map[string]string     `json:"pricing_base,omitempty"`
 }
 
-var errOptionValueMissing = errors.New("设置值不能为空")
+var errOptionValueMissing = common.NewMessage("The setting value cannot be empty")
 
 // optionValueString converts a decoded JSON value into its stored form. A
 // missing value used to be stored as the literal "<nil>" and objects as Go's
@@ -332,6 +342,9 @@ var bulkOptionKeys = map[string]struct{}{
 	"GroupRatio": {}, "TopupGroupRatio": {}, "UserUsableGroups": {}, "GroupGroupRatio": {},
 	"AutoGroups": {}, "DefaultUseAutoGroup": {}, "group_ratio_setting.group_special_usable_group": {},
 	"payment_setting.amount_discount": {}, model.PricingGroupEndpointOverridesOption: {}, model.ModelContextWindowsOption: {},
+	// 模型广场推荐排序（四项一起保存，任一项无效整组不生效）。
+	"model_square_setting.sort_mode": {}, "model_square_setting.sort_metric": {},
+	"model_square_setting.sort_days": {}, "model_square_setting.sort_models": {},
 
 	// Payment gateways. Compliance confirmation remains exclusive to its
 	// dedicated endpoint and is intentionally absent from this list.
@@ -465,32 +478,32 @@ func isBulkOptionAllowed(key string) bool {
 func UpdateOptionsBulk(c *gin.Context) {
 	var request OptionsBulkUpdateRequest
 	if err := common.DecodeJson(c.Request.Body, &request); err != nil || len(request.Options) == 0 || len(request.Options) > 100 {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "无效的参数"})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
 	values := make(map[string]string, len(request.Options))
 	for _, option := range request.Options {
 		key := strings.TrimSpace(option.Key)
 		if key == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "设置键不能为空"})
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("The setting key cannot be empty"))
 			return
 		}
 		if !isBulkOptionAllowed(key) {
-			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "批量接口不允许更新该设置"})
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("This setting cannot be updated through the bulk API"))
 			return
 		}
 		if _, duplicated := values[key]; duplicated {
-			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "批量设置键不能重复"})
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Bulk setting keys cannot repeat"))
 			return
 		}
 		value, err := optionValueString(option.Value)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+			common.ApiErrorStatus(c, http.StatusBadRequest, err)
 			return
 		}
 		values[key] = value
 	}
-	if err := model.UpdateOptionsBulkValidated(values, func(current map[string]string) error {
+	if err := model.UpdateOptionsByActor(c.GetInt("id"), values, request.PricingBase, func(current map[string]string) error {
 		return validateOptionUpdateDependencies(current, values)
 	}); err != nil {
 		writeOptionSaveError(c, err)
@@ -503,22 +516,19 @@ func UpdateOption(c *gin.Context) {
 	var option OptionUpdateRequest
 	err := common.DecodeJson(c.Request.Body, &option)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": "无效的参数",
-		})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
 	value, err := optionValueString(option.Value)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+		common.ApiErrorStatus(c, http.StatusBadRequest, err)
 		return
 	}
 	if isPaymentComplianceOptionKey(option.Key) {
-		common.ApiErrorMsg(c, "合规确认字段不允许通过通用设置接口修改")
+		common.ApiErrorT(c, "Compliance confirmation fields cannot be changed through the general settings API")
 		return
 	}
-	err = model.UpdateOptionValidated(option.Key, value, func(current map[string]string) error {
+	err = model.UpdateOptionsByActor(c.GetInt("id"), map[string]string{option.Key: value}, nil, func(current map[string]string) error {
 		return validateOptionUpdateDependencies(current, map[string]string{option.Key: value})
 	})
 	if err != nil {
@@ -538,48 +548,42 @@ func TestSMTPEmail(c *gin.Context) {
 		To string `json:"to"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": "请求体无效: " + err.Error(),
-		})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid request body: {{error}}", map[string]any{"error": err.Error()}))
 		return
 	}
 	to := strings.TrimSpace(req.To)
 	if err := common.Validate.Var(to, "required,email"); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "无效的收件邮箱",
-		})
+		common.ApiErrorT(c, "Invalid recipient email address")
 		return
 	}
 	smtpSettings := common.GetSMTPSettings()
 	branding := common.GetBrandingSettings()
 	if smtpSettings.Server == "" || smtpSettings.Account == "" {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "SMTP 未配置完整 (Server / Account 缺失)",
-		})
+		common.ApiErrorT(c, "SMTP is not fully configured (Server / Account missing)")
 		return
 	}
-	subject := fmt.Sprintf("[%s] SMTP 测试邮件", branding.SystemName)
+	// 测试邮件发给管理员自己，跟请求语言。
+	nameParams := map[string]any{"SystemName": branding.SystemName}
+	subject := i18n.T(c, i18n.MsgEmailSMTPTestSubject, nameParams)
 	content := fmt.Sprintf(
-		"<p>这是一封来自 <strong>%s</strong> 的 SMTP 测试邮件。</p>"+
-			"<p>如果你看到这封邮件，说明 SMTP 配置工作正常。</p>"+
+		"<p>%s</p>"+
+			"<p>%s</p>"+
 			"<ul>"+
 			"<li>SMTP Server: %s:%d</li>"+
 			"<li>SSL/TLS: %v</li>"+
 			"<li>From: %s</li>"+
 			"</ul>",
-		branding.SystemName, smtpSettings.Server, smtpSettings.Port, smtpSettings.SSLEnabled, smtpSettings.From)
+		i18n.T(c, i18n.MsgEmailSMTPTestGreeting, nameParams), i18n.T(c, i18n.MsgEmailSMTPTestWorking),
+		smtpSettings.Server, smtpSettings.Port, smtpSettings.SSLEnabled, smtpSettings.From)
 	if err := common.SendEmail(subject, to, content); err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "发送失败: " + err.Error(),
-		})
+		// 自身就是控制台消息的错误（如 SMTP 未配置）直接返回，按读者语言显示。
+		var message *common.Message
+		if errors.As(err, &message) {
+			common.ApiError(c, message)
+			return
+		}
+		common.ApiErrorT(c, "Failed to send: {{error}}", map[string]any{"error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "已发送，请到收件箱（含垃圾邮件夹）查看",
-	})
+	common.ApiSuccessT(c, "Sent. Check your inbox, including the spam folder", nil)
 }

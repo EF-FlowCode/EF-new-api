@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { SORT_OPTIONS } from '../constants'
 import type { PricingModel } from '../types'
-import { getSortPrice, sortModels } from './filters'
+import { compareModelUsage, getSortPrice, sortModels } from './filters'
 
 function pricingModel(
   modelName: string,
@@ -51,6 +51,24 @@ const order = (sortBy: string) =>
   sortModels(models, sortBy).map((m) => m.model_name)
 
 describe('pricing sort by price kind', () => {
+  test('uses the selected group, including free access and the all-groups minimum', () => {
+    const model = pricingModel('public', {
+      model_ratio: 2,
+      enable_groups: ['normal', 'vip', 'free'],
+      group_ratio: { normal: 1, vip: 0.5, free: 0 },
+    })
+    assert.equal(getSortPrice(model, 'input', 'vip'), 2)
+    assert.equal(getSortPrice(model, 'input', 'normal'), 4)
+    assert.equal(getSortPrice(model, 'input', 'free'), 0)
+    assert.equal(getSortPrice(model, 'input'), 0)
+    const fixed = pricingModel('fixed', {
+      quota_type: 1,
+      model_price: 0.05,
+      enable_groups: ['normal', 'vip'],
+      group_ratio: { normal: 1, vip: 0.5 },
+    })
+    assert.equal(getSortPrice(fixed, 'request', 'vip'), 0.025)
+  })
   test('input price compares base prices across ratio, flat and expression billing', () => {
     assert.deepEqual(order(SORT_OPTIONS.INPUT_PRICE_LOW), [
       'expr-input-only',
@@ -110,5 +128,56 @@ describe('pricing sort by price kind', () => {
     assert.equal(getSortPrice(models[1], 'input'), undefined)
     assert.equal(getSortPrice(models[3], 'request'), undefined)
     assert.equal(getSortPrice(models[7], 'input'), undefined)
+  })
+})
+
+// 按上游 c27abf362：推荐 / 请求最多 / Token 最多跟随服务端给的名次顺序，
+// 不在顺序里的模型按名称排在后面。
+describe('pricing sort by server model order', () => {
+  const squareModels = ['delta', 'alpha', 'gamma', 'beta'].map((name) =>
+    pricingModel(name, {})
+  )
+  const modelOrder = {
+    recommended: ['gamma', 'missing-model'],
+    requests: ['beta', 'delta'],
+    tokens: [],
+  }
+  const byOrder = (sortBy: string, order?: typeof modelOrder) =>
+    sortModels(squareModels, sortBy, order).map((m) => m.model_name)
+
+  test('listed models come first and the rest follow by name', () => {
+    assert.deepEqual(byOrder(SORT_OPTIONS.RECOMMENDED, modelOrder), [
+      'gamma',
+      'alpha',
+      'beta',
+      'delta',
+    ])
+    assert.deepEqual(byOrder(SORT_OPTIONS.MOST_REQUESTS, modelOrder), [
+      'beta',
+      'delta',
+      'alpha',
+      'gamma',
+    ])
+  })
+
+  test('an empty or missing order keeps the name order', () => {
+    const byName = ['alpha', 'beta', 'delta', 'gamma']
+    assert.deepEqual(byOrder(SORT_OPTIONS.MOST_TOKENS, modelOrder), byName)
+    assert.deepEqual(byOrder(SORT_OPTIONS.RECOMMENDED), byName)
+    assert.deepEqual(byOrder(SORT_OPTIONS.NAME, modelOrder), byName)
+  })
+
+  test('usage preview puts ties in byte order and zero usage by name', () => {
+    const rows = [
+      { name: 'gamma', usage: 5 },
+      { name: 'Kappa', usage: 5 },
+      { name: 'beta', usage: 0 },
+      { name: 'Alpha', usage: 0 },
+      { name: 'delta', usage: 9 },
+    ]
+    assert.deepEqual(
+      [...rows].sort(compareModelUsage).map((row) => row.name),
+      ['delta', 'Kappa', 'gamma', 'Alpha', 'beta']
+    )
   })
 })

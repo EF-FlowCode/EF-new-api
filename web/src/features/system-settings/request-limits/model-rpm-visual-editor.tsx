@@ -194,7 +194,7 @@ export function ModelRPMVisualEditor({
             </div>
           ) : (
             <div className='overflow-x-auto rounded-md border'>
-              <Table>
+              <Table pinActions>
                 <TableHeader>
                   <TableRow>
                     <TableHead>{t('Model')}</TableHead>

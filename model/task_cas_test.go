@@ -22,6 +22,66 @@ func insertTask(t *testing.T, task *Task) {
 	require.NoError(t, DB.Create(task).Error)
 }
 
+// 非终态任务即使进度已经是 100%，也要继续轮询并参与超时清理；
+// eflow 自有的排除条件（提交中、待结算、知识库批任务）保持不变。
+func TestUnfinishedTaskQueriesKeepFullProgressTasksMySQL(t *testing.T) {
+	truncateTables(t)
+	const cutoff int64 = 1_800_000_000
+	statuses := []TaskStatus{"", TaskStatusNotStart, TaskStatusSubmitted, TaskStatusQueued, TaskStatusInProgress, TaskStatusUnknown,
+		TaskStatusBillingPending, TaskStatusSubmitting, TaskStatusSubmitUnknown, TaskStatusSuccess, TaskStatusFailure}
+	for _, status := range statuses {
+		for _, progress := range []string{"99%", "100%"} {
+			t.Run(string(status)+"/"+progress, func(t *testing.T) {
+				require.NoError(t, DB.Where("1 = 1").Delete(&Task{}).Error)
+				task := &Task{TaskID: "query_candidate", Status: status, Progress: progress, SubmitTime: cutoff - 1}
+				insertTask(t, task)
+
+				unfinished := status != TaskStatusSuccess && status != TaskStatusFailure
+				submitting := status == TaskStatusSubmitting || status == TaskStatusSubmitUnknown
+				wantPolled := unfinished && !submitting
+				wantTimedOut := wantPolled && status != TaskStatusBillingPending
+
+				polled := GetAllUnFinishSyncTasks(10)
+				if wantPolled {
+					require.Len(t, polled, 1)
+					assert.Equal(t, task.ID, polled[0].ID)
+				} else {
+					assert.Empty(t, polled)
+				}
+				timedOut := GetTimedOutUnfinishedTasks(cutoff, 10)
+				if wantTimedOut {
+					require.Len(t, timedOut, 1)
+					assert.Equal(t, task.ID, timedOut[0].ID)
+				} else {
+					assert.Empty(t, timedOut)
+				}
+				require.NoError(t, DB.Model(task).Update("submit_time", cutoff).Error)
+				assert.Empty(t, GetTimedOutUnfinishedTasks(cutoff, 10), "the timeout cutoff is exclusive")
+			})
+		}
+	}
+
+	t.Run("knowledge batch stays excluded", func(t *testing.T) {
+		require.NoError(t, DB.Where("1 = 1").Delete(&Task{}).Error)
+		insertTask(t, &Task{TaskID: "kb", Platform: KnowledgeBatchPlatform, Status: TaskStatusInProgress, Progress: "100%", SubmitTime: cutoff - 1})
+		assert.Empty(t, GetAllUnFinishSyncTasks(10))
+		assert.Empty(t, GetTimedOutUnfinishedTasks(cutoff, 10))
+	})
+
+	t.Run("billing pending waits for retry time", func(t *testing.T) {
+		require.NoError(t, DB.Where("1 = 1").Delete(&Task{}).Error)
+		task := &Task{TaskID: "pending", Status: TaskStatusBillingPending, Progress: "100%", SubmitTime: cutoff - 1,
+			PrivateData: TaskPrivateData{PluginContext: &TaskPluginContext{BillingRetryAfter: time.Now().Add(time.Hour).Unix()}}}
+		insertTask(t, task)
+		assert.Empty(t, GetAllUnFinishSyncTasks(10))
+		require.NoError(t, DB.Model(task).Update("private_data", TaskPrivateData{PluginContext: &TaskPluginContext{BillingRetryAfter: time.Now().Add(-time.Minute).Unix()}}).Error)
+		polled := GetAllUnFinishSyncTasks(10)
+		require.Len(t, polled, 1)
+		assert.Equal(t, task.ID, polled[0].ID)
+		assert.Empty(t, GetTimedOutUnfinishedTasks(cutoff, 10))
+	})
+}
+
 // ---------------------------------------------------------------------------
 // Snapshot / Equal — pure logic tests (no DB)
 // ---------------------------------------------------------------------------

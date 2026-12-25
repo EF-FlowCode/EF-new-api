@@ -1,20 +1,32 @@
-import { useEffect, useMemo, useState } from 'react'
-import { RefreshCw, Trophy } from 'lucide-react'
+import { useMemo, useState, type ReactNode } from 'react'
+import axios from 'axios'
+import { useQuery } from '@tanstack/react-query'
+import { RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { CALLER_HANDLED_REQUEST_CONFIG } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
+import { getRequestErrorMessage } from '@/lib/api'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
 import { ListEmpty } from '@/components/data-table'
+import { ErrorState } from '@/components/error-state'
+import { InlineError } from '@/components/inline-error'
 import { SectionPageLayout } from '@/components/layout'
-import { getPerfMetricsSummary } from '@/features/performance-metrics/api'
-import { getPricing } from '@/features/pricing/api'
+import { Segmented } from '@/components/segmented'
 import {
-  ModelPerfBadge,
-  type ModelPerfBadgeData,
-} from '@/features/pricing/components/model-perf-badge'
+  levelTextColor,
+  performanceTextColor,
+} from '@/features/group-monitoring/lib/model-performance'
+import { getPerfMetricsSummary } from '@/features/performance-metrics/api'
+import {
+  formatLatency,
+  formatThroughput,
+} from '@/features/performance-metrics/lib/format'
+import type { PerfModelSummary } from '@/features/performance-metrics/types'
+import { getPricing } from '@/features/pricing/api'
 import { getModelRanking } from './api'
-import { fmtBeijing, formatTrend } from './lib'
+import { formatPeriod, formatTrend, rankHistory } from './lib'
 import { MiniSparkline } from './mini-sparkline'
 import type {
   LeaderboardRange,
@@ -32,24 +44,281 @@ const RANGES: { value: LeaderboardRange; labelKey: string }[] = [
   { value: 'all', labelKey: 'All Time' },
 ]
 
-interface VendorInfo {
-  icon?: string
-  vendor?: string
+type VendorInfo = { icon?: string; name?: string }
+type PerfByModel = Map<string, PerfModelSummary>
+
+// 厂商图标是装饰信息，取不到就显示首字母。模型广场可能要求登录，访客会拿到 401，
+// 所以这里自己吞掉错误，不能走全局的「登录过期」处理。
+async function loadVendors(): Promise<Map<string, VendorInfo>> {
+  try {
+    const res = await getPricing({
+      skipErrorHandler: true,
+      skipBusinessError: true,
+    })
+    const byId = new Map((res?.vendors ?? []).map((v) => [v.id, v]))
+    return new Map(
+      (res?.data ?? []).map((model) => {
+        const vendor = model.vendor_id ? byId.get(model.vendor_id) : undefined
+        return [
+          model.model_name,
+          {
+            icon: vendor?.icon ?? model.vendor_icon,
+            name: vendor?.name ?? model.vendor_name,
+          },
+        ]
+      })
+    )
+  } catch {
+    return new Map()
+  }
 }
 
-function SparkCol({
-  label,
-  children,
-}: {
-  label: string
-  children: React.ReactNode
-}) {
+/** 近 24 小时实测性能；访客没有权限时返回 null，页面不显示这部分 */
+async function loadPerformance(): Promise<PerfByModel | null> {
+  try {
+    const res = await getPerfMetricsSummary(24, { inlineError: true })
+    if (!res.success) throw new Error(res.message)
+    return new Map(res.data.models.map((model) => [model.model_name, model]))
+  } catch (error) {
+    if (axios.isAxiosError(error) && error.response?.status === 401) return null
+    throw error
+  }
+}
+
+const queryDefaults = {
+  staleTime: 60_000,
+  retry: 1,
+  meta: { handlesServerError: true },
+} as const
+
+export function Leaderboard() {
+  const { t } = useTranslation()
+  const [range, setRange] = useState<LeaderboardRange>('week')
+  const viewerId = useAuthStore((state) => state.auth.user?.id) ?? null
+
+  const ranking = useQuery({
+    ...queryDefaults,
+    queryKey: ['leaderboard', 'ranking', range],
+    queryFn: () => getModelRanking(range),
+  })
+  const performance = useQuery({
+    ...queryDefaults,
+    queryKey: ['leaderboard', 'performance', viewerId],
+    queryFn: loadPerformance,
+  })
+  const vendors = useQuery({
+    ...queryDefaults,
+    queryKey: ['leaderboard', 'vendors', viewerId],
+    queryFn: loadVendors,
+  })
+
+  const refreshing = ranking.isFetching || performance.isFetching
+  const refresh = () => {
+    void ranking.refetch()
+    void performance.refetch()
+    void vendors.refetch()
+  }
+
+  const renderContent = () => {
+    if (ranking.isPending) {
+      return (
+        <div className='space-y-3' aria-busy='true'>
+          <Skeleton className='h-10 w-full' />
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <Skeleton key={i} className='h-14 w-full' />
+          ))}
+        </div>
+      )
+    }
+    if (!ranking.data) {
+      return (
+        <ErrorState
+          title={t('Failed to load leaderboard')}
+          description={getRequestErrorMessage(ranking.error, '')}
+          onRetry={() => void ranking.refetch()}
+        />
+      )
+    }
+    if (ranking.data.ranking.length === 0) {
+      return (
+        <ListEmpty title={t('No model usage in this period')}>
+          {range !== 'all' && (
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              onClick={() => setRange('all')}
+            >
+              {t('View all time')}
+            </Button>
+          )}
+        </ListEmpty>
+      )
+    }
+    return (
+      <>
+        {ranking.isError && (
+          <InlineError
+            message={t('Refresh failed; showing the last loaded data')}
+          />
+        )}
+        {performance.isError && (
+          <InlineError
+            message={t('Failed to load performance data')}
+            onRetry={() => void performance.refetch()}
+            retrying={performance.isFetching}
+          />
+        )}
+        <RankingBasis
+          range={range}
+          data={ranking.data}
+          showPerformance={performance.data != null}
+        />
+        <RankingList
+          data={ranking.data}
+          showTrend={range !== 'all'}
+          vendors={vendors.data}
+          performance={performance.data ?? undefined}
+        />
+      </>
+    )
+  }
+
   return (
-    <div className='flex flex-col items-end gap-0.5'>
-      <div className='text-muted-foreground/55 text-[10px] leading-4'>
-        {label}
-      </div>
-      {children}
+    <SectionPageLayout>
+      <SectionPageLayout.Title>{t('Leaderboard')}</SectionPageLayout.Title>
+      <SectionPageLayout.Description>
+        {t('Most-used models on this platform')}
+      </SectionPageLayout.Description>
+      <SectionPageLayout.Actions>
+        <Segmented
+          aria-label={t('Time range')}
+          value={range}
+          onChange={setRange}
+          options={RANGES.map((option) => ({
+            value: option.value,
+            label: t(option.labelKey),
+          }))}
+        />
+        <Button
+          type='button'
+          variant='outline'
+          size='sm'
+          onClick={refresh}
+          disabled={refreshing}
+        >
+          <RefreshCw className={cn('size-3.5', refreshing && 'animate-spin')} />
+          {t('Refresh')}
+        </Button>
+      </SectionPageLayout.Actions>
+      <SectionPageLayout.Content>
+        {/* monitoring-dashboard 提供成功率的状态颜色变量 */}
+        <div className='monitoring-dashboard space-y-4'>{renderContent()}</div>
+      </SectionPageLayout.Content>
+    </SectionPageLayout>
+  )
+}
+
+/**
+ * eflow: 口径只在这里讲一次。日期全部来自本次返回的数据（window_start / prev_start /
+ * generated_at），不会和后端窗口漂移；没有显示的指标不解释。
+ */
+function RankingBasis({
+  range,
+  data,
+  showPerformance,
+}: {
+  range: LeaderboardRange
+  data: ModelRankingPayload
+  showPerformance: boolean
+}) {
+  const { t } = useTranslation()
+  const items: { label: string; text: string }[] = []
+
+  if (range === 'all') {
+    items.push({ label: t('Window'), text: t('All history') })
+  } else {
+    const today = range === 'today'
+    items.push(
+      {
+        label: t('Window'),
+        text: `${
+          today
+            ? `${t('Today')} 00:00 – ${t('now')}`
+            : formatPeriod(data.window_start, data.generated_at)
+        } (UTC+8)`,
+      },
+      {
+        label: t('Usage change'),
+        text: t('vs {{period}}; small baselines can swing sharply', {
+          period: today
+            ? t('Yesterday, same elapsed window')
+            : formatPeriod(data.prev_start, data.window_start),
+        }),
+      }
+    )
+  }
+  if (showPerformance) {
+    items.push({ label: t('Measured perf'), text: t('always last 24h') })
+  }
+
+  return (
+    <dl className='bg-muted/30 flex flex-wrap gap-x-6 gap-y-1.5 rounded-lg border px-3 py-2.5 text-xs sm:px-4'>
+      {items.map((item) => (
+        <div key={item.label} className='flex min-w-0 gap-2'>
+          <dt className='text-muted-foreground shrink-0'>{item.label}</dt>
+          <dd className='min-w-0 break-words tabular-nums'>{item.text}</dd>
+        </div>
+      ))}
+    </dl>
+  )
+}
+
+function RankingList({
+  data,
+  showTrend,
+  vendors,
+  performance,
+}: {
+  data: ModelRankingPayload
+  showTrend: boolean
+  vendors?: Map<string, VendorInfo>
+  performance?: PerfByModel
+}) {
+  const ranks = useMemo(
+    () => rankHistory(data.rank_series ?? []),
+    [data.rank_series]
+  )
+  const middle = Math.ceil(data.ranking.length / 2)
+  const columns = [data.ranking.slice(0, middle), data.ranking.slice(middle)]
+
+  return (
+    <div className='grid grid-cols-1 rounded-lg border @5xl/content:grid-cols-2'>
+      {columns.map(
+        (entries, index) =>
+          entries.length > 0 && (
+            <ol
+              key={index}
+              start={entries[0].rank}
+              className={cn(
+                '@container/rank mx-4 min-w-0 divide-y',
+                index === 1 &&
+                  'border-t @5xl/content:ms-0 @5xl/content:border-s @5xl/content:border-t-0 @5xl/content:ps-4'
+              )}
+            >
+              {entries.map((entry) => (
+                <RankingRow
+                  key={entry.model_name}
+                  entry={entry}
+                  vendor={vendors?.get(entry.model_name)}
+                  performance={performance}
+                  ranks={ranks.get(entry.model_name)}
+                  showTrend={showTrend}
+                />
+              ))}
+            </ol>
+          )
+      )}
     </div>
   )
 }
@@ -57,388 +326,139 @@ function SparkCol({
 function RankingRow({
   entry,
   vendor,
-  perf,
-  latencySeries,
-  rankSeries,
-  trendBaseline,
-  noTrendLabel,
-  noTrendTip,
+  performance,
+  ranks,
+  showTrend,
 }: {
   entry: ModelRankingEntry
   vendor?: VendorInfo
-  perf?: ModelPerfBadgeData
-  latencySeries?: number[]
-  rankSeries?: number[]
-  // eflow: 涨跌列的悬浮提示——「相对哪个区间」的人类可读说明。
-  trendBaseline?: string
-  // eflow: 无涨跌基准时的占位文案 + 提示(新上榜 / 全部时间无上一周期)。
-  noTrendLabel?: string
-  noTrendTip?: string
+  performance?: PerfByModel
+  ranks?: number[]
+  showTrend: boolean
 }) {
   const { t } = useTranslation()
-  const trend = entry.trend_known ? formatTrend(entry.trend_pct) : null
+  const perf = performance?.get(entry.model_name)
+  const latencySeries = perf?.latency_series ?? []
+
   return (
-    <div className='flex items-center gap-3 py-2.5'>
-      <div className='text-muted-foreground/70 w-6 shrink-0 text-right text-sm tabular-nums'>
-        {entry.rank}.
+    <li className='flex items-start gap-3 py-3'>
+      <div className='text-muted-foreground w-6 shrink-0 pt-1 text-end text-sm tabular-nums'>
+        {entry.rank}
       </div>
-      <div className='bg-muted/40 flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-lg'>
+      <div className='bg-muted/40 flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md'>
         {vendor?.icon ? (
           getLobeIcon(vendor.icon, 24)
         ) : (
           <span className='text-muted-foreground text-xs font-bold'>
-            {entry.model_name?.charAt(0).toUpperCase() || '?'}
+            {entry.model_name.charAt(0).toUpperCase() || '?'}
           </span>
         )}
       </div>
       <div className='min-w-0 flex-1'>
-        <div className='truncate font-mono text-sm font-medium'>
-          {entry.model_name}
-        </div>
-        {vendor?.vendor && (
-          <div className='text-muted-foreground/70 truncate text-xs italic'>
-            by {vendor.vendor}
+        <div className='flex items-start justify-between gap-3'>
+          <div className='min-w-0'>
+            <div className='text-sm font-medium [overflow-wrap:anywhere]'>
+              {entry.model_name}
+            </div>
+            {vendor?.name && (
+              <div className='text-muted-foreground text-xs break-words'>
+                {vendor.name}
+              </div>
+            )}
           </div>
-        )}
-      </div>
-      <ModelPerfBadge perf={perf} className='mr-1 shrink-0' />
-      {/* eflow: 行内迷你波形——延迟趋势(性能,已公开指标) + 名次走势(纯相对量)。
-          二者都不涉及绝对用量,脱敏不破。窄屏隐藏以免挤爆稠密行。 */}
-      <div className='hidden shrink-0 items-end gap-3 min-[1024px]:flex'>
-        <SparkCol label={t('Perf')}>
-          <MiniSparkline
-            values={latencySeries ?? []}
-            tone='perf'
-            ariaLabel={t('Latency trend over time')}
-          />
-        </SparkCol>
-        <SparkCol label={t('Rank')}>
-          <MiniSparkline
-            values={rankSeries ?? []}
-            tone='rank'
-            invert
-            ariaLabel={t('Ranking position over time')}
-          />
-        </SparkCol>
-      </div>
-      {/* eflow: 脱敏排行榜——不展示绝对 token 用量(防反推流水),只留相对涨跌%。
-          真实用量在 admin-api 后台看。 */}
-      {trend ? (
-        <div
-          title={trendBaseline}
-          className={`w-12 shrink-0 text-right text-xs tabular-nums ${trend.up ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}
-        >
-          {trend.label}
+          {showTrend && <UsageChange entry={entry} />}
         </div>
-      ) : (
-        // eflow: 无基准不再留白(会被误以为漏数据)——给个弱化占位 + 悬浮解释。
-        <div
-          title={noTrendTip}
-          className='text-muted-foreground/45 w-12 shrink-0 text-right text-xs'
-        >
-          {noTrendLabel}
-        </div>
+        {/* 各行的列宽相同：窄时自然换行，中等宽度两列，够宽时四列 */}
+        <dl className='mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs @md/rank:grid @md/rank:grid-cols-2 @xl/rank:grid-cols-4'>
+          {perf && (
+            <>
+              <Metric label={t('Latency')}>
+                {formatLatency(perf.avg_latency_ms)}
+                {latencySeries.length > 1 && (
+                  <MiniSparkline
+                    values={latencySeries}
+                    tone='perf'
+                    className='hidden @md/rank:block'
+                    ariaLabel={t('Latency trend (last 24h)')}
+                  />
+                )}
+              </Metric>
+              <Metric label={t('Throughput')}>
+                {formatThroughput(perf.avg_tps)}
+              </Metric>
+              <Metric label={t('Success rate')}>
+                <span
+                  style={{ color: performanceTextColor(perf.success_rate) }}
+                >
+                  {perf.success_rate.toFixed(1)}%
+                </span>
+              </Metric>
+            </>
+          )}
+          {performance && !perf && (
+            <div className='text-muted-foreground @xl/rank:col-span-3'>
+              {t('No model samples in the last 24 hours')}
+            </div>
+          )}
+          {ranks && ranks.length > 1 && (
+            <Metric label={t('Rank trend')} className='hidden @md/rank:flex'>
+              <MiniSparkline
+                values={ranks}
+                tone='rank'
+                invert
+                ariaLabel={t('Ranking position over time')}
+              />
+            </Metric>
+          )}
+        </dl>
+      </div>
+    </li>
+  )
+}
+
+function Metric({
+  label,
+  className,
+  children,
+}: {
+  label: string
+  className?: string
+  children: ReactNode
+}) {
+  return (
+    <div
+      className={cn(
+        'flex min-w-0 flex-wrap content-start items-center gap-x-1.5',
+        className
       )}
+    >
+      <dt className='text-muted-foreground'>{label}</dt>
+      <dd className='flex items-center gap-1.5 font-medium whitespace-nowrap tabular-nums'>
+        {children}
+      </dd>
     </div>
   )
 }
 
-// eflow: 区间上下文条的两段文案——「统计区间」与「涨跌对比基准」。
-// 全部据后端 window_start / prev_start / generated_at 算，单一真相源，
-// 不会和后端窗口口径漂移。日期一律按东八区渲染。
-function rangeContextText(
-  range: LeaderboardRange,
-  data: ModelRankingPayload | null,
-  t: (k: string) => string
-): { windowText: string; prevText: string } {
-  if (!data) return { windowText: '—', prevText: '—' }
-  if (range === 'all') {
-    return {
-      windowText: t('All history'),
-      prevText: t('No comparable previous period'),
-    }
-  }
-  if (range === 'today') {
-    return {
-      windowText: `${t('Today')} 00:00 → ${t('now')}`,
-      prevText: t('Yesterday, same elapsed window'),
-    }
-  }
-  return {
-    windowText: `${fmtBeijing(data.window_start)} → ${fmtBeijing(data.generated_at)}`,
-    prevText: `${fmtBeijing(data.prev_start)} ~ ${fmtBeijing(data.window_start)}`,
-  }
-}
-
-// 区间上下文条内的一段「键: 值」。
-function CtxSeg({ k, children }: { k: string; children: React.ReactNode }) {
-  return (
-    <span className='flex items-center gap-1.5'>
-      <span className='text-muted-foreground/55'>{k}</span>
-      <span className='text-foreground/85 font-medium'>{children}</span>
-    </span>
-  )
-}
-
-export function Leaderboard() {
+// eflow: 脱敏排行榜——不展示绝对 token 用量(防反推流水)，只留相对涨跌%。
+// 真实用量在 admin-api 后台看。
+function UsageChange({ entry }: { entry: ModelRankingEntry }) {
   const { t } = useTranslation()
-  const [range, setRange] = useState<LeaderboardRange>('week')
-  const [data, setData] = useState<ModelRankingPayload | null>(null)
-  const [loadedRankingRequest, setLoadedRankingRequest] = useState<
-    string | null
-  >(null)
-  // eflow: 手动刷新——tick 自增触发下面三个 fetch 的 effect 重跑;
-  // refreshing 只驱动按钮转圈,由榜单(ranking) effect 的 finally 收尾。
-  const [refreshTick, setRefreshTick] = useState(0)
-  const [refreshing, setRefreshing] = useState(false)
-  const [vendorMap, setVendorMap] = useState<Map<string, VendorInfo>>(new Map())
-  const [perfMap, setPerfMap] = useState<Map<string, ModelPerfBadgeData>>(
-    new Map()
-  )
-  const [latencyMap, setLatencyMap] = useState<Map<string, number[]>>(new Map())
-  const [rankSeriesMap, setRankSeriesMap] = useState<Map<string, number[]>>(
-    new Map()
-  )
-  const rankingRequestKey = `${range}:${refreshTick}`
-  const loading = loadedRankingRequest !== rankingRequestKey
-
-  // Vendor icon/name map (reuses the public pricing endpoint), fetched once.
-  // Pricing may require sign-in; icons are optional here, so fail silently.
-  // 注意:原始 model 的 vendor_icon/vendor_name 是空的——厂商 logo 存在独立的
-  // res.vendors[] 里,model 用 vendor_id 引用。必须按 vendor_id join 出来,
-  // 否则全部回退首字母(与模型广场 usePricingData 的 enrich 逻辑一致)。
-  useEffect(() => {
-    getPricing(CALLER_HANDLED_REQUEST_CONFIG)
-      .then((res) => {
-        const vendorById = new Map((res?.vendors ?? []).map((v) => [v.id, v]))
-        const map = new Map<string, VendorInfo>()
-        for (const m of res?.data ?? []) {
-          const vendor = m.vendor_id ? vendorById.get(m.vendor_id) : undefined
-          map.set(m.model_name, {
-            icon: vendor?.icon ?? m.vendor_icon,
-            vendor: vendor?.name ?? m.vendor_name,
-          })
-        }
-        setVendorMap(map)
-      })
-      .catch(() => {})
-  }, [refreshTick])
-
-  // Perf 徽章数据(后端 GetPerfMetrics，最近 24h，与榜单区间无关)，拉一次。
-  useEffect(() => {
-    getPerfMetricsSummary(24)
-      .then((res) => {
-        const map = new Map<string, ModelPerfBadgeData>()
-        const lat = new Map<string, number[]>()
-        for (const m of res?.data?.models ?? []) {
-          map.set(m.model_name, m)
-          if (m.latency_series && m.latency_series.length > 0) {
-            lat.set(m.model_name, m.latency_series)
-          }
-        }
-        setPerfMap(map)
-        setLatencyMap(lat)
-      })
-      .catch(() => {})
-  }, [refreshTick])
-
-  useEffect(() => {
-    let active = true
-    getModelRanking(range)
-      .then((res) => {
-        if (!active) return
-        if (res.success && res.data) {
-          setData(res.data)
-          // 名次走势按模型分组,后端已按 time 升序发出,这里保险再排一次。
-          const byModel = new Map<string, { time: number; rank: number }[]>()
-          for (const p of res.data.rank_series ?? []) {
-            const arr = byModel.get(p.model_name) ?? []
-            arr.push({ time: p.time, rank: p.rank })
-            byModel.set(p.model_name, arr)
-          }
-          const ranks = new Map<string, number[]>()
-          for (const [name, arr] of byModel) {
-            arr.sort((a, b) => a.time - b.time)
-            ranks.set(
-              name,
-              arr.map((x) => x.rank)
-            )
-          }
-          setRankSeriesMap(ranks)
-        } else {
-          setData(null)
-          setRankSeriesMap(new Map())
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setData(null)
-          setRankSeriesMap(new Map())
-        }
-      })
-      .finally(() => {
-        if (active) {
-          setLoadedRankingRequest(rankingRequestKey)
-          setRefreshing(false)
-        }
-      })
-    return () => {
-      active = false
-    }
-  }, [range, rankingRequestKey])
-
-  const handleRefresh = () => {
-    if (refreshing) return
-    setRefreshing(true)
-    setRefreshTick((n) => n + 1)
+  if (!entry.trend_known) {
+    return (
+      <span className='text-muted-foreground shrink-0 pt-0.5 text-xs'>
+        {t('Newly listed')}
+      </span>
+    )
   }
-
-  const half = useMemo(() => {
-    const list = data?.ranking ?? []
-    const mid = Math.ceil(list.length / 2)
-    return [list.slice(0, mid), list.slice(mid)]
-  }, [data])
-
-  // eflow: 区间上下文（真实起止 + 涨跌基准）+ 涨跌列悬浮提示。
-  const ctx = useMemo(() => rangeContextText(range, data, t), [range, data, t])
-  const trendBaseline = `${t('Usage change vs')} ${ctx.prevText}`
-  // eflow: 无涨跌基准的占位——全部时间视图本就无上一周期；其余区间则是「新上榜」。
-  const noTrendLabel = range === 'all' ? '—' : t('new')
-  const noTrendTip =
-    range === 'all'
-      ? t('All-time view has no previous period to compare')
-      : t('No usage in the previous period — newly listed')
-
+  const trend = formatTrend(entry.trend_pct)
   return (
-    <SectionPageLayout>
-      <SectionPageLayout.Title>{t('Leaderboard')}</SectionPageLayout.Title>
-      <SectionPageLayout.Description>
-        {t('Model rankings by usage, with measured latency and throughput')}
-      </SectionPageLayout.Description>
-      <SectionPageLayout.Actions>
-        {/* eflow: 手动刷新按钮,对齐监控页样式(ghost + RefreshCw 旋转) */}
-        <Button
-          type='button'
-          variant='outline'
-          size='sm'
-          onClick={handleRefresh}
-          disabled={refreshing}
-        >
-          <RefreshCw
-            className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')}
-          />
-          {t('Refresh')}
-        </Button>
-      </SectionPageLayout.Actions>
-      <SectionPageLayout.Content>
-        {/* Range tabs */}
-        <div className='mb-3 flex items-center gap-1 overflow-x-auto border-b'>
-          {RANGES.map((r) => (
-            <button
-              key={r.value}
-              type='button'
-              onClick={() => setRange(r.value)}
-              className={`-mb-px shrink-0 border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
-                range === r.value
-                  ? 'border-foreground text-foreground'
-                  : 'text-muted-foreground hover:text-foreground border-transparent'
-              }`}
-            >
-              {t(r.labelKey)}
-            </button>
-          ))}
-        </div>
-
-        {/* eflow: 区间上下文条——明示当前标签对应的真实统计起止 + 涨跌对比基准，
-            并点明实测性能恒为近 24h、时区为东八区，根治「时间不明确」。 */}
-        <div className='bg-muted/30 text-muted-foreground flex flex-wrap items-center gap-x-5 gap-y-1.5 rounded-lg border px-3.5 py-2 text-xs'>
-          <CtxSeg k={t('Window')}>
-            <span className='tabular-nums'>{ctx.windowText}</span>
-          </CtxSeg>
-          <span className='bg-muted-foreground/30 size-1 rounded-full max-sm:hidden' />
-          <CtxSeg k={t('Trend vs')}>
-            <span className='tabular-nums'>{ctx.prevText}</span>
-          </CtxSeg>
-          <span className='bg-muted-foreground/30 size-1 rounded-full max-sm:hidden' />
-          <CtxSeg k={t('Measured perf')}>{t('always last 24h')}</CtxSeg>
-          <span className='bg-muted-foreground/30 size-1 rounded-full max-sm:hidden' />
-          <CtxSeg k={t('Timezone')}>UTC+8</CtxSeg>
-        </div>
-
-        {/* eflow: 脱敏排行榜不再展示「热门模型」用量曲线与平台总量(防反推流水);
-            真实用量在 admin-api 后台查看。此处直接进入相对排名榜。 */}
-
-        {/* LLM leaderboard */}
-        <div className='mt-4 rounded-xl border p-4 sm:p-6'>
-          <div className='mb-3 flex items-center gap-2'>
-            <Trophy className='text-primary size-5' />
-            <div>
-              <div className='text-base font-semibold'>
-                {t('LLM Leaderboard')}
-              </div>
-              <div className='text-muted-foreground text-xs'>
-                {t('Most-used models on this platform')}
-              </div>
-            </div>
-          </div>
-
-          {/* eflow: 口径图例——把右侧列归到两套时间尺度：实测列恒为 24h、名次/涨跌随区间。
-              小样本对齐风险高的「列头网格」不做，改用稳健的图例 + 上方上下文条表达。 */}
-          <div className='text-muted-foreground mb-1 hidden flex-wrap items-center gap-x-3 gap-y-1 text-[11px] min-[1024px]:flex'>
-            <span>
-              <span className='text-chart-2 font-medium'>
-                {t('Last 24h measured')}
-              </span>
-              {t(': latency · throughput · status · perf')}
-            </span>
-            <span className='opacity-40'>│</span>
-            <span>
-              <span className='text-primary font-medium'>
-                {t('Selected range')}
-              </span>
-              {t(': rank · change')}
-            </span>
-          </div>
-
-          {loading ? (
-            <div className='text-muted-foreground py-12 text-center text-sm'>
-              {t('Loading...')}
-            </div>
-          ) : (data?.ranking.length ?? 0) === 0 ? (
-            <ListEmpty title={t('No data yet')} />
-          ) : (
-            <div className='grid grid-cols-1 gap-x-10 md:grid-cols-2'>
-              {half.map((col, i) => (
-                <div key={i} className='divide-border/60 divide-y'>
-                  {col.map((entry) => (
-                    <RankingRow
-                      key={entry.model_name}
-                      entry={entry}
-                      vendor={vendorMap.get(entry.model_name)}
-                      perf={perfMap.get(entry.model_name)}
-                      latencySeries={latencyMap.get(entry.model_name)}
-                      rankSeries={rankSeriesMap.get(entry.model_name)}
-                      trendBaseline={trendBaseline}
-                      noTrendLabel={noTrendLabel}
-                      noTrendTip={noTrendTip}
-                    />
-                  ))}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* eflow: 数据口径说明——让用户看懂 延迟/吞吐/状态 与涨跌% 的含义和波动性 */}
-          <p className='text-muted-foreground mt-4 border-t pt-3 text-xs leading-relaxed'>
-            {t(
-              'Latency / throughput / status are measured over the last 24h (limited samples may fluctuate). The percentage is the usage change vs the previous period — desensitized, no absolute volume shown; short periods or small baselines can swing sharply.'
-            )}{' '}
-            {t(
-              'The sparklines show each model’s recent latency trend and ranking movement; the same small-sample volatility applies.'
-            )}
-          </p>
-        </div>
-      </SectionPageLayout.Content>
-    </SectionPageLayout>
+    <span
+      className='shrink-0 pt-0.5 text-xs font-medium tabular-nums'
+      style={{ color: levelTextColor(trend.up ? 'healthy' : 'outage') }}
+    >
+      <span className='sr-only'>{t('Usage change')} </span>
+      {trend.label}
+    </span>
   )
 }

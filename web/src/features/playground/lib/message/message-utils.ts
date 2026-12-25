@@ -9,13 +9,19 @@ import type {
 } from '../../types'
 
 /**
- * Create a new message version
+ * Create a new message version. `parentId` (answers only) is the id of the
+ * user message version being answered.
  */
-export function createMessageVersion(content: string): MessageVersion {
-  return {
+export function createMessageVersion(
+  content: string,
+  parentId?: string
+): MessageVersion {
+  const version: MessageVersion = {
     id: nanoid(),
     content,
   }
+  if (parentId !== undefined) version.parentId = parentId
+  return version
 }
 
 /**
@@ -105,15 +111,17 @@ export function createUserMessage(
 }
 
 /**
- * Create a loading assistant message
+ * Create a loading assistant message answering the user message version
+ * `parentId` (when known).
  */
 export function createLoadingAssistantMessage(
-  startedAt: number = Date.now()
+  startedAt: number = Date.now(),
+  parentId?: string
 ): Message {
   return {
     key: nanoid(),
     from: MESSAGE_ROLES.ASSISTANT,
-    versions: [createMessageVersion('')],
+    versions: [createMessageVersion('', parentId)],
     createdAt: startedAt,
     startedAt,
     reasoning: undefined,

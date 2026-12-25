@@ -26,22 +26,31 @@ type turnstileCheckResponse struct {
 var turnstileVerifyClient = &http.Client{Timeout: 10 * time.Second}
 
 func TurnstileCheck() gin.HandlerFunc {
+	return turnstileCheck(true)
+}
+
+// TurnstileActionCheck verifies each public account action separately. A prior
+// session pass neither authorizes this action nor gets refreshed by it.
+func TurnstileActionCheck() gin.HandlerFunc {
+	return turnstileCheck(false)
+}
+
+func turnstileCheck(reuseSession bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		authSettings := common.GetAuthSettings()
 		common.SetRequestAuthSettings(c, authSettings)
 		if authSettings.TurnstileCheckEnabled {
-			session := sessions.Default(c)
-			if passedAt, ok := session.Get(turnstileSessionKey).(int64); ok &&
-				time.Since(time.Unix(passedAt, 0)) < turnstilePassedMaxAge {
-				c.Next()
-				return
+			if reuseSession {
+				session := sessions.Default(c)
+				if passedAt, ok := session.Get(turnstileSessionKey).(int64); ok &&
+					time.Since(time.Unix(passedAt, 0)) < turnstilePassedMaxAge {
+					c.Next()
+					return
+				}
 			}
 			response := c.Query("turnstile")
 			if response == "" {
-				c.JSON(http.StatusOK, gin.H{
-					"success": false,
-					"message": "Turnstile token 为空",
-				})
+				common.ApiErrorT(c, "Turnstile token is empty")
 				c.Abort()
 				return
 			}
@@ -72,22 +81,18 @@ func TurnstileCheck() gin.HandlerFunc {
 				return
 			}
 			if !res.Success {
-				c.JSON(http.StatusOK, gin.H{
-					"success": false,
-					"message": "Turnstile 校验失败，请刷新重试！",
-				})
+				common.ApiErrorT(c, "Turnstile verification failed, please refresh and try again!")
 				c.Abort()
 				return
 			}
-			session.Set(turnstileSessionKey, time.Now().Unix())
-			err = session.Save()
-			if err != nil {
-				c.JSON(http.StatusOK, gin.H{
-					"message": "无法保存会话信息，请重试",
-					"success": false,
-				})
-				c.Abort()
-				return
+			if reuseSession {
+				session := sessions.Default(c)
+				session.Set(turnstileSessionKey, time.Now().Unix())
+				if err := session.Save(); err != nil {
+					common.ApiErrorT(c, "Unable to save session information, please try again")
+					c.Abort()
+					return
+				}
 			}
 		}
 		c.Next()

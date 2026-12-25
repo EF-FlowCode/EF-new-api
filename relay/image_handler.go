@@ -14,6 +14,7 @@ import (
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
 	"eflow.local/new-api/logger"
+	"eflow.local/new-api/model"
 	relaycommon "eflow.local/new-api/relay/common"
 	"eflow.local/new-api/relay/helper"
 	"eflow.local/new-api/service"
@@ -99,6 +100,13 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
+		billed := uint(1)
+		if request.N != nil {
+			billed = *request.N
+		}
+		if err := checkPassThroughImageQuantity(c, info, storage, billed); err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
 		requestBody = common.NewReplayableBodyReader(storage)
 	} else {
 		convertedRequest, err := adaptor.ConvertImageRequest(c, info, *request)
@@ -109,7 +117,8 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 			if errors.As(err, &apiErr) {
 				return apiErr
 			}
-			return types.NewError(err, types.ErrorCodeConvertRequestFailed)
+			// eflow: 转换失败是请求自身的问题，换渠道结果一样，不重试（移植上游 1c63cc8c9）。
+			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 		relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
 
@@ -206,16 +215,19 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		quality = "standard"
 	}
 
-	var logContent []string
+	var logContent []model.LogContentPart
 
 	if len(request.Size) > 0 {
-		logContent = append(logContent, fmt.Sprintf("大小 %s", request.Size))
+		logContent = append(logContent, model.LogPart(fmt.Sprintf("大小 %s", request.Size), "Size {{size}}", map[string]any{"size": request.Size}))
 	}
 	if len(quality) > 0 {
-		logContent = append(logContent, fmt.Sprintf("品质 %s", quality))
+		logContent = append(logContent, model.LogPart(fmt.Sprintf("品质 %s", quality), "Quality {{quality}}", map[string]any{"quality": quality}))
 	}
-	if imageN > 0 {
-		logContent = append(logContent, fmt.Sprintf("生成数量 %d", imageN))
+	if counts := info.ImageSettlement; counts != nil {
+		imageN = uint(counts.Returned)
+	}
+	if imageN > 0 || info.ImageSettlement != nil {
+		logContent = append(logContent, model.LogPart(fmt.Sprintf("生成数量 %d", imageN), "Image count {{count}}", map[string]any{"count": imageN}))
 	}
 
 	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), logContent)

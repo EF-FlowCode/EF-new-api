@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
@@ -158,7 +159,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 				sr.Error(err)
 			}
 		}
-	})
+	}, helper.WithFirstResponsePredicate(helper.HasOpenAIChatStreamOutput))
 
 	// 对音频模型，从倒数第二个stream data中提取usage信息
 	if isAudioModel && secondLastStreamData != "" {
@@ -218,7 +219,24 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	applyUsagePostProcessing(info, usage, common.StringToByteSlice(usageFrame))
 
-	HandleFinalResponse(c, info, responseStream, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+	if info.StreamStatus.IsServerSideError() || (info.ChannelMeta != nil && info.ChannelSetting.NoChargeEmptyFailure &&
+		(info.StreamStatus.EmptyFailure() || (lastStreamData == "" && info.StreamStatus.EndReason == relaycommon.StreamEndReasonEOF))) {
+		// 转换路径的最后一个事件仍在单帧缓冲里，交付它，但不要伪造正常结束。
+		if info.RelayFormat != types.RelayFormatOpenAI && lastStreamData != "" {
+			if err := HandleStreamFormat(c, info, responseStream, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+				info.StreamStatus.RecordError(err.Error())
+			}
+		}
+		return usage, nil
+	}
+	if err := HandleFinalResponse(c, info, responseStream, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage); err != nil && !relaycommon.ClientRequestDone(c) {
+		// 上游在工具调用中途结束：没送达内容则交给外层重试，已送达的按中断结算并提示。
+		info.StreamStatus.RecordError(err.Error())
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonHandlerStop, err)
+		if !info.ClientReceivedOutput(c) {
+			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+	}
 
 	return usage, nil
 }
@@ -376,6 +394,15 @@ func streamTTSResponse(c *gin.Context, resp *http.Response) {
 	}
 }
 
+// realtimeEventHasOutput: Realtime 上游的 *.delta 事件（文本、音频、转写、工具参数）带非空
+// delta / audio 才算首字（eflow 自加，参照上游 b69778632）。
+func realtimeEventHasOutput(event *dto.RealtimeEvent) bool {
+	if event == nil || !strings.HasSuffix(event.Type, ".delta") {
+		return false
+	}
+	return event.Delta != "" || event.Audio != ""
+}
+
 func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.NewAPIError, *dto.RealtimeUsage) {
 	if info == nil || info.ClientWs == nil || info.TargetWs == nil {
 		return types.NewError(fmt.Errorf("invalid websocket connection"), types.ErrorCodeBadResponse), nil
@@ -391,9 +418,7 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	receiveChan := make(chan []byte, 100)
 	errChan := make(chan error, 2)
 
-	usage := &dto.RealtimeUsage{}
-	localUsage := &dto.RealtimeUsage{}
-	sumUsage := &dto.RealtimeUsage{}
+	var usage realtimeUsageTracker
 
 	gopool.Go(func() {
 		defer func() {
@@ -425,21 +450,15 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				if realtimeEvent.Type == dto.RealtimeEventTypeSessionUpdate {
 					if realtimeEvent.Session != nil {
 						if realtimeEvent.Session.Tools != nil {
-							info.RealtimeTools = realtimeEvent.Session.Tools
+							usage.update(func() { info.RealtimeTools = realtimeEvent.Session.Tools })
 						}
 					}
 				}
 
-				textToken, audioToken, err := service.CountTokenRealtime(info, *realtimeEvent, info.UpstreamModelName)
-				if err != nil {
+				if err = usage.count(c, info, realtimeEvent, true); err != nil {
 					errChan <- fmt.Errorf("error counting text token: %v", err)
 					return
 				}
-				logger.LogInfo(c, fmt.Sprintf("type: %s, textToken: %d, audioToken: %d", realtimeEvent.Type, textToken, audioToken))
-				localUsage.TotalTokens += textToken + audioToken
-				localUsage.InputTokens += textToken + audioToken
-				localUsage.InputTokenDetails.TextTokens += textToken
-				localUsage.InputTokenDetails.AudioTokens += audioToken
 
 				err = helper.WssString(c, targetConn, string(message))
 				if err != nil {
@@ -474,77 +493,37 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					close(targetClosed)
 					return
 				}
-				info.SetFirstResponseTime()
 				realtimeEvent := &dto.RealtimeEvent{}
 				err = common.Unmarshal(message, realtimeEvent)
 				if err != nil {
 					errChan <- fmt.Errorf("error unmarshalling message: %v", err)
 					return
 				}
+				// eflow: 首字按第一个带内容的增量事件记录，session.created 等握手/状态事件不算
+				// （参照上游 b69778632）。
+				if realtimeEventHasOutput(realtimeEvent) {
+					usage.update(info.SetFirstResponseTime)
+				}
 
 				if realtimeEvent.Type == dto.RealtimeEventTypeResponseDone {
-					realtimeUsage := realtimeEvent.Response.Usage
-					if realtimeUsage != nil {
-						usage.TotalTokens += realtimeUsage.TotalTokens
-						usage.InputTokens += realtimeUsage.InputTokens
-						usage.OutputTokens += realtimeUsage.OutputTokens
-						usage.InputTokenDetails.AudioTokens += realtimeUsage.InputTokenDetails.AudioTokens
-						usage.InputTokenDetails.CachedTokens += realtimeUsage.InputTokenDetails.CachedTokens
-						usage.InputTokenDetails.TextTokens += realtimeUsage.InputTokenDetails.TextTokens
-						usage.OutputTokenDetails.AudioTokens += realtimeUsage.OutputTokenDetails.AudioTokens
-						usage.OutputTokenDetails.TextTokens += realtimeUsage.OutputTokenDetails.TextTokens
-						err := preConsumeUsage(c, info, usage, sumUsage)
-						if err != nil {
-							errChan <- fmt.Errorf("error consume usage: %v", err)
-							return
-						}
-						// 本次计费完成，清除
-						usage = &dto.RealtimeUsage{}
-
-						localUsage = &dto.RealtimeUsage{}
-					} else {
-						textToken, audioToken, err := service.CountTokenRealtime(info, *realtimeEvent, info.UpstreamModelName)
-						if err != nil {
-							errChan <- fmt.Errorf("error counting text token: %v", err)
-							return
-						}
-						logger.LogInfo(c, fmt.Sprintf("type: %s, textToken: %d, audioToken: %d", realtimeEvent.Type, textToken, audioToken))
-						localUsage.TotalTokens += textToken + audioToken
-						info.IsFirstRequest = false
-						localUsage.InputTokens += textToken + audioToken
-						localUsage.InputTokenDetails.TextTokens += textToken
-						localUsage.InputTokenDetails.AudioTokens += audioToken
-						err = preConsumeUsage(c, info, localUsage, sumUsage)
-						if err != nil {
-							errChan <- fmt.Errorf("error consume usage: %v", err)
-							return
-						}
-						// 本次计费完成，清除
-						localUsage = &dto.RealtimeUsage{}
-						// print now usage
+					if err = usage.chargeResponse(c, info, realtimeEvent); err != nil {
+						errChan <- err
+						return
 					}
-					logger.LogInfo(c, fmt.Sprintf("realtime streaming sumUsage: %v", sumUsage))
-					logger.LogInfo(c, fmt.Sprintf("realtime streaming localUsage: %v", localUsage))
-					logger.LogInfo(c, fmt.Sprintf("realtime streaming localUsage: %v", localUsage))
-
 				} else if realtimeEvent.Type == dto.RealtimeEventTypeSessionUpdated || realtimeEvent.Type == dto.RealtimeEventTypeSessionCreated {
 					realtimeSession := realtimeEvent.Session
 					if realtimeSession != nil {
 						// update audio format
-						info.InputAudioFormat = common.GetStringIfEmpty(realtimeSession.InputAudioFormat, info.InputAudioFormat)
-						info.OutputAudioFormat = common.GetStringIfEmpty(realtimeSession.OutputAudioFormat, info.OutputAudioFormat)
+						usage.update(func() {
+							info.InputAudioFormat = common.GetStringIfEmpty(realtimeSession.InputAudioFormat, info.InputAudioFormat)
+							info.OutputAudioFormat = common.GetStringIfEmpty(realtimeSession.OutputAudioFormat, info.OutputAudioFormat)
+						})
 					}
 				} else {
-					textToken, audioToken, err := service.CountTokenRealtime(info, *realtimeEvent, info.UpstreamModelName)
-					if err != nil {
+					if err = usage.count(c, info, realtimeEvent, false); err != nil {
 						errChan <- fmt.Errorf("error counting text token: %v", err)
 						return
 					}
-					logger.LogInfo(c, fmt.Sprintf("type: %s, textToken: %d, audioToken: %d", realtimeEvent.Type, textToken, audioToken))
-					localUsage.TotalTokens += textToken + audioToken
-					localUsage.OutputTokens += textToken + audioToken
-					localUsage.OutputTokenDetails.TextTokens += textToken
-					localUsage.OutputTokenDetails.AudioTokens += audioToken
 				}
 
 				err = helper.WssString(c, clientConn, string(message))
@@ -570,17 +549,95 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	case <-c.Done():
 	}
 
-	if usage.TotalTokens != 0 {
-		_ = preConsumeUsage(c, info, usage, sumUsage)
+	return nil, usage.finish(c, info)
+}
+
+// realtimeUsageTracker 汇总一次实时会话的用量（参考上游 ecb04deef）。两个读协程和收尾都会改用量
+// 和 info 里的实时字段，统一由 mu 保护；收尾后 closed 为真，还没退出的读协程不再改动任何数据。
+type realtimeUsageTracker struct {
+	mu     sync.Mutex
+	closed bool
+	// local 是当前这段的本地计数，上游没给用量时才采用。
+	local dto.RealtimeUsage
+	// total 是会话累计用量，每段只累加一次。
+	total dto.RealtimeUsage
+}
+
+// update 在锁内修改 info 的实时字段，收尾后不再执行。
+func (u *realtimeUsageTracker) update(apply func()) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !u.closed {
+		apply()
 	}
+}
 
-	if localUsage.TotalTokens != 0 {
-		_ = preConsumeUsage(c, info, localUsage, sumUsage)
+// count 把一个事件的本地 token 计数记入当前这段。
+func (u *realtimeUsageTracker) count(c *gin.Context, info *relaycommon.RelayInfo, event *dto.RealtimeEvent, input bool) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
+		return nil
 	}
+	return u.countLocked(c, info, event, input)
+}
 
-	// check usage total tokens, if 0, use local usage
+func (u *realtimeUsageTracker) countLocked(c *gin.Context, info *relaycommon.RelayInfo, event *dto.RealtimeEvent, input bool) error {
+	textToken, audioToken, err := service.CountTokenRealtime(info, *event, info.UpstreamModelName)
+	if err != nil {
+		return err
+	}
+	logger.LogInfo(c, fmt.Sprintf("type: %s, textToken: %d, audioToken: %d", event.Type, textToken, audioToken))
+	u.local.TotalTokens += textToken + audioToken
+	if input {
+		u.local.InputTokens += textToken + audioToken
+		u.local.InputTokenDetails.TextTokens += textToken
+		u.local.InputTokenDetails.AudioTokens += audioToken
+	} else {
+		u.local.OutputTokens += textToken + audioToken
+		u.local.OutputTokenDetails.TextTokens += textToken
+		u.local.OutputTokenDetails.AudioTokens += audioToken
+	}
+	return nil
+}
 
-	return nil, sumUsage
+// chargeResponse 在 response.done 时结束当前这段：有上游用量用上游的，否则用本地计数。
+// preConsumeUsage 失败前已经把这段加进 total，所以先清空当前段，收尾不会重复累加。
+func (u *realtimeUsageTracker) chargeResponse(c *gin.Context, info *relaycommon.RelayInfo, event *dto.RealtimeEvent) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.closed {
+		return nil
+	}
+	var segment dto.RealtimeUsage
+	if event.Response != nil && event.Response.Usage != nil {
+		segment = *event.Response.Usage
+		segment.InputTokenDetails.VideoTokens = 0 // 沿用原口径：上游报告的视频 token 不单独计
+	} else {
+		if err := u.countLocked(c, info, event, true); err != nil {
+			return fmt.Errorf("error counting text token: %v", err)
+		}
+		info.IsFirstRequest = false
+		segment = u.local
+	}
+	u.local = dto.RealtimeUsage{}
+	if err := preConsumeUsage(c, info, &segment, &u.total); err != nil {
+		return fmt.Errorf("error consume usage: %v", err)
+	}
+	logger.LogInfo(c, fmt.Sprintf("realtime streaming sumUsage: %v", u.total))
+	return nil
+}
+
+// finish 把没有等到 response.done 的尾段计入总量并返回会话用量。
+func (u *realtimeUsageTracker) finish(c *gin.Context, info *relaycommon.RelayInfo) *dto.RealtimeUsage {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.closed = true
+	if u.local.TotalTokens != 0 {
+		_ = preConsumeUsage(c, info, &u.local, &u.total)
+	}
+	total := u.total
+	return &total
 }
 
 func preConsumeUsage(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.RealtimeUsage, totalUsage *dto.RealtimeUsage) error {
@@ -614,7 +671,12 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
-	// 写入新的 response body
+	if info != nil && info.PriceData.UsePrice && info.TieredBillingSnapshot == nil &&
+		(info.RelayMode == relayconstant.RelayModeImagesGenerations || info.RelayMode == relayconstant.RelayModeImagesEdits) {
+		if count, ok := imageResponseCount(responseBody); ok {
+			info.ReconcileImageCount(count, c.Request.Context().Err() == nil)
+		}
+	}
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
 	// Once we've written to the client, we should not return errors anymore
@@ -814,19 +876,6 @@ func extractLlamaCachedTokensFromBody(body []byte) (int, bool) {
 //   - 从 image_generation.completed 事件里提取 usage（input_tokens /
 //     output_tokens 等），保证流式调用也能正常计费；解析失败兜底为最小值
 //     防止 0-quota 写表异常。
-func reconcileOaiImageCount(info *relaycommon.RelayInfo, completedImages int, upstreamFinished bool) {
-	if info == nil || !info.PriceData.UsePrice || completedImages <= 0 {
-		return
-	}
-	requestedImages := 1.0
-	if count, ok := info.PriceData.OtherRatios["n"]; ok && count > 0 {
-		requestedImages = count
-	}
-	if upstreamFinished || float64(completedImages) > requestedImages {
-		info.PriceData.AddOtherRatio("n", float64(completedImages))
-	}
-}
-
 func OaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		logger.LogError(c, "invalid response or response body")
@@ -840,6 +889,7 @@ func OaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *ht
 
 	usage := &dto.Usage{}
 	completedImages := 0
+	sawCompletion, invalidStream := false, false
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		// 尝试从事件里抽 usage——image_generation.completed 事件附带；
 		// partial_image 事件没有 usage 字段，Unmarshal 不到就跳过。
@@ -848,13 +898,20 @@ func OaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *ht
 			Usage *dto.Usage `json:"usage"`
 		}
 		if err := common.Unmarshal([]byte(data), &ev); err != nil {
+			invalidStream = true
 			return
 		}
 		if ev.Usage != nil && service.ValidUsage(ev.Usage) {
 			usage = ev.Usage
 		}
-		if ev.Type == "image_generation.completed" || ev.Type == "image_edit.completed" {
-			completedImages++
+		switch ev.Type {
+		case "image_generation.completed", "image_edit.completed":
+			sawCompletion = true
+			if hasImagePayload(data) {
+				completedImages++
+			}
+		case "error", "upstream_error", "image_generation.failed", "image_edit.failed":
+			invalidStream = true
 		}
 
 		// 透传：data 已经被 StreamScannerHandler 去掉 "data:" 前缀，这里
@@ -863,12 +920,16 @@ func OaiImageStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *ht
 			common.SysLog("error forwarding image stream data: " + err.Error())
 			sr.Stop(err)
 		}
-	})
+	}, helper.WithFirstResponsePredicate(helper.HasImageStreamOutput))
 
 	upstreamFinished := info.StreamStatus != nil &&
 		(info.StreamStatus.EndReason == relaycommon.StreamEndReasonDone ||
 			info.StreamStatus.EndReason == relaycommon.StreamEndReasonEOF)
-	reconcileOaiImageCount(info, completedImages, upstreamFinished)
+	if sawCompletion && !invalidStream {
+		info.ReconcileImageCount(completedImages, upstreamFinished &&
+			!info.StreamStatus.ResponseFailed() && !info.StreamStatus.ClientCancelled() &&
+			c.Request.Context().Err() == nil)
+	}
 
 	// 上游计费字段对齐（OpenAI image gen 用 input_tokens / output_tokens）。
 	if usage.InputTokens > 0 {

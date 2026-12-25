@@ -21,7 +21,7 @@ DUMP_ARGS = ['mysqldump', '-uroot', '--compact', '--skip-comments', '--skip-exte
              '--order-by-primary', '--hex-blob', '--set-gtid-purged=OFF', '--routines', '--events', '--triggers']
 
 
-def restore(directory, image, expected_hash, evidence, mysql_image='mysql:8.4.8', client_image='new-api-backup-client:8.4.8'):
+def restore(directory, image, expected_hash, evidence, mysql_image='mysql:8.4.8', client_image='new-api-backup-client:8.4.13.1'):
     manifest = json.loads((directory / 'manifest.json').read_text())
     verify_archive(directory, manifest)
     replay = replay_command(manifest)

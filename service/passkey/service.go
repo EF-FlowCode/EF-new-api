@@ -2,7 +2,6 @@ package passkey
 
 import (
 	"eflow.local/new-api/model"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -28,7 +27,7 @@ func BuildWebAuthn(r *http.Request) (*webauthn.WebAuthn, error) {
 	settings := system_setting.GetPasskeySettings()
 	branding := common.GetBrandingSettings()
 	if settings == nil {
-		return nil, errors.New("未找到 Passkey 设置")
+		return nil, common.NewMessage("Passkey settings not found")
 	}
 
 	displayName := strings.TrimSpace(settings.RPDisplayName)
@@ -92,7 +91,7 @@ func resolveOrigins(r *http.Request, settings *system_setting.PasskeySettings) (
 				continue
 			}
 			if !settings.AllowInsecureOrigin && strings.HasPrefix(strings.ToLower(trimmed), "http://") {
-				return nil, fmt.Errorf("Passkey 不允许使用不安全的 Origin: %s", trimmed)
+				return nil, common.NewMessage("Passkey does not allow the insecure origin {{origin}}", map[string]any{"origin": trimmed})
 			}
 			origins = append(origins, trimmed)
 		}
@@ -106,7 +105,7 @@ func resolveOrigins(r *http.Request, settings *system_setting.PasskeySettings) (
 autoDetect:
 	scheme := detectScheme(r)
 	if scheme == "http" && !settings.AllowInsecureOrigin && r.Host != "localhost" && r.Host != "127.0.0.1" && !strings.HasPrefix(r.Host, "127.0.0.1:") && !strings.HasPrefix(r.Host, "localhost:") {
-		return nil, fmt.Errorf("Passkey 仅支持 HTTPS，当前访问: %s://%s，请在 Passkey 设置中允许不安全 Origin 或配置 HTTPS", scheme, r.Host)
+		return nil, common.NewMessage("Passkey only supports HTTPS, current access: {{origin}}. Allow insecure origins in the Passkey settings or configure HTTPS", map[string]any{"origin": scheme + "://" + r.Host})
 	}
 	// 优先使用请求的完整Host（包含端口）
 	host := r.Host
@@ -122,7 +121,7 @@ autoDetect:
 		}
 	}
 	if host == "" {
-		return nil, fmt.Errorf("无法确定 Passkey 的 Origin，请在系统设置或 Passkey 设置中指定。当前 Host: '%s', ServerAddress: '%s'", r.Host, serverAddress)
+		return nil, common.NewMessage("Cannot determine the Passkey origin. Specify it in the system settings or Passkey settings. Current host: '{{host}}', ServerAddress: '{{address}}'", map[string]any{"host": r.Host, "address": serverAddress})
 	}
 	if scheme == "" {
 		scheme = "https"
@@ -136,11 +135,11 @@ func resolveRPID(r *http.Request, settings *system_setting.PasskeySettings, orig
 		return selectRPID(ids, hostWithoutPort(r.Host)), nil
 	}
 	if len(origins) == 0 {
-		return "", errors.New("Passkey 未配置 Origin，无法推导 RPID")
+		return "", common.NewMessage("Passkey has no origin configured, so the RP ID cannot be derived")
 	}
 	parsed, err := url.Parse(origins[0])
 	if err != nil {
-		return "", fmt.Errorf("无法解析 Passkey Origin: %w", err)
+		return "", common.NewMessage("Cannot parse the Passkey origin: {{error}}", map[string]any{"error": err.Error()})
 	}
 	return hostWithoutPort(parsed.Host), nil
 }
@@ -206,7 +205,7 @@ func CheckCredentialRPID(credential *model.PasskeyCredential, rpID string) error
 		return nil
 	}
 	if credential.RPID != nil && *credential.RPID != "" && *credential.RPID != rpID {
-		return errors.New("该 Passkey 绑定在其他域名，请在原域名使用或改用其他验证方式")
+		return common.NewMessage("This Passkey is bound to another domain. Use it on its original domain or choose another verification method")
 	}
 	credential.RPID = &rpID
 	return nil

@@ -124,7 +124,10 @@ export function DeleteAccountDialog({
             </Alert>
 
             <div className='space-y-2'>
-              <Label htmlFor='confirmation'>
+              <Label
+                htmlFor='confirmation'
+                className='block leading-5 wrap-anywhere'
+              >
                 <Trans
                   t={t}
                   i18nKey='Type <username/> to confirm'

@@ -1,4 +1,4 @@
-import { getRouteApi } from '@tanstack/react-router'
+import { useSearch, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import {
   ServerDataTable,
@@ -9,7 +9,7 @@ import { fetchIncidents } from '../../api'
 import type { RiskIncident } from '../../types'
 import { useIncidentsColumns } from './incidents-columns'
 
-const route = getRouteApi('/_authenticated/risk-center/')
+// eflow: 宽松读取 search，兼容 /risk-center 与 /admin/security/distribution。
 
 type IncidentsTableProps = {
   /** 所在视图不可见时不请求 */
@@ -38,8 +38,8 @@ export function IncidentsTable({ enabled = true }: IncidentsTableProps) {
         signal
       ),
     columns,
-    search: route.useSearch(),
-    navigate: route.useNavigate(),
+    search: useSearch({ strict: false }),
+    navigate: useNavigate() as never,
     paramPrefix: 'distributionIncidents',
     defaultPageSize: 10,
     searchKey: 'keyword',

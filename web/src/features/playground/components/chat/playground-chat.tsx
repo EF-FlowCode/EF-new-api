@@ -53,6 +53,7 @@ interface PlaygroundChatProps {
   onSaveEditAndSubmit?: (newContent: string) => void
   messageLayoutMode?: PlaygroundMessageLayoutMode
   revealTarget?: PlaygroundChatRevealTarget | null
+  onUnsavedEditChange?: (hasUnsavedEdit: boolean) => void
 }
 
 export function PlaygroundChat({
@@ -71,6 +72,7 @@ export function PlaygroundChat({
   onSaveEditAndSubmit,
   messageLayoutMode = 'alternating',
   revealTarget = null,
+  onUnsavedEditChange,
 }: PlaygroundChatProps) {
   const { t } = useTranslation()
   const [editText, setEditText] = useState('')
@@ -130,6 +132,13 @@ export function PlaygroundChat({
 
     setOriginalText(content)
   }, [editingKey, messages])
+
+  // 告诉页面是否有未保存的编辑：切换 / 新建会话、清空、裁剪前要先确认
+  const hasUnsavedEdit = Boolean(editingKey) && editText !== originalText
+  useEffect(() => {
+    onUnsavedEditChange?.(hasUnsavedEdit)
+  }, [hasUnsavedEdit, onUnsavedEditChange])
+  useEffect(() => () => onUnsavedEditChange?.(false), [onUnsavedEditChange])
 
   let chatContent = visibleMessages.map((message, visibleMessageIndex) => {
     const messageIndex = visibleMessageOffset + visibleMessageIndex

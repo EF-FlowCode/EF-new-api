@@ -34,15 +34,12 @@ func (m *Manager) AdoptLegacyTask(ctx context.Context, id int64) (*model.Task, e
 	if err := productionEnabled(read.Control, binding); err != nil {
 		return nil, err
 	}
-	source := m.factories[binding.Key]
-	if !binding.Factory {
-		source = ""
-		for _, p := range read.Control.Plugins {
-			if p.Key == binding.Key && p.Version == binding.Version {
-				source = p.Source
-			}
-		}
+	// eflow: adoption pins the binding's stored source, like a new submission.
+	rows, err := m.loadSources(ctx, &read.Control, []string{binding.SourceHash}, true)
+	if err != nil {
+		return nil, err
 	}
+	source := rows[binding.SourceHash].Source
 	h, err := host.Compile(source)
 	if err != nil || h.Identity() != (host.Identity{Key: binding.Key, Version: binding.Version, SourceHash: binding.SourceHash}) {
 		return nil, model.ErrTaskPluginIdentity

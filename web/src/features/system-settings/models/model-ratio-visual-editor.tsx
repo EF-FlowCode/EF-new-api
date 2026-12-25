@@ -28,6 +28,8 @@ import {
   DataTableColumnHeader,
   DataTableToolbar,
   DataTablePagination,
+  pinnedActionsCell,
+  pinnedActionsHead,
 } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
 import { getPricing } from '@/features/pricing/api'
@@ -668,7 +670,7 @@ export const ModelRatioVisualEditor = memo(
             ['inputPrice', 'Input price'],
             ['outputPrice', 'Output price'],
             ['cacheReadPrice', 'Cache read price'],
-            ['cacheCreatePrice', 'Cache write price (5m)'],
+            ['cacheCreatePrice', 'Cache write price (5m/30m)'],
             ['cacheCreate1hPrice', 'Cache write price (1h)'],
             ['cacheCreate12hPrice', 'Cache write price (12h)'],
             ['imageInputPrice', 'Image input price'],
@@ -818,7 +820,11 @@ export const ModelRatioVisualEditor = memo(
                 {table.getHeaderGroups().map((headerGroup) => (
                   <TableRow key={headerGroup.id}>
                     {headerGroup.headers.map((header) => (
-                      <TableHead key={header.id} colSpan={header.colSpan}>
+                      <TableHead
+                        key={header.id}
+                        colSpan={header.colSpan}
+                        className={pinnedActionsHead(header.column.id)}
+                      >
                         {header.isPlaceholder
                           ? null
                           : flexRender(
@@ -834,7 +840,10 @@ export const ModelRatioVisualEditor = memo(
                 {table.getRowModel().rows.map((row) => (
                   <TableRow key={row.id}>
                     {row.getVisibleCells().map((cell) => (
-                      <TableCell key={cell.id}>
+                      <TableCell
+                        key={cell.id}
+                        className={pinnedActionsCell(cell.column.id)}
+                      >
                         {flexRender(
                           cell.column.columnDef.cell,
                           cell.getContext()

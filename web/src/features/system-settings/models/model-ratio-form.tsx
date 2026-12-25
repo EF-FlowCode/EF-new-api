@@ -43,7 +43,7 @@ export type OpenModelRequest = { model: string; nonce: number }
 
 type ModelRatioFormProps = {
   form: UseFormReturn<ModelFormValues>
-  onSave: (values: ModelFormValues) => Promise<void>
+  onSave: (values: ModelFormValues, base?: ModelFormValues) => Promise<void>
   onReset: () => void
   isSaving: boolean
   isResetting: boolean
@@ -96,25 +96,44 @@ export function ModelRatioForm({
 
   // Every price change is reviewed before it is saved (upstream 72f3dc7da).
   const [pendingSave, setPendingSave] = useState<{
+    saved: ModelFormValues
     values: ModelFormValues
     changes: ModelPriceChange[]
   } | null>(null)
   const handleSave = form.handleSubmit(async (values) => {
-    const changes = buildModelPriceChanges(
-      form.formState.defaultValues ?? {},
-      values
-    )
+    const saved = { ...form.formState.defaultValues } as ModelFormValues
+    const changes = buildModelPriceChanges(saved, values)
     if (changes.length === 0) {
       await onSave(values)
       return
     }
-    setPendingSave({ values, changes })
+    setPendingSave({ saved, values, changes })
   })
-  const handleConfirmSave = useCallback(async () => {
-    if (!pendingSave) return
-    await onSave(pendingSave.values)
-    setPendingSave(null)
-  }, [onSave, pendingSave])
+  const handleConfirmSave = useCallback(
+    async (selected: string[]) => {
+      if (!pendingSave) return
+      const approved = new Set(selected)
+      const skipped = pendingSave.changes.filter(
+        ({ model }) => !approved.has(model)
+      )
+      const values = { ...pendingSave.values }
+      if (skipped.length) {
+        for (const key of Object.keys(values) as (keyof ModelFormValues)[]) {
+          if (key === 'ExposeRatioEnabled') continue
+          const before = JSON.parse(pendingSave.saved[key] || '{}')
+          const after = JSON.parse(values[key] || '{}')
+          for (const { model } of skipped) {
+            if (Object.hasOwn(before, model)) after[model] = before[model]
+            else delete after[model]
+          }
+          values[key] = JSON.stringify(after)
+        }
+      }
+      await onSave(values, pendingSave.saved)
+      setPendingSave(null)
+    },
+    [onSave, pendingSave]
+  )
 
   return (
     <div className='space-y-6'>
@@ -467,16 +486,20 @@ export function ModelRatioForm({
           </form>
         )}
       </Form>
-      <PriceChangeReviewDialog
-        open={pendingSave !== null}
-        onOpenChange={(open) => {
-          if (!open && !isSaving) setPendingSave(null)
-        }}
-        changes={pendingSave?.changes ?? []}
-        isSaving={isSaving}
-        // A failed save keeps the review open; the mutation reports the error.
-        onConfirm={() => void handleConfirmSave().catch(() => undefined)}
-      />
+      {pendingSave && (
+        <PriceChangeReviewDialog
+          saved={pendingSave.saved}
+          draft={pendingSave.values}
+          onOpenChange={(open) => {
+            if (!open && !isSaving) setPendingSave(null)
+          }}
+          isSaving={isSaving}
+          // A failed save keeps the review open; the mutation reports the error.
+          onConfirm={(names: string[]) =>
+            void handleConfirmSave(names).catch(() => undefined)
+          }
+        />
+      )}
     </div>
   )
 }

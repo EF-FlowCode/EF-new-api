@@ -153,7 +153,8 @@ export function DataTableBulkActions<TData>({
         tabIndex={-1}
         onKeyDown={handleKeyDown}
         className={cn(
-          'fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-xl',
+          // w-max：fixed + left-1/2 时可用宽度只有半屏，不撑开的话手机上文字会竖排
+          'fixed bottom-6 left-1/2 z-50 w-max max-w-[calc(100vw-1rem)] -translate-x-1/2 rounded-xl whitespace-nowrap',
           'transition-all delay-100 duration-300 ease-out hover:scale-105',
           'focus-visible:ring-ring/50 focus-visible:ring-2 focus-visible:outline-none'
         )}

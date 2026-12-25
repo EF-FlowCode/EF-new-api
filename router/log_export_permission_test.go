@@ -29,7 +29,8 @@ import (
 func TestLogExportOnlyRootCanExportOtherUsers(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	require.NoError(t, i18n.Init())
-	db := testdb.OpenMySQL8(t, &model.User{}, &model.Log{}, &model.UsageRefundReceipt{})
+	// 导出 ZIP 里含充值明细，要读 top_ups 与 redemptions。
+	db := testdb.OpenMySQL8(t, &model.User{}, &model.Log{}, &model.UsageRefundReceipt{}, &model.TopUp{}, &model.Redemption{})
 	oldDB, oldLogDB := model.DB, model.LOG_DB
 	oldRedis := common.RedisEnabled
 	model.DB, model.LOG_DB = db, db

@@ -61,6 +61,9 @@ func handleGeminiFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 	if err != nil {
 		return err
 	}
+	if len(geminiResponses) == 0 && hasToolCallDelta(&streamResponse) {
+		return helper.GeminiHeldKeepAlive(c)
+	}
 	for _, geminiResponse := range geminiResponses {
 		geminiResponseStr, err := common.Marshal(geminiResponse)
 		if err != nil {
@@ -73,6 +76,12 @@ func handleGeminiFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 		}
 	}
 	return nil
+}
+
+func hasToolCallDelta(chunk *dto.ChatCompletionsStreamResponse) bool {
+	return lo.SomeBy(chunk.Choices, func(choice dto.ChatCompletionsStreamResponseChoice) bool {
+		return len(choice.Delta.ToolCalls) > 0
+	})
 }
 
 func ProcessStreamResponse(streamResponse dto.ChatCompletionsStreamResponse, responseTextBuilder *strings.Builder, toolCount *int) error {
@@ -145,9 +154,12 @@ func handleLastResponse(lastStreamData string, responseId *string, createAt *int
 	return nil
 }
 
+// HandleFinalResponse writes the end of a stream. It returns an error only when
+// the upstream stream turned out to be incomplete (a tool call cut off midway);
+// failed writes are logged.
 func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, responseStream *service.RelayResponseStream, lastStreamData string,
 	responseId string, createAt int64, model string, systemFingerprint string,
-	usage *dto.Usage, containStreamUsage bool) {
+	usage *dto.Usage, containStreamUsage bool) error {
 
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
@@ -165,16 +177,16 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, responseSt
 		info.ClaudeConvertInfo.Usage = usage
 		if err := service.SetRelayResponseStreamUsage(responseStream, usage); err != nil {
 			common.SysLog("error setting relay stream usage: " + err.Error())
-			return
+			return nil
 		}
 		if err := handleClaudeFormat(c, lastStreamData, info, responseStream); err != nil {
 			common.SysLog("error converting final Claude stream response: " + err.Error())
-			return
+			return nil
 		}
 		claudeResponses, err := service.FinalizeRelayResponseStream[dto.ClaudeResponse](c, info, responseStream)
 		if err != nil {
 			common.SysLog("error finalizing Claude stream response: " + err.Error())
-			return
+			return nil
 		}
 		for _, response := range claudeResponses {
 			_ = helper.ClaudeData(c, *response)
@@ -183,27 +195,27 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, responseSt
 	case types.RelayFormatGemini:
 		if err := service.SetRelayResponseStreamUsage(responseStream, usage); err != nil {
 			common.SysLog("error setting relay stream usage: " + err.Error())
-			return
+			return nil
 		}
 		if err := handleGeminiFormat(c, lastStreamData, info, responseStream); err != nil {
 			common.SysLog("error converting final Gemini stream response: " + err.Error())
-			return
+			return nil
 		}
 		geminiResponses, err := service.FinalizeRelayResponseStream[dto.GeminiChatResponse](c, info, responseStream)
 		if err != nil {
-			common.SysLog("error finalizing Gemini stream response: " + err.Error())
-			return
+			return err
 		}
 		for _, response := range geminiResponses {
 			responseData, marshalErr := common.Marshal(response)
 			if marshalErr != nil {
 				common.SysLog("error marshalling Gemini stream response: " + marshalErr.Error())
-				return
+				return nil
 			}
 			c.Render(-1, common.CustomEvent{Data: "data: " + string(responseData)})
 			_ = helper.FlushWriter(c)
 		}
 	}
+	return nil
 }
 
 func sendResponsesStreamData(c *gin.Context, streamResponse dto.ResponsesStreamResponse, data string) error {

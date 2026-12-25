@@ -53,7 +53,7 @@ func injectGlobals(runtime *sobek.Runtime, identity func() string, now func() ti
 				if sobek.IsUndefined(call.Argument(0)) {
 					panic(runtime.NewTypeError("json.clone requires a JSON value"))
 				}
-				budget := &jsonStateBudget{ctx: context.Background(), bytes: MaxJSONToolBytes, nodes: maxJSONToolNodes}
+				budget := &jsonStateBudget{ctx: context.Background(), bytes: maxJSONCloneBytes, nodes: maxJSONToolNodes}
 				value, err := newJSONStateNode(call.Argument(0), 0, budget)
 				if err != nil {
 					panic(runtime.NewTypeError("json.clone: %s", err))

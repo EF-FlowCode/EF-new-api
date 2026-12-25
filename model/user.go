@@ -109,7 +109,7 @@ func (user *User) SetAccessToken(token string) {
 // 并覆盖并发发生的额度、返利或资料变更。
 func SetLegacyUserAccessToken(id int, token string) error {
 	if id == 0 {
-		return errors.New("id 为空！")
+		return common.NewMessage("ID is empty!")
 	}
 	result := DB.Model(&User{}).Where("id = ?", id).Update("access_token", token)
 	if result.Error != nil {
@@ -126,7 +126,7 @@ func (user *User) GetSetting() dto.UserSetting {
 	if user.Setting != "" {
 		err := common.Unmarshal([]byte(user.Setting), &setting)
 		if err != nil {
-			common.SysLog("failed to unmarshal setting: " + err.Error())
+			common.SysLog(common.LogText("failed to unmarshal setting: %s", err.Error()))
 		}
 	}
 	return setting
@@ -135,7 +135,7 @@ func (user *User) GetSetting() dto.UserSetting {
 func (user *User) SetSetting(setting dto.UserSetting) {
 	settingBytes, err := common.Marshal(setting)
 	if err != nil {
-		common.SysLog("failed to marshal setting: " + err.Error())
+		common.SysLog(common.LogText("failed to marshal setting: %s", err.Error()))
 		return
 	}
 	user.Setting = string(settingBytes)
@@ -143,7 +143,7 @@ func (user *User) SetSetting(setting dto.UserSetting) {
 
 func UpdateUserSetting(userId int, setting dto.UserSetting) error {
 	if userId == 0 {
-		return errors.New("id 为空！")
+		return common.NewMessage("ID is empty!")
 	}
 	settingBytes, err := common.Marshal(setting)
 	if err != nil {
@@ -172,7 +172,7 @@ var userBindColumns = map[string]bool{
 // 读取期间发生的封禁、降权或分组变更可能被旧快照覆盖。
 func UpdateUserBindColumn(userId int, column string, value string) error {
 	if userId <= 0 {
-		return errors.New("id 为空！")
+		return common.NewMessage("ID is empty!")
 	}
 	if !userBindColumns[column] {
 		return fmt.Errorf("invalid user bind column: %s", column)
@@ -242,7 +242,7 @@ func generateDefaultSidebarConfigForRole(userRole int) string {
 	// 转换为JSON字符串
 	configBytes, err := common.Marshal(defaultConfig)
 	if err != nil {
-		common.SysLog("生成默认边栏配置失败: " + err.Error())
+		common.SysLog(common.LogText("failed to generate the default sidebar config: %s", err.Error()))
 		return ""
 	}
 
@@ -586,7 +586,7 @@ func GetTicketStaffUsers() ([]*TicketStaffUser, error) {
 
 func GetUserById(id int, selectAll bool) (*User, error) {
 	if id == 0 {
-		return nil, errors.New("id 为空！")
+		return nil, common.NewMessage("ID is empty!")
 	}
 	user := User{Id: id}
 	var err error = nil
@@ -600,7 +600,7 @@ func GetUserById(id int, selectAll bool) (*User, error) {
 
 func GetUserIdByAffCode(affCode string) (int, error) {
 	if affCode == "" {
-		return 0, errors.New("affCode 为空！")
+		return 0, errors.New("affiliate code is empty")
 	}
 	var user User
 	err := DB.Select("id").First(&user, "aff_code = ?", affCode).Error
@@ -609,7 +609,7 @@ func GetUserIdByAffCode(affCode string) (int, error) {
 
 func DeleteUserById(id int) (err error) {
 	if id == 0 {
-		return errors.New("id 为空！")
+		return common.NewMessage("ID is empty!")
 	}
 	user := User{Id: id}
 	return user.Delete()
@@ -617,7 +617,7 @@ func DeleteUserById(id int) (err error) {
 
 func HardDeleteUserById(id int) error {
 	if id == 0 {
-		return errors.New("id 为空！")
+		return common.NewMessage("ID is empty!")
 	}
 	user := User{Id: id}
 	return user.HardDelete()
@@ -642,7 +642,7 @@ func (user *User) TransferAffQuotaToQuota(quota int) error {
 	// 检查quota是否小于最小额度
 	quotaPerUnit := common.GetQuotaPerUnit()
 	if float64(quota) < quotaPerUnit {
-		return fmt.Errorf("转移额度最小为%s！", logger.LogQuota(int(quotaPerUnit)))
+		return common.NewMessage("Minimum transfer quota is {{min}}!", map[string]any{"min": logger.FormatQuota(int(quotaPerUnit))})
 	}
 
 	// 开始数据库事务
@@ -660,7 +660,7 @@ func (user *User) TransferAffQuotaToQuota(quota int) error {
 
 	// 再次检查用户的AffQuota是否足够
 	if user.AffQuota < quota {
-		return errors.New("邀请额度不足！")
+		return common.NewMessage("Invitation quota is insufficient!")
 	}
 
 	// 更新用户额度
@@ -673,7 +673,14 @@ func (user *User) TransferAffQuotaToQuota(quota int) error {
 	}
 
 	// 提交事务
-	return tx.Commit().Error
+	if err := tx.Commit().Error; err != nil {
+		return err
+	}
+	// eflow: 划转到余额是一次额度增加，记一条系统日志，充值明细据此列出（只新增日志，历史划转没有记录）。
+	rearmWalletWarning(user.Id)
+	RecordLog(user.Id, LogTypeSystem, fmt.Sprintf("邀请额度划转到余额 %s", logger.LogQuota(quota)),
+		common.NewMessage("Transferred invitation quota to balance {{quota}}", map[string]any{"quota": logger.FormatQuota(quota)}))
+	return nil
 }
 
 func (user *User) prepareForInsert(tx *gorm.DB) error {
@@ -766,21 +773,24 @@ func (user *User) Insert(inviterId int) error {
 			currentSetting.SidebarModules = defaultSidebarConfig
 			createdUser.SetSetting(currentSetting)
 			createdUser.Update(false)
-			common.SysLog(fmt.Sprintf("为新用户 %s (角色: %d) 初始化边栏配置", createdUser.Username, createdUser.Role))
+			common.SysLog(common.LogText("initialized the sidebar config for new user %s (role: %d)", createdUser.Username, createdUser.Role))
 		}
 	}
 
 	if quotaSettings.QuotaForNewUser > 0 {
-		RecordLog(user.Id, LogTypeSystem, fmt.Sprintf("新用户注册赠送 %s", logger.LogQuota(quotaSettings.QuotaForNewUser)))
+		RecordLog(user.Id, LogTypeSystem, fmt.Sprintf("新用户注册赠送 %s", logger.LogQuota(quotaSettings.QuotaForNewUser)),
+			common.NewMessage("New user sign-up bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(quotaSettings.QuotaForNewUser)}))
 	}
 	if shouldIssueAffiliateReward(inviterId, quotaSettings) {
 		if quotaSettings.QuotaForInvitee > 0 {
 			_ = IncreaseUserQuota(user.Id, quotaSettings.QuotaForInvitee, true)
-			RecordLog(user.Id, LogTypeSystem, fmt.Sprintf("使用邀请码赠送 %s", logger.LogQuota(quotaSettings.QuotaForInvitee)))
+			RecordLog(user.Id, LogTypeSystem, fmt.Sprintf("使用邀请码赠送 %s", logger.LogQuota(quotaSettings.QuotaForInvitee)),
+				common.NewMessage("Invitation code bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(quotaSettings.QuotaForInvitee)}))
 		}
 		if quotaSettings.QuotaForInviter > 0 {
 			//_ = IncreaseUserQuota(inviterId, quotaSettings.QuotaForInviter)
-			RecordLog(inviterId, LogTypeSystem, fmt.Sprintf("邀请用户赠送 %s", logger.LogQuota(quotaSettings.QuotaForInviter)))
+			RecordLog(inviterId, LogTypeSystem, fmt.Sprintf("邀请用户赠送 %s", logger.LogQuota(quotaSettings.QuotaForInviter)),
+				common.NewMessage("Bonus for inviting a user {{quota}}", map[string]any{"quota": logger.FormatQuota(quotaSettings.QuotaForInviter)}))
 			_ = inviteUser(inviterId, quotaSettings.QuotaForInviter)
 		}
 	}
@@ -823,20 +833,23 @@ func (user *User) FinalizeOAuthUserCreation(inviterId int, quotaSettings common.
 			currentSetting.SidebarModules = defaultSidebarConfig
 			createdUser.SetSetting(currentSetting)
 			createdUser.Update(false)
-			common.SysLog(fmt.Sprintf("为新用户 %s (角色: %d) 初始化边栏配置", createdUser.Username, createdUser.Role))
+			common.SysLog(common.LogText("initialized the sidebar config for new user %s (role: %d)", createdUser.Username, createdUser.Role))
 		}
 	}
 
 	if quotaSettings.QuotaForNewUser > 0 {
-		RecordLog(user.Id, LogTypeSystem, fmt.Sprintf("新用户注册赠送 %s", logger.LogQuota(quotaSettings.QuotaForNewUser)))
+		RecordLog(user.Id, LogTypeSystem, fmt.Sprintf("新用户注册赠送 %s", logger.LogQuota(quotaSettings.QuotaForNewUser)),
+			common.NewMessage("New user sign-up bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(quotaSettings.QuotaForNewUser)}))
 	}
 	if shouldIssueAffiliateReward(inviterId, quotaSettings) {
 		if quotaSettings.QuotaForInvitee > 0 {
 			_ = IncreaseUserQuota(user.Id, quotaSettings.QuotaForInvitee, true)
-			RecordLog(user.Id, LogTypeSystem, fmt.Sprintf("使用邀请码赠送 %s", logger.LogQuota(quotaSettings.QuotaForInvitee)))
+			RecordLog(user.Id, LogTypeSystem, fmt.Sprintf("使用邀请码赠送 %s", logger.LogQuota(quotaSettings.QuotaForInvitee)),
+				common.NewMessage("Invitation code bonus {{quota}}", map[string]any{"quota": logger.FormatQuota(quotaSettings.QuotaForInvitee)}))
 		}
 		if quotaSettings.QuotaForInviter > 0 {
-			RecordLog(inviterId, LogTypeSystem, fmt.Sprintf("邀请用户赠送 %s", logger.LogQuota(quotaSettings.QuotaForInviter)))
+			RecordLog(inviterId, LogTypeSystem, fmt.Sprintf("邀请用户赠送 %s", logger.LogQuota(quotaSettings.QuotaForInviter)),
+				common.NewMessage("Bonus for inviting a user {{quota}}", map[string]any{"quota": logger.FormatQuota(quotaSettings.QuotaForInviter)}))
 			_ = inviteUser(inviterId, quotaSettings.QuotaForInviter)
 		}
 	}
@@ -981,7 +994,7 @@ func (user *User) ClearBinding(bindingType string) error {
 
 func (user *User) Delete() error {
 	if user.Id == 0 {
-		return errors.New("id 为空！")
+		return common.NewMessage("ID is empty!")
 	}
 	// Deleting the account removes its access tokens; disabling keeps them.
 	if err := DB.Transaction(func(tx *gorm.DB) error {
@@ -999,7 +1012,7 @@ func (user *User) Delete() error {
 
 func (user *User) HardDelete() error {
 	if user.Id == 0 {
-		return errors.New("id 为空！")
+		return common.NewMessage("ID is empty!")
 	}
 	var tokens []Token
 	err := DB.Transaction(func(tx *gorm.DB) error {
@@ -1017,10 +1030,10 @@ func (user *User) HardDelete() error {
 		return err
 	}
 	if err := invalidateTokensCache(tokens); err != nil {
-		common.SysError(fmt.Sprintf("failed to invalidate token cache after hard deleting user %d: %v", user.Id, err))
+		common.SysError(common.LogText("failed to invalidate token cache after hard deleting user %d: %v", user.Id, err))
 	}
 	if err := invalidateUserCache(user.Id); err != nil {
-		common.SysError(fmt.Sprintf("failed to invalidate user cache after hard deleting user %d: %v", user.Id, err))
+		common.SysError(common.LogText("failed to invalidate user cache after hard deleting user %d: %v", user.Id, err))
 	}
 	return nil
 }
@@ -1050,10 +1063,15 @@ func (user *User) ValidateAndFill() (err error) {
 	if username == "" || password == "" {
 		return ErrUserEmptyCredentials
 	}
-	// find by username or email
-	err = DB.Where("username = ? OR email = ?", username, username).First(user).Error
+	// 先按用户名查；查不到且输入含 @ 时按邮箱查，邮箱必须精确对应唯一账号
+	// （不依赖数据库排序规则，避免不区分重音的 collation 把相似邮箱匹配到别人）。
+	err = DB.Where("username = ?", username).First(user).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) && strings.Contains(username, "@") {
+		user.Email = username
+		err = user.FillUserByEmail()
+	}
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrEmailNotFound) || errors.Is(err, ErrEmailAmbiguous) {
 			return ErrInvalidCredentials
 		}
 		return fmt.Errorf("%w: %v", ErrDatabase, err)
@@ -1070,7 +1088,7 @@ func (user *User) ValidateAndFill() (err error) {
 
 func (user *User) FillUserById() error {
 	if user.Id == 0 {
-		return errors.New("id 为空！")
+		return common.NewMessage("ID is empty!")
 	}
 	DB.Where(User{Id: user.Id}).First(user)
 	return nil
@@ -1078,15 +1096,19 @@ func (user *User) FillUserById() error {
 
 func (user *User) FillUserByEmail() error {
 	if user.Email == "" {
-		return errors.New("email 为空！")
+		return common.NewMessage("Email is empty!")
 	}
-	DB.Where(User{Email: user.Email}).First(user)
+	matched, err := GetUniqueUserByEmail(user.Email)
+	if err != nil {
+		return err
+	}
+	*user = *matched
 	return nil
 }
 
 func (user *User) FillUserByGitHubId() error {
 	if user.GitHubId == "" {
-		return errors.New("GitHub id 为空！")
+		return common.NewMessage("GitHub ID is empty!")
 	}
 	DB.Where(User{GitHubId: user.GitHubId}).First(user)
 	return nil
@@ -1094,7 +1116,7 @@ func (user *User) FillUserByGitHubId() error {
 
 func (user *User) FillUserByDiscordId() error {
 	if user.DiscordId == "" {
-		return errors.New("discord id 为空！")
+		return common.NewMessage("Discord ID is empty!")
 	}
 	DB.Where(User{DiscordId: user.DiscordId}).First(user)
 	return nil
@@ -1102,7 +1124,7 @@ func (user *User) FillUserByDiscordId() error {
 
 func (user *User) FillUserByOidcId() error {
 	if user.OidcId == "" {
-		return errors.New("oidc id 为空！")
+		return common.NewMessage("OIDC ID is empty!")
 	}
 	DB.Where(User{OidcId: user.OidcId}).First(user)
 	return nil
@@ -1110,7 +1132,7 @@ func (user *User) FillUserByOidcId() error {
 
 func (user *User) FillUserByWeChatId() error {
 	if user.WeChatId == "" {
-		return errors.New("WeChat id 为空！")
+		return common.NewMessage("WeChat ID is empty!")
 	}
 	// 未找到保持 user.Id == 0，由调用方提示账号已注销；其余数据库错误向上返回。
 	err := DB.Where(User{WeChatId: user.WeChatId}).First(user).Error
@@ -1122,11 +1144,11 @@ func (user *User) FillUserByWeChatId() error {
 
 func (user *User) FillUserByTelegramId() error {
 	if user.TelegramId == "" {
-		return errors.New("Telegram id 为空！")
+		return common.NewMessage("Telegram ID is empty!")
 	}
 	err := DB.Where(User{TelegramId: user.TelegramId}).First(user).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return errors.New("该 Telegram 账户未绑定")
+		return common.NewMessage("This Telegram account is not linked. Sign in using another method and link it first.")
 	}
 	return err
 }
@@ -1141,18 +1163,27 @@ func GetUniqueUserByEmail(email string) (*User, error) {
 	if email == "" {
 		return nil, ErrEmailNotFound
 	}
-	var users []User
-	if err := DB.Where("LOWER(email) = ?", email).Limit(2).Find(&users).Error; err != nil {
+	var candidates []User
+	if err := DB.Where("LOWER(email) = ?", email).Find(&candidates).Error; err != nil {
 		return nil, err
 	}
-	switch len(users) {
-	case 0:
-		return nil, ErrEmailNotFound
-	case 1:
-		return &users[0], nil
-	default:
-		return nil, ErrEmailAmbiguous
+	// 在 Go 里精确比对规范化邮箱：users.email 是 utf8mb4_general_ci（á=a、ß=s），
+	// SQL 只用来粗筛候选，不能把排序规则认为相等的相似地址当成同一个邮箱。
+	// 不在 SQL 里 LIMIT 2，否则相似地址可能挤掉真正精确匹配的那一行。
+	var matched *User
+	for i := range candidates {
+		if NormalizeEmail(candidates[i].Email) != email {
+			continue
+		}
+		if matched != nil {
+			return nil, ErrEmailAmbiguous
+		}
+		matched = &candidates[i]
 	}
+	if matched == nil {
+		return nil, ErrEmailNotFound
+	}
+	return matched, nil
 }
 
 // isIdentityTaken 判断第三方身份是否已被任意账号占用：存在任意匹配（含历史多账号）即占用；
@@ -1191,7 +1222,7 @@ func IsTelegramIdAlreadyTaken(telegramId string) bool {
 
 func ResetUserPasswordByEmail(email string, password string) error {
 	if email == "" || password == "" {
-		return errors.New("邮箱地址或密码为空！")
+		return common.NewMessage("Email or password is empty!")
 	}
 	user, err := GetUniqueUserByEmail(email)
 	if err != nil {
@@ -1212,7 +1243,7 @@ func IsAdmin(userId int) bool {
 	var user User
 	err := DB.Where("id = ?", userId).Select("role").Find(&user).Error
 	if err != nil {
-		common.SysLog("no such user " + err.Error())
+		common.SysLog(common.LogText("no such user %s", err.Error()))
 		return false
 	}
 	return user.Role >= common.RoleAdminUser
@@ -1293,7 +1324,7 @@ func GetUserSetting(id int, fromDB bool) (settingMap dto.UserSetting, err error)
 		if shouldUpdateRedis(fromDB, err) {
 			gopool.Go(func() {
 				if err := updateUserSettingCache(id, setting); err != nil {
-					common.SysLog("failed to update user setting cache: " + err.Error())
+					common.SysLog(common.LogText("failed to update user setting cache: %s", err.Error()))
 				}
 			})
 		}
@@ -1325,17 +1356,19 @@ func GetUserSetting(id int, fromDB bool) (settingMap dto.UserSetting, err error)
 
 func IncreaseUserQuota(id int, quota int, db bool) (err error) {
 	if quota < 0 {
-		return errors.New("quota 不能为负数！")
+		return errors.New("quota cannot be negative")
 	}
 	if !db && common.BatchUpdateEnabled {
 		addNewRecord(BatchUpdateTypeUserQuota, id, quota)
 		updateUserQuotaCacheAsync(id, int64(quota), "increase")
+		rearmWalletWarning(id)
 		return nil
 	}
 	if err = increaseUserQuota(id, quota); err != nil {
 		return err
 	}
 	updateUserQuotaCacheAsync(id, int64(quota), "increase")
+	rearmWalletWarning(id)
 	return nil
 }
 
@@ -1349,7 +1382,7 @@ func increaseUserQuota(id int, quota int) (err error) {
 
 func DecreaseUserQuota(id int, quota int, db bool) (err error) {
 	if quota < 0 {
-		return errors.New("quota 不能为负数！")
+		return errors.New("quota cannot be negative")
 	}
 	if !db && common.BatchUpdateEnabled {
 		addNewRecord(BatchUpdateTypeUserQuota, id, -quota)
@@ -1406,7 +1439,7 @@ func GetRootUser() (user *User) {
 
 func UpdateUserLastLoginAt(id int) {
 	if err := DB.Model(&User{}).Where("id = ?", id).Update("last_login_at", common.GetTimestamp()).Error; err != nil {
-		common.SysLog("failed to update user last_login_at: " + err.Error())
+		common.SysLog(common.LogText("failed to update user last_login_at: %s", err.Error()))
 	}
 }
 
@@ -1431,7 +1464,7 @@ func UpdateUserUsedQuota(id int, quota int) {
 		return
 	}
 	if err := DB.Model(&User{}).Where("id = ?", id).Update("used_quota", gorm.Expr("used_quota + ?", quota)).Error; err != nil {
-		common.SysLog("failed to update user used quota: " + err.Error())
+		common.SysLog(common.LogText("failed to update user used quota: %s", err.Error()))
 	}
 }
 
@@ -1443,7 +1476,7 @@ func updateUserUsedQuotaAndRequestCount(id int, quota int, count int) {
 		},
 	).Error
 	if err != nil {
-		common.SysLog("failed to update user used quota and request count: " + err.Error())
+		common.SysLog(common.LogText("failed to update user used quota and request count: %s", err.Error()))
 		return
 	}
 
@@ -1466,7 +1499,7 @@ func updateUserQuotaUsedQuotaAndRequestCount(id int, quota int, usedQuota int, r
 		},
 	).Error
 	if err != nil {
-		common.SysLog("failed to batch update user quota, used quota and request count: " + err.Error())
+		common.SysLog(common.LogText("failed to batch update user quota, used quota and request count: %s", err.Error()))
 	}
 }
 
@@ -1495,7 +1528,7 @@ func GetUsernameById(id int, fromDB bool) (username string, err error) {
 		if shouldUpdateRedis(fromDB, err) {
 			gopool.Go(func() {
 				if err := updateUserNameCache(id, username); err != nil {
-					common.SysLog("failed to update user name cache: " + err.Error())
+					common.SysLog(common.LogText("failed to update user name cache: %s", err.Error()))
 				}
 			})
 		}

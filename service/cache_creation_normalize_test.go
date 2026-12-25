@@ -27,7 +27,7 @@ func TestNormalizeCacheCreationUsage(t *testing.T) {
 		want5m, want1h  int
 		wantReasons     []string
 	}{
-		// 2026-11-26 channel 183: same writes labelled both 5m and 1h.
+		// The same writes labelled both 5m and 1h.
 		{"duplicate split", relaycommon.UpstreamCacheTTLUnknown, 334315, 334315, 334315, 334315, 0, []string{"split_exceeds_total"}},
 		// 1h far above the total.
 		{"1h above total", relaycommon.UpstreamCacheTTLUnknown, 498583, 498583, 11613931, 498583, 0, []string{"split_exceeds_total"}},

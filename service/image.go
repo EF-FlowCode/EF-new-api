@@ -12,11 +12,13 @@ import (
 
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
+	"eflow.local/new-api/relaykit/relayconvert/reasoning"
 
 	"golang.org/x/image/webp"
 )
 
 // return image.Config, format, clean base64 string, error
+// 输入来自客户端请求，失败都算请求错误（400）
 func DecodeBase64ImageData(base64String string) (image.Config, string, string, error) {
 	// 去除base64数据的URL前缀（如果有）
 	if idx := strings.Index(base64String, ","); idx != -1 {
@@ -24,20 +26,19 @@ func DecodeBase64ImageData(base64String string) (image.Config, string, string, e
 	}
 
 	if len(base64String) == 0 {
-		return image.Config{}, "", "", errors.New("base64 string is empty")
+		return image.Config{}, "", "", reasoning.AsClientError(errors.New("base64 string is empty"))
 	}
 
 	// 将base64字符串解码为字节切片
-	decodedData, err := base64.StdEncoding.DecodeString(base64String)
+	decodedData, base64String, err := decodeBase64Payload(base64String)
 	if err != nil {
-		fmt.Println("Error: Failed to decode base64 string")
-		return image.Config{}, "", "", fmt.Errorf("failed to decode base64 string: %s", err.Error())
+		return image.Config{}, "", "", reasoning.AsClientError(fmt.Errorf("failed to decode base64 string: %w", err))
 	}
 
 	// 创建一个bytes.Buffer用于存储解码后的数据
 	reader := bytes.NewReader(decodedData)
 	config, format, err := getImageConfig(reader)
-	return config, format, base64String, err
+	return config, format, base64String, reasoning.AsClientError(err)
 }
 
 func DecodeBase64FileData(base64String string) (string, string, error) {
@@ -62,6 +63,10 @@ func DecodeBase64FileData(base64String string) (string, string, error) {
 		return "image/" + file_type, base64, err
 	}
 	mimeType = mimeType[idx+1:]
+	_, base64String, err := decodeBase64Payload(base64String)
+	if err != nil {
+		return "", "", reasoning.AsClientError(fmt.Errorf("failed to decode base64 string: %w", err))
+	}
 	return mimeType, base64String, nil
 }
 
@@ -106,7 +111,7 @@ func GetImageFromUrl(url string) (mimeType string, data string, err error) {
 
 	// Handle application/octet-stream type
 	if mimeType == "application/octet-stream" {
-		_, format, _, err := DecodeBase64ImageData(data)
+		_, format, err := getImageConfig(bytes.NewReader(buffer.Bytes()))
 		if err != nil {
 			return "", "", err
 		}

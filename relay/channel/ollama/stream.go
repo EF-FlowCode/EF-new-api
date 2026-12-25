@@ -127,6 +127,20 @@ func buildOllamaStreamDelta(chunk *ollamaChatStreamChunk, responseID string, cre
 	return delta, hasPayload
 }
 
+// ollamaDeltaHasOutput: 转换后的块有非空内容、思考或工具调用才算首字
+// （eflow 自加，参照上游 b69778632）。
+func ollamaDeltaHasOutput(delta *dto.ChatCompletionsStreamResponse) bool {
+	if delta == nil {
+		return false
+	}
+	for _, choice := range delta.Choices {
+		if choice.Delta.GetContentString() != "" || choice.Delta.GetReasoningContent() != "" || len(choice.Delta.ToolCalls) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func toUnix(ts string) int64 {
 	if ts == "" {
 		return time.Now().Unix()
@@ -265,6 +279,10 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 
 		if !chunk.Done {
 			delta, _ := buildOllamaStreamDelta(&chunk, responseId, created, model, &toolCallIndex)
+			// eflow: 首字按第一个带内容 / 思考 / 工具调用的帧记录（参照上游 b69778632）；原来不记首字。
+			if ollamaDeltaHasOutput(&delta) && info.IsFirstResponsePending() {
+				info.SetFirstResponseTime()
+			}
 			for _, choice := range delta.Choices {
 				deliveredText.WriteString(choice.Delta.GetReasoningContent())
 				deliveredText.WriteString(choice.Delta.GetContentString())
@@ -283,6 +301,9 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		usage.CompletionTokens = chunk.EvalCount
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 		if delta, hasPayload := buildOllamaStreamDelta(&chunk, responseId, created, model, &toolCallIndex); hasPayload {
+			if ollamaDeltaHasOutput(&delta) && info.IsFirstResponsePending() {
+				info.SetFirstResponseTime()
+			}
 			if !writeChunk(delta) {
 				return usage, nil
 			}

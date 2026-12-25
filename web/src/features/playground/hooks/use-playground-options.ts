@@ -22,6 +22,9 @@ type UsePlaygroundOptionsParams = {
   ) => void
 }
 
+/** 不能发送的原因：模型 / 分组没取到，或当前分组没有模型 */
+export type PlaygroundModelIssue = 'failed' | 'empty'
+
 export function usePlaygroundOptions({
   currentGroup,
   currentModel,
@@ -34,20 +37,25 @@ export function usePlaygroundOptions({
     error: modelsError,
     isError: isModelsError,
     isLoading: isLoadingModels,
+    refetch: refetchModels,
   } = useQuery({
     queryKey: ['playground-models', currentGroup],
     queryFn: async () =>
       requireServerSuccess(await getUserModels(currentGroup)),
     enabled: currentGroup !== '',
+    // 输入框里会说明失败并给重试，不跳 /500
+    meta: { handlesServerError: true },
   })
 
   const {
     data: groupsData,
     error: groupsError,
     isError: isGroupsError,
+    refetch: refetchGroups,
   } = useQuery({
     queryKey: ['playground-groups'],
     queryFn: async () => requireServerSuccess(await getUserGroups()),
+    meta: { handlesServerError: true },
   })
 
   useEffect(() => {
@@ -90,7 +98,18 @@ export function usePlaygroundOptions({
     }
   }, [groupsData, currentGroup, setGroups, updateConfig])
 
+  const failed =
+    (isModelsError && !modelsData) || (isGroupsError && !groupsData)
+  let modelIssue: PlaygroundModelIssue | null = null
+  if (failed) modelIssue = 'failed'
+  else if (modelsData?.length === 0) modelIssue = 'empty'
+
   return {
     isLoadingModels,
+    modelIssue,
+    retryOptions: () => {
+      if (isGroupsError) void refetchGroups()
+      if (isModelsError) void refetchModels()
+    },
   }
 }

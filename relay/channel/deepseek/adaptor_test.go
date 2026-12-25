@@ -6,7 +6,44 @@ import (
 	"eflow.local/new-api/dto"
 	"eflow.local/new-api/internal/testconfig"
 	relaycommon "eflow.local/new-api/relay/common"
+	"github.com/stretchr/testify/require"
 )
+
+func TestDeepSeekFlashThinkingLevels(t *testing.T) {
+	for _, tc := range []struct{ suffix, thinking, effort, responses string }{
+		{"-none", "disabled", "", "none"}, {"-low", "enabled", "low", "low"}, {"-max", "enabled", "max", "max"},
+	} {
+		for _, base := range []string{"deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"} {
+			model := base + tc.suffix
+			require.Contains(t, ModelList, model)
+			info := &relaycommon.RelayInfo{}
+			chat := &dto.GeneralOpenAIRequest{Model: model}
+			require.NoError(t, applyDeepSeekV4OpenAIThinkingSuffix(info, chat))
+			require.Equal(t, base, chat.Model)
+			require.Equal(t, tc.effort, chat.ReasoningEffort)
+			require.JSONEq(t, `{"type":"`+tc.thinking+`"}`, string(chat.THINKING))
+			claude := &dto.ClaudeRequest{Model: model}
+			require.NoError(t, applyDeepSeekV4ClaudeThinkingSuffix(info, claude))
+			require.Equal(t, base, claude.Model)
+			require.Equal(t, tc.thinking, claude.Thinking.Type)
+			if tc.effort == "" {
+				require.Empty(t, claude.OutputConfig)
+			} else {
+				require.JSONEq(t, `{"effort":"`+tc.effort+`"}`, string(claude.OutputConfig))
+			}
+			responses := &dto.OpenAIResponsesRequest{Model: model}
+			applyDeepSeekV4ResponsesThinkingSuffix(info, responses)
+			require.Equal(t, base, responses.Model)
+			require.Equal(t, tc.responses, responses.Reasoning.Effort)
+		}
+	}
+	for _, model := range []string{"deepseek-flash", "deepseek-chat-low", "vendor/deepseek-flash-max"} {
+		chat := &dto.GeneralOpenAIRequest{Model: model}
+		require.NoError(t, applyDeepSeekV4OpenAIThinkingSuffix(nil, chat))
+		require.Equal(t, model, chat.Model)
+		require.Empty(t, chat.THINKING)
+	}
+}
 
 func TestApplyDeepSeekV4ResponsesThinkingSuffix(t *testing.T) {
 	for _, test := range []struct {

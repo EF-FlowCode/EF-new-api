@@ -61,6 +61,11 @@ type ClaudeConvertInfo struct {
 
 	ToolCallBaseIndex      int
 	ToolCallMaxIndexOffset int
+	// Tool calls already closed by a later text/thinking block, and how many of
+	// them the current run of tool blocks skips: Chat numbers calls across the
+	// whole message, content blocks only within the open run.
+	ToolCallClosed     int
+	ToolCallIndexShift int
 }
 
 const (
@@ -87,11 +92,15 @@ type Values struct {
 	ClaudeConvertInfo *ClaudeConvertInfo
 	SendResponseCount int
 	ConversionChain   []types.RelayFormat
+	// ReasoningAdjustments lists reasoning conflicts resolved during
+	// conversion (see AddReasoningAdjustments).
+	ReasoningAdjustments []string
 
 	Options *Options
 }
 
 var _ Meta = (*Values)(nil)
+var _ ReasoningAdjustmentRecorder = (*Values)(nil)
 
 func (v *Values) GetOriginModelName() string {
 	if v == nil {
@@ -228,4 +237,50 @@ func ReasoningStateOf(m Meta) *dto.ReasoningConversionState {
 		return nil
 	}
 	return m.ReasoningState()
+}
+
+// ReasoningAdjustmentRecorder is an optional Meta extension. Upstream
+// (8a11b4305) reports reasoning conflicts it resolved instead of rejecting as
+// ConversionDiagnostic through a context collector; eflow only keeps the codes
+// (reasoning.Adjustment*) and the host writes them to the consume log's
+// admin_info.reasoning_adjustments.
+type ReasoningAdjustmentRecorder interface {
+	AddReasoningAdjustments(codes ...string)
+}
+
+// AddReasoningAdjustments records codes on m when it supports recording.
+func AddReasoningAdjustments(m Meta, codes ...string) {
+	if m == nil || len(codes) == 0 {
+		return
+	}
+	if recorder, ok := m.(ReasoningAdjustmentRecorder); ok {
+		recorder.AddReasoningAdjustments(codes...)
+	}
+}
+
+func (v *Values) AddReasoningAdjustments(codes ...string) {
+	if v == nil {
+		return
+	}
+	v.ReasoningAdjustments = AppendUniqueCodes(v.ReasoningAdjustments, codes...)
+}
+
+// AppendUniqueCodes appends the codes not already present, keeping order.
+func AppendUniqueCodes(existing []string, codes ...string) []string {
+	for _, code := range codes {
+		if code == "" {
+			continue
+		}
+		seen := false
+		for _, current := range existing {
+			if current == code {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			existing = append(existing, code)
+		}
+	}
+	return existing
 }

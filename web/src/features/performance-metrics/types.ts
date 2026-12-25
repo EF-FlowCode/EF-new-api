@@ -16,7 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-export type PerformanceSeriesPoint = {
+// Missing on older servers. A null rate means the denominator was zero.
+export type OutcomeRates = {
+  complete_rate?: number | null
+  interruption_rate?: number | null
+  client_cancel_rate?: number | null
+}
+
+export type PerformanceSeriesPoint = OutcomeRates & {
   ts: number
   avg_ttft_ms: number
   avg_latency_ms: number
@@ -24,7 +31,7 @@ export type PerformanceSeriesPoint = {
   avg_tps: number
 }
 
-export type PerformanceGroup = {
+export type PerformanceGroup = OutcomeRates & {
   group: string
   avg_ttft_ms: number
   avg_latency_ms: number
@@ -43,7 +50,7 @@ export type PerformanceMetricsData = {
   }
 }
 
-export type PerfModelSummary = {
+export type PerfModelSummary = OutcomeRates & {
   model_name: string
   avg_latency_ms: number
   success_rate: number

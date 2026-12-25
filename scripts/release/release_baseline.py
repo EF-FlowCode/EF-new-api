@@ -98,8 +98,14 @@ def insert_sql(table, values):
 
 
 def resolve_task_sources(snapshot, revision):
-    """Resolve only reviewed Git blobs by exact production hashes; no remote JS export."""
+    """Resolve only reviewed Git blobs by exact production hashes; no remote JS export.
+
+    eflow: a binding pins a stored source by hash, which may be an older reviewed
+    version than the deployed revision embeds (not upgraded, or rolled back), so
+    the file's Git history is searched after the deployed revision.
+    """
     from release import ROOT
+    from task_plugins import source_by_hash
     task = snapshot.get('task_pricing', {})
     if task.get('schema') != 1 or len(task.get('control', [])) != 1:
         raise ReleaseError('Complete task pricing topology/control snapshot required')
@@ -115,13 +121,12 @@ def resolve_task_sources(snapshot, revision):
             continue
         if not re.fullmatch(r'[a-z0-9-]+', key) or not re.fullmatch(r'[a-f0-9]{64}', checksum):
             raise ReleaseError('Invalid fixed plugin source identity')
-        blob = subprocess.run(['git', 'show', revision + ':plugins/tasks/' + key + '/plugin.js'],
-                              cwd=ROOT, capture_output=True)
-        if blob.returncode or hashlib.sha256(blob.stdout).hexdigest() != checksum:
-            raise ReleaseError('Fixed plugin source is not the deployed reviewed Git blob: ' + key +
+        source = source_by_hash(ROOT, key, checksum, [revision])
+        if source is None:
+            raise ReleaseError('Fixed plugin source is not a reviewed Git blob: ' + key +
                                '; explicit source review required; no substituted source')
         resolved[checksum] = {'source_hash': checksum, 'key': key, 'version': row['version'],
-                              'api_version': row.get('api_version', 1), 'source': blob.stdout.decode('utf-8')}
+                              'api_version': row.get('api_version', 1), 'source': source}
     return resolved
 
 
@@ -293,9 +298,12 @@ class Stack:
 
     def dump(self, path):
         with Path(path).open('xb') as output:
-            result = subprocess.run(['docker', 'exec', '-e', 'MYSQL_PWD=' + self.spec['password'], self.spec['mysql'],
-                'mysqldump', '-uroot', '--single-transaction', '--quick', '--routines', '--events', '--triggers',
-                '--hex-blob', '--set-gtid-purged=OFF', 'new_api'], stdout=output, stderr=subprocess.PIPE, timeout=180)
+            self.inspect(self.spec['mysql'])
+            result = subprocess.run(['docker', 'run', '--rm', '--pull=never', '--network', 'container:' + self.spec['mysql'],
+                '-e', 'MYSQL_PWD', 'new-api-backup-client:8.4.13.1', 'mysqldump', '-h127.0.0.1', '-uroot',
+                '--single-transaction', '--quick', '--routines', '--events', '--triggers',
+                '--hex-blob', '--set-gtid-purged=OFF', 'new_api'], stdout=output, stderr=subprocess.PIPE,
+                env=dict(os.environ, MYSQL_PWD=self.spec['password']), timeout=180)
         if result.returncode or b'Dump completed on' not in Path(path).read_bytes()[-1024:]:
             raise ReleaseError('Baseline/clone database backup incomplete')
 
@@ -354,8 +362,8 @@ class Stack:
 
 def identity(release):
     revision, state = release.baseline()
-    web = release.ssh(['docker', 'inspect', '--format', '{{.Image}}', 'new-api-rolling-' + state['active']])
-    worker = release.ssh(['docker', 'inspect', '--format', '{{.Image}}', 'new-api-rolling-worker'])
+    web = release.ssh(['docker', 'inspect', '--format', '{{.Image}}', 'new-api-rolling-' + state['active']], read_only=True)
+    worker = release.ssh(['docker', 'inspect', '--format', '{{.Image}}', 'new-api-rolling-worker'], read_only=True)
     if worker != state['worker_image']:
         raise ReleaseError('Production worker differs from its recorded identity')
     return {'revision': revision, 'web_image': web, 'worker_image': worker, 'contract': state['contract']}
@@ -365,7 +373,7 @@ def read_snapshot(release):
     from release import ROOT
     source = (ROOT / 'scripts/release/baseline-snapshot.py').read_bytes()
     return json.loads(release.ssh(['python3', '-', release.config['remote_root'], release.config['mysql_container']],
-                                 input_data=source, timeout=300))
+                                 input_data=source, read_only=True, timeout=300))
 
 
 def verify_files(directory, manifest):

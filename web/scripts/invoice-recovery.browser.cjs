@@ -77,8 +77,8 @@ const tickets = Array.from({ length: 11 }, (_, index) => ({ id: index + 1, user_
     await page.locator('#resource-recovery').waitFor({ state: 'hidden' })
     assert.equal(documents, 1, 'retry must resume the original lazy route')
     const firstSearch = page.waitForResponse((response) => response.url().includes('company_name=') && response.url().includes('/api/ticket/admin')).catch(() => null)
+    // 输入即搜，没有搜索按钮
     await page.getByLabel(t['Search invoice title'], { exact: true }).fill('大学')
-    await page.locator('form').filter({ has: page.getByLabel(t['Search invoice title'], { exact: true }) }).getByRole('button', { name: t.Search, exact: true }).click()
     if (!await firstSearch) {
       console.error(JSON.stringify({ searches, errors, url: page.url(), body: (await page.locator('body').innerText()).slice(-3500) }))
       throw new Error('Title search did not send company_name')
@@ -104,9 +104,8 @@ const tickets = Array.from({ length: 11 }, (_, index) => ({ id: index + 1, user_
     // A new search clears a cross-page selection, preventing stale exports.
     const searchResponse = page.waitForResponse((response) => response.url().includes('company_name=') && response.url().includes('/api/ticket/admin'))
     await page.getByLabel(t['Search invoice title'], { exact: true }).fill('不存在的单位')
-    await page.locator('form').filter({ has: page.getByLabel(t['Search invoice title'], { exact: true }) }).getByRole('button', { name: t.Search, exact: true }).click()
     await searchResponse
-    await page.getByText(t['No tickets'], { exact: true }).waitFor()
+    await page.getByText(t['No matching results'], { exact: true }).waitFor()
     assert.equal(await page.getByRole('button', { name: t['Export selected invoices'], exact: true }).count(), 0)
     assert.equal(searches.at(-1).p, '1')
     assert.equal(documents, 1)

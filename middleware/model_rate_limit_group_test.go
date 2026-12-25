@@ -81,7 +81,7 @@ func runGroupLimitSteps(t *testing.T, router *gin.Engine, steps []groupLimitStep
 func TestModelRateLimitGroupCountsSuccessSeparately(t *testing.T) {
 	for _, backend := range []string{"memory", "redis"} {
 		t.Run(backend, func(t *testing.T) {
-			useGroupModelRateLimit(t, backend, 0, 1, `{"small":[0,1],"large":[0,2]}`)
+			useGroupModelRateLimit(t, backend, 0, 4, `{"small":[0,1],"large":[0,2]}`)
 			router := groupLimitRouter(func(c *gin.Context) { c.Status(http.StatusOK) })
 			runGroupLimitSteps(t, router, []groupLimitStep{
 				{42, "small", "", 200},
@@ -92,8 +92,8 @@ func TestModelRateLimitGroupCountsSuccessSeparately(t *testing.T) {
 				{42, "large", "", 429},
 				// Without a token group the user's own group selects the same counter.
 				{42, "", "user_group=small", 429},
-				// Group requests did not consume the global allowance, and the
-				// groups without their own limit share one per-user counter.
+				// Three group successes leave one global slot. Rejections
+				// do not count, and all unconfigured groups share the slot.
 				{42, "default", "", 200},
 				{42, "default", "", 429},
 				{42, "other", "", 429},
@@ -131,7 +131,7 @@ func TestModelRateLimitGroupCountsTotalSeparately(t *testing.T) {
 func TestModelRateLimitGroupReservationReleases(t *testing.T) {
 	for _, backend := range []string{"memory", "redis"} {
 		t.Run(backend, func(t *testing.T) {
-			useGroupModelRateLimit(t, backend, 0, 1, `{"small":[0,1]}`)
+			useGroupModelRateLimit(t, backend, 0, 2, `{"small":[0,1]}`)
 			entered, release := make(chan struct{}), make(chan struct{})
 			router := groupLimitRouter(func(c *gin.Context) {
 				if c.Query("mode") == "hold" {
@@ -152,7 +152,7 @@ func TestModelRateLimitGroupReservationReleases(t *testing.T) {
 			runGroupLimitSteps(t, router, []groupLimitStep{
 				// The in-flight reservation occupies the group's only slot ...
 				{42, "small", "", 429},
-				// ... but not the user's global one.
+				// ... and one of the two global slots.
 				{42, "default", "", 200},
 				{42, "default", "", 429},
 			})
@@ -163,6 +163,38 @@ func TestModelRateLimitGroupReservationReleases(t *testing.T) {
 				{42, "small", "", 200},
 				{42, "small", "", 429},
 				{42, "default", "", 429},
+			})
+		})
+	}
+}
+
+func TestModelRateLimitGroupGlobalCapAndRollback(t *testing.T) {
+	for _, backend := range []string{"memory", "redis"} {
+		t.Run(backend, func(t *testing.T) {
+			const groups = `{"a":[0,2],"b":[0,2]}`
+			useGroupModelRateLimit(t, backend, 0, 2, groups)
+			router := groupLimitRouter(func(c *gin.Context) { c.Status(http.StatusOK) })
+			runGroupLimitSteps(t, router, []groupLimitStep{
+				{42, "a", "", 200},
+				{42, "b", "", 200},
+				{42, "a", "", 429},
+				{42, "b", "", 429},
+				{42, "unconfigured", "", 429},
+				{43, "a", "", 200},
+				{43, "default", "", 200},
+				{43, "b", "", 429},
+			})
+			// Increasing only the shared cap exposes leaked group reservations
+			// and detects a second global charge for an unconfigured group.
+			require.NoError(t, setting.UpdateModelRequestRateLimitSettings(map[string]string{
+				"ModelRequestRateLimitSuccessCount": "4",
+			}))
+			runGroupLimitSteps(t, router, []groupLimitStep{
+				{42, "a", "", 200},
+				{42, "b", "", 200},
+				{43, "default", "", 200},
+				{43, "b", "", 200},
+				{43, "a", "", 429},
 			})
 		})
 	}

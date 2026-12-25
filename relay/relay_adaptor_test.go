@@ -8,6 +8,7 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
+	"eflow.local/new-api/internal/routingfixture"
 	"eflow.local/new-api/relay/channel/advancedcustom"
 	relaycommon "eflow.local/new-api/relay/common"
 	relayconstant "eflow.local/new-api/relay/constant"
@@ -21,7 +22,7 @@ func TestGetAdaptorForInfoKeepsLegacyCustomForEmptyAdvancedConfig(t *testing.T) 
 			ChannelType: constant.ChannelTypeCustom,
 			ApiType:     constant.APITypeOpenAI,
 			ChannelOtherSettings: dto.ChannelOtherSettings{
-				AdvancedCustom: &dto.AdvancedCustomConfig{},
+				ChannelRouting: routingfixture.ProxyTable(),
 			},
 		},
 	}
@@ -42,10 +43,10 @@ func TestGetAdaptorForInfoKeepsLegacyCustomForManagementOnlyConfig(t *testing.T)
 			ChannelType: constant.ChannelTypeCustom,
 			ApiType:     constant.APITypeOpenAI,
 			ChannelOtherSettings: dto.ChannelOtherSettings{
-				AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{
-					{IncomingPath: dto.AdvancedCustomModelListPath, UpstreamPath: "/models"},
-					{IncomingPath: dto.AdvancedCustomBalancePath, UpstreamPath: "/balance"},
-				}},
+				ChannelRouting: routingfixture.ProxyTable(
+					dto.AdvancedCustomRoute{IncomingPath: dto.AdvancedCustomModelListPath, UpstreamPath: "/models"},
+					dto.AdvancedCustomRoute{IncomingPath: dto.AdvancedCustomBalancePath, UpstreamPath: "/balance"},
+				),
 			},
 		},
 	}
@@ -62,9 +63,9 @@ func TestGetAdaptorForInfoKeepsAdvancedAdaptorWhenRelayRouteExists(t *testing.T)
 			ChannelType: constant.ChannelTypeCustom,
 			ApiType:     constant.APITypeOpenAI,
 			ChannelOtherSettings: dto.ChannelOtherSettings{
-				AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{
-					{IncomingPath: "/v1/chat/completions", UpstreamPath: "/chat"},
-				}},
+				ChannelRouting: routingfixture.ProxyTable(
+					dto.AdvancedCustomRoute{IncomingPath: "/v1/chat/completions", UpstreamPath: "/chat"},
+				),
 			},
 		},
 	}
@@ -81,10 +82,10 @@ func TestAdvancedCustomResponsesCompactUsesConfiguredRoute(t *testing.T) {
 	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, "https://gateway.example")
 	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-test")
 	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{
-		AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+		ChannelRouting: routingfixture.ProxyTable(dto.AdvancedCustomRoute{
 			IncomingPath: "/v1/responses/compact",
 			UpstreamPath: "/provider/responses/compact",
-		}}},
+		}),
 	})
 
 	info := relaycommon.GenRelayInfoResponsesCompaction(c, &dto.OpenAIResponsesCompactionRequest{Model: "gpt-test"})

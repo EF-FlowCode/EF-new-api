@@ -1,16 +1,16 @@
 import { useQuery } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { useSearch } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { formatLogQuota } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { useIsAdmin } from '@/hooks/use-admin'
+import { useAdminView } from '@/hooks/use-admin-view'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getLogStats, getUserLogStats } from '../api'
 import { DEFAULT_LOG_STATS } from '../constants'
 import { buildApiParams, getStatsSearchParams } from '../lib/utils'
 import { useUsageLogsContext } from './usage-logs-provider'
 
-const route = getRouteApi('/_authenticated/usage-logs/$section')
+// eflow: 宽松读取 search，兼容 /usage-logs/$section 与 /admin/logs/*。
 
 function StatBadge(props: {
   label: string
@@ -30,8 +30,8 @@ function StatBadge(props: {
 
 export function CommonLogsStats() {
   const { t } = useTranslation()
-  const isAdmin = useIsAdmin()
-  const searchParams = route.useSearch()
+  const isAdmin = useAdminView()
+  const searchParams = useSearch({ strict: false })
   const { sensitiveVisible } = useUsageLogsContext()
 
   // eflow: 用于 query key 的搜索参数——剔除翻页维度（page/pageSize），

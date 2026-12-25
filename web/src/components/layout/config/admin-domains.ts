@@ -1,234 +1,510 @@
 import type { TFunction } from 'i18next'
 import type { SettingsSectionNavItem } from '@/features/system-settings/components/settings-section-tabs'
 
-// eflow: 管理员工作区「领域制」核心配置。
-// 把后端那 7 个 system-settings「区」（general/models/auth/request-limits/
-// integrations/content/maintenance）彻底打散，~40 个设置分区按**产品领域**重新归
-// 类（每个领域对应侧栏一个入口）。每个分区仍是独立路由（/system-settings/<area>/<section>），所以可以自由
-// 跨区归类。本表同时驱动：① 侧栏每个领域的「设置」入口；② 进入设置后页内的「领域 tab」
-// （跨区，替代原来按后端区的 tab）。titleKey 复用各分区已有的 i18n 键（都有中文翻译）。
+// eflow: 管理员「设置中心」的分类表（领域 → 页面 → 分区）。
+//
+// 后端把 43 个设置分区放在 7 个「区」里（general/models/auth/request-limits/
+// integrations/content/maintenance），每个分区是独立路由 /system-settings/<area>/<section>，
+// 各自保存。这里按站长找设置时的心智重新组织：
+//   - 领域：侧栏里的分组标题（站点与内容 / 网关 / 财务 / ……）；
+//   - 页面：侧栏里的一项。相关的小分区合成一页（如「注册与登录」= 基础 / OAuth /
+//     自定义 OAuth / Passkey / 机器人防护），侧栏从 43 项收到 20 来项；
+//   - 分区：页面顶部的页签，每个分区仍是原来的独立 URL 与表单，书签与保存方式不变。
+// 进入设置后侧栏整体切成这份分类（见 system-settings.config.ts 的 getSettingsNavGroups），
+// 页面内不再另放一列导航。线上没在用的功能（签到 / 绘图 / Uptime Kuma / Worker /
+// io.net）收在最后的「未使用的功能」页里，代码与后端都保留。
+// titleKey 复用已有 i18n 键；keywords 是额外的搜索词（英文 key 会被翻译）。
 
-export type DomainSection = { area: string; section: string; titleKey: string }
-export type AdminSettingsDomain = { id: string; sections: DomainSection[] }
+export type DomainSection = {
+  area: string
+  section: string
+  titleKey: string
+  keywords?: string[]
+}
+export type SettingsPageDef = {
+  id: string
+  titleKey: string
+  /** 第一个分区是该页的落地分区 */
+  sections: DomainSection[]
+}
+export type AdminSettingsDomain = {
+  id: string
+  titleKey: string
+  pages: SettingsPageDef[]
+  /** 线上没在用的功能 */
+  inactive?: boolean
+}
 
 export const ADMIN_SETTINGS_DOMAINS: AdminSettingsDomain[] = [
   {
-    id: 'customer-benefits',
-    sections: [
+    id: 'site',
+    titleKey: 'Site & Content',
+    pages: [
       {
-        area: 'models',
-        section: 'customer-tiers',
-        titleKey: 'Customer tiers & discounts',
+        id: 'announcements',
+        titleKey: 'Announcements & notices',
+        sections: [
+          {
+            area: 'content',
+            section: 'announcements',
+            titleKey: 'Announcements',
+          },
+          // 选项 Notice（全站横幅公告）只在这一个分区编辑
+          {
+            area: 'maintenance',
+            section: 'notice',
+            titleKey: 'System Notice',
+          },
+        ],
+      },
+      {
+        id: 'console-content',
+        titleKey: 'Console content',
+        sections: [
+          { area: 'content', section: 'api-info', titleKey: 'API Addresses' },
+          { area: 'content', section: 'faq', titleKey: 'FAQ' },
+          { area: 'content', section: 'chat', titleKey: 'Chat Presets' },
+        ],
+      },
+      {
+        id: 'site-info',
+        titleKey: 'System Information',
+        sections: [
+          {
+            area: 'general',
+            section: 'system-info',
+            titleKey: 'System Information',
+            keywords: ['Logo', 'Footer'],
+          },
+        ],
+      },
+      {
+        id: 'page-visibility',
+        titleKey: 'Page visibility',
+        sections: [
+          {
+            // 普通用户侧栏显示哪些页面（如「任务日志」）由这里决定
+            area: 'maintenance',
+            section: 'sidebar-modules',
+            titleKey: 'Sidebar modules',
+            keywords: ['Task Logs', 'Usage Logs', 'Playground'],
+          },
+          {
+            // 选项 HeaderNavModules。名字是上游的“顶部导航”，但后端
+            // middleware/header_nav.go 还按它决定公开页面（如模型广场）的接口是否启用、
+            // 是否要求登录，所以和侧边栏模块一起放在「页面可见性」。
+            area: 'maintenance',
+            section: 'header-navigation',
+            titleKey: 'Public page access',
+          },
+        ],
       },
     ],
-  },
-  {
-    // 模型定价单独一个侧栏入口（网关 ▸ 模型定价），不再藏在「网关设置」的标签里。
-    id: 'model-pricing',
-    sections: [{ area: 'models', section: 'ratio', titleKey: 'Model Pricing' }],
   },
   {
     id: 'gateway',
-    sections: [
+    titleKey: 'Gateway',
+    pages: [
       {
-        area: 'general',
-        section: 'channel-affinity',
-        titleKey: 'Channel Affinity',
+        id: 'model-pricing',
+        titleKey: 'Model Pricing',
+        sections: [
+          {
+            area: 'models',
+            section: 'ratio',
+            titleKey: 'Model Pricing',
+            keywords: [
+              'Model ratios',
+              'Plugin task prices',
+              'Pricing Ratios',
+              'Price',
+              'Ratio',
+            ],
+          },
+        ],
       },
       {
-        area: 'models',
-        section: 'global',
-        titleKey: 'Global Model Configuration',
-      },
-      { area: 'models', section: 'gemini', titleKey: 'Gemini' },
-      { area: 'models', section: 'claude', titleKey: 'Claude' },
-      { area: 'models', section: 'grok', titleKey: 'Grok' },
-    ],
-  },
-  {
-    id: 'customer-auth',
-    sections: [
-      { area: 'auth', section: 'basic-auth', titleKey: 'Basic Authentication' },
-      {
-        area: 'auth',
-        section: 'oauth',
-        titleKey: 'OAuth Integrations',
-      },
-      { area: 'auth', section: 'passkey', titleKey: 'Passkey Authentication' },
-      { area: 'auth', section: 'bot-protection', titleKey: 'Bot Protection' },
-      { area: 'auth', section: 'custom-oauth', titleKey: 'Custom OAuth' },
-    ],
-  },
-  {
-    id: 'request-security',
-    sections: [
-      {
-        area: 'request-limits',
-        section: 'rate-limit',
-        titleKey: 'Rate Limiting',
+        id: 'channel-scheduling',
+        titleKey: 'Channel scheduling & alerts',
+        sections: [
+          {
+            area: 'general',
+            section: 'channel-affinity',
+            titleKey: 'Channel Affinity',
+          },
+          {
+            // 渠道自动禁用 / 余额告警是渠道的事，不归“集成”
+            area: 'integrations',
+            section: 'monitoring',
+            titleKey: 'Monitoring & Alerts',
+            keywords: ['Channels'],
+          },
+        ],
       },
       {
-        area: 'request-limits',
-        section: 'sensitive-words',
-        titleKey: 'Sensitive Words',
-      },
-      {
-        area: 'request-limits',
-        section: 'ssrf',
-        titleKey: 'SSRF Protection',
-      },
-      {
-        area: 'request-limits',
-        section: 'runtime-limits',
-        titleKey: 'Runtime Limits',
-      },
-      {
-        // 选项 HeaderNavModules。名字是上游的“顶部导航”，但它不只是显示开关：后端
-        // middleware/header_nav.go 按它决定公开页面（如模型广场）的接口是否启用、
-        // 是否要求登录，所以归在请求安全，不能当死配置删掉。
-        area: 'maintenance',
-        section: 'header-navigation',
-        titleKey: 'Public page access',
+        id: 'model-params',
+        titleKey: 'Model parameters',
+        sections: [
+          {
+            area: 'models',
+            section: 'global',
+            titleKey: 'Global Model Configuration',
+          },
+          { area: 'models', section: 'gemini', titleKey: 'Gemini' },
+          { area: 'models', section: 'claude', titleKey: 'Claude' },
+          { area: 'models', section: 'grok', titleKey: 'Grok' },
+        ],
       },
     ],
   },
   {
     id: 'finance',
-    sections: [
-      { area: 'integrations', section: 'payment', titleKey: 'Payment Gateway' },
-      { area: 'general', section: 'quota', titleKey: 'Quota Settings' },
-      { area: 'general', section: 'pricing', titleKey: 'Pricing & Display' },
-      { area: 'general', section: 'checkin', titleKey: 'Check-in Rewards' },
-    ],
-  },
-  {
-    id: 'ticket',
-    sections: [
-      { area: 'integrations', section: 'ticket', titleKey: 'Ticket System' },
-    ],
-  },
-  {
-    id: 'site',
-    sections: [
-      { area: 'content', section: 'announcements', titleKey: 'Announcements' },
-      // 选项 Notice（全站横幅公告）只在这一个分区编辑，紧挨「公告」；
-      // 「系统信息」表单里不再重复放一个 Notice 字段。
-      { area: 'maintenance', section: 'notice', titleKey: 'System Notice' },
-      { area: 'content', section: 'faq', titleKey: 'FAQ' },
-      { area: 'content', section: 'api-info', titleKey: 'API Addresses' },
+    titleKey: 'Finance',
+    pages: [
       {
-        area: 'general',
-        section: 'system-info',
-        titleKey: 'System Information',
+        id: 'customer-tiers',
+        titleKey: 'Group ratios & customer tiers',
+        sections: [
+          {
+            // 分组倍率（API 密钥分组基础倍率）、客户等级专属倍率、可选分组都在这里
+            area: 'models',
+            section: 'customer-tiers',
+            titleKey: 'Customer tiers & discounts',
+            keywords: ['Group Ratio', 'Token groups', 'Ratio'],
+          },
+        ],
       },
       {
-        area: 'maintenance',
-        section: 'sidebar-modules',
-        titleKey: 'Sidebar modules',
-      },
-      { area: 'content', section: 'chat', titleKey: 'Chat Presets' },
-      { area: 'content', section: 'drawing', titleKey: 'Drawing' },
-      { area: 'content', section: 'uptime-kuma', titleKey: 'Uptime Kuma' },
-    ],
-  },
-  {
-    id: 'notify',
-    sections: [
-      { area: 'integrations', section: 'email', titleKey: 'SMTP Email' },
-      {
-        area: 'integrations',
-        section: 'email-templates',
-        titleKey: 'Email Templates',
-      },
-      { area: 'integrations', section: 'worker', titleKey: 'Worker Proxy' },
-      {
-        area: 'integrations',
-        section: 'ionet',
-        titleKey: 'io.net Deployments',
+        id: 'payment',
+        titleKey: 'Payment Gateway',
+        sections: [
+          {
+            area: 'integrations',
+            section: 'payment',
+            titleKey: 'Payment Gateway',
+          },
+        ],
       },
       {
-        area: 'integrations',
-        section: 'monitoring',
-        titleKey: 'Monitoring & Alerts',
-      },
-      {
-        area: 'integrations',
-        section: 'group-monitoring',
-        titleKey: 'Group Monitoring',
+        id: 'quota-display',
+        titleKey: 'Quota & display',
+        sections: [
+          { area: 'general', section: 'quota', titleKey: 'Quota Settings' },
+          {
+            area: 'general',
+            section: 'pricing',
+            titleKey: 'Pricing & Display',
+          },
+        ],
       },
     ],
   },
   {
-    id: 'system',
-    sections: [
+    id: 'tickets-email',
+    titleKey: 'Tickets & Email',
+    pages: [
       {
-        area: 'maintenance',
-        section: 'update-checker',
-        titleKey: 'System maintenance',
+        id: 'ticket',
+        titleKey: 'Ticket System',
+        sections: [
+          {
+            area: 'integrations',
+            section: 'ticket',
+            titleKey: 'Ticket System',
+          },
+        ],
       },
-      { area: 'maintenance', section: 'logs', titleKey: 'Log Maintenance' },
-      { area: 'maintenance', section: 'performance', titleKey: 'Performance' },
-      { area: 'content', section: 'dashboard', titleKey: 'Data Dashboard' },
-      { area: 'general', section: 'behavior', titleKey: 'System Behavior' },
       {
-        area: 'integrations',
-        section: 'web-group-access',
+        id: 'email',
+        titleKey: 'Email delivery',
+        sections: [
+          { area: 'integrations', section: 'email', titleKey: 'SMTP Email' },
+          {
+            area: 'integrations',
+            section: 'email-templates',
+            titleKey: 'Email Templates',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'security',
+    titleKey: 'Security',
+    pages: [
+      {
+        id: 'login',
+        titleKey: 'Registration & login',
+        sections: [
+          {
+            area: 'auth',
+            section: 'basic-auth',
+            titleKey: 'Basic Authentication',
+          },
+          { area: 'auth', section: 'oauth', titleKey: 'OAuth Integrations' },
+          { area: 'auth', section: 'custom-oauth', titleKey: 'Custom OAuth' },
+          {
+            area: 'auth',
+            section: 'passkey',
+            titleKey: 'Passkey Authentication',
+          },
+          {
+            area: 'auth',
+            section: 'bot-protection',
+            titleKey: 'Bot Protection',
+          },
+        ],
+      },
+      {
+        id: 'request-limits',
+        titleKey: 'Request limits',
+        sections: [
+          {
+            area: 'request-limits',
+            section: 'rate-limit',
+            titleKey: 'Rate Limiting',
+          },
+          {
+            area: 'request-limits',
+            section: 'runtime-limits',
+            titleKey: 'Runtime Limits',
+          },
+        ],
+      },
+      {
+        id: 'content-network',
+        titleKey: 'Content & network security',
+        sections: [
+          {
+            area: 'request-limits',
+            section: 'sensitive-words',
+            titleKey: 'Sensitive Words',
+          },
+          {
+            area: 'request-limits',
+            section: 'ssrf',
+            titleKey: 'SSRF Protection',
+          },
+        ],
+      },
+      {
+        id: 'web-group-access',
         titleKey: 'Web Group Access',
+        sections: [
+          {
+            area: 'integrations',
+            section: 'web-group-access',
+            titleKey: 'Web Group Access',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'ops',
+    titleKey: 'Monitoring & Ops',
+    pages: [
+      {
+        id: 'group-monitoring',
+        titleKey: 'Group Monitoring',
+        sections: [
+          {
+            // 分组监控页（/group-monitoring）的统计口径设置
+            area: 'integrations',
+            section: 'group-monitoring',
+            titleKey: 'Group Monitoring',
+          },
+        ],
+      },
+      {
+        id: 'dashboard',
+        titleKey: 'Data Dashboard',
+        sections: [
+          {
+            area: 'content',
+            section: 'dashboard',
+            titleKey: 'Data Dashboard',
+          },
+        ],
+      },
+      {
+        id: 'maintenance',
+        titleKey: 'System maintenance',
+        sections: [
+          {
+            area: 'maintenance',
+            section: 'update-checker',
+            titleKey: 'System maintenance',
+          },
+          {
+            area: 'maintenance',
+            section: 'logs',
+            titleKey: 'Log Maintenance',
+          },
+          {
+            area: 'maintenance',
+            section: 'performance',
+            titleKey: 'Performance',
+          },
+        ],
+      },
+      {
+        id: 'behavior',
+        titleKey: 'System Behavior',
+        sections: [
+          { area: 'general', section: 'behavior', titleKey: 'System Behavior' },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'inactive',
+    titleKey: 'Other',
+    inactive: true,
+    pages: [
+      {
+        id: 'unused',
+        titleKey: 'Unused features',
+        sections: [
+          {
+            area: 'general',
+            section: 'checkin',
+            titleKey: 'Check-in Rewards',
+          },
+          {
+            area: 'content',
+            section: 'drawing',
+            titleKey: 'Drawing',
+            keywords: ['Midjourney'],
+          },
+          {
+            area: 'content',
+            section: 'uptime-kuma',
+            titleKey: 'Uptime Kuma',
+          },
+          {
+            area: 'integrations',
+            section: 'worker',
+            titleKey: 'Worker Proxy',
+          },
+          {
+            area: 'integrations',
+            section: 'ionet',
+            titleKey: 'io.net Deployments',
+          },
+        ],
       },
     ],
   },
 ]
 
-function sectionUrl(s: DomainSection): string {
+export function sectionUrl(s: Pick<DomainSection, 'area' | 'section'>): string {
   return `/system-settings/${s.area}/${s.section}`
 }
 
-/** 找出某个 (area, section) 属于哪个领域 */
-export function findDomainOf(
+function sameSection(s: DomainSection, area: string, section: string) {
+  return s.area === area && s.section === section
+}
+
+/** 全部页面（按侧栏顺序），附所属领域 */
+export function allSettingsPages(): Array<{
+  domain: AdminSettingsDomain
+  page: SettingsPageDef
+}> {
+  return ADMIN_SETTINGS_DOMAINS.flatMap((domain) =>
+    domain.pages.map((page) => ({ domain, page }))
+  )
+}
+
+/** 找出某个 (area, section) 所在的页面与领域 */
+export function findPageOf(
   area: string,
   section: string
-): AdminSettingsDomain | undefined {
-  return ADMIN_SETTINGS_DOMAINS.find((d) =>
-    d.sections.some((s) => s.area === area && s.section === section)
+): { domain: AdminSettingsDomain; page: SettingsPageDef } | undefined {
+  return allSettingsPages().find(({ page }) =>
+    page.sections.some((s) => sameSection(s, area, section))
   )
 }
 
 /**
- * 进入某分区后，页内「领域 tab」用的导航项 —— 返回该分区所属**整个领域**的分区
- * （跨后端区）。id 用 `area/section` 保证跨区唯一；activeSection 侧传同样格式。
+ * 页面顶部的页签：当前分区所在页面的全部分区（只有一个分区时组件不显示页签）。
+ * id 用 `area/section` 保证跨区唯一。
  */
 export function getDomainTabItems(
   t: TFunction,
   area: string,
   section: string
 ): SettingsSectionNavItem[] {
-  const d = findDomainOf(area, section)
-  if (!d) return []
-  return d.sections.map((s) => ({
+  const found = findPageOf(area, section)
+  if (!found) return []
+  return found.page.sections.map((s) => ({
     id: `${s.area}/${s.section}`,
     title: t(s.titleKey),
     url: sectionUrl(s),
   }))
 }
 
-/** 侧栏某领域「设置」入口的落地 URL（该领域第一个分区） */
-export function getDomainFirstUrl(domainId: string): string {
-  const d = ADMIN_SETTINGS_DOMAINS.find((x) => x.id === domainId)
-  return d ? sectionUrl(d.sections[0]) : '/system-settings'
+/** 页面的落地 URL（第一个分区） */
+export function pageUrl(page: SettingsPageDef): string {
+  return sectionUrl(page.sections[0])
+}
+
+/** 页面全部分区的 URL（侧栏这一项的高亮范围） */
+export function pageSectionUrls(page: SettingsPageDef): string[] {
+  return page.sections.map(sectionUrl)
+}
+
+/** 全部设置分区的 URL */
+export function getAllSettingsSectionUrls(): string[] {
+  return allSettingsPages().flatMap(({ page }) => pageSectionUrls(page))
 }
 
 /**
- * 侧栏「系统设置」分组第一项（站点设置）对应的领域。/system-settings 的默认跳转和
- * 头像菜单的「系统设置」都落到这个领域的第一个分区，与侧栏保持一致。
+ * 头像菜单「系统设置」入口：设置中心已并入管理后台，落到站点信息页。
  */
-export const SYSTEM_SETTINGS_LANDING_DOMAIN_ID = 'site'
-
 export function getSystemSettingsLandingUrl(): string {
-  return getDomainFirstUrl(SYSTEM_SETTINGS_LANDING_DOMAIN_ID)
+  return '/admin/site/info'
 }
 
-/** 侧栏某领域「设置」入口的 activeUrls（该领域全部分区 URL，用于高亮） */
-export function getDomainSectionUrls(domainId: string): string[] {
-  const d = ADMIN_SETTINGS_DOMAINS.find((x) => x.id === domainId)
-  return d ? d.sections.map(sectionUrl) : []
+export type SettingsSearchEntry = {
+  domainId: string
+  page: SettingsPageDef
+  section: DomainSection
+  url: string
+}
+
+/**
+ * 设置搜索：按分区名、页面名、领域名、额外关键词（均取当前语言译文，也认英文原文）
+ * 匹配，不区分大小写；空查询返回空。
+ */
+export function searchSettingsSections(
+  t: TFunction,
+  query: string
+): SettingsSearchEntry[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return []
+  const out: SettingsSearchEntry[] = []
+  for (const { domain, page } of allSettingsPages()) {
+    for (const section of page.sections) {
+      const terms = [
+        section.titleKey,
+        page.titleKey,
+        domain.titleKey,
+        ...(section.keywords ?? []),
+      ]
+      const haystack = terms
+        .flatMap((term) => [term, t(term)])
+        .join('\n')
+        .toLowerCase()
+      if (haystack.includes(q)) {
+        out.push({
+          domainId: domain.id,
+          page,
+          section,
+          url: sectionUrl(section),
+        })
+      }
+    }
+  }
+  return out
 }

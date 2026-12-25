@@ -1,50 +1,28 @@
 import { useState } from 'react'
-import { BookmarkPlusIcon, ScrollTextIcon, Trash2Icon } from 'lucide-react'
+import { BookmarkPlusIcon, Trash2Icon } from 'lucide-react'
 import { nanoid } from 'nanoid'
 import { useTranslation } from 'react-i18next'
-import { cn } from '@/lib/utils'
-import { useIsMobile } from '@/hooks/use-mobile'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/ui/popover'
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-  SheetTrigger,
-} from '@/components/ui/sheet'
 import { Textarea } from '@/components/ui/textarea'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
-import { PromptInputButton } from '@/components/ai-elements/prompt-input'
 import { loadSystemPresets, saveSystemPresets } from '../../lib'
-import { PLAYGROUND_PARAMETER_PANEL_SCROLL_CLASS } from '../../lib/parameters/playground-parameters'
 import type { SystemPreset } from '../../types'
 
-type PlaygroundSystemPromptPanelProps = {
+export type PlaygroundSystemPromptContentProps = {
   disabled?: boolean
   onChange: (value: string) => void
   value: string
 }
 
-type SystemPromptContentProps = PlaygroundSystemPromptPanelProps & {
-  compact?: boolean
-}
-
-function SystemPromptContent({
-  compact = false,
+/**
+ * Per-conversation system prompt plus presets shared by all conversations.
+ * Shown in the "Settings" panel (see playground-settings-panel.tsx).
+ */
+export function PlaygroundSystemPromptContent({
   disabled,
   onChange,
   value,
-}: SystemPromptContentProps) {
+}: PlaygroundSystemPromptContentProps) {
   const { t } = useTranslation()
   const [presets, setPresets] = useState<SystemPreset[]>(loadSystemPresets)
   const [presetName, setPresetName] = useState('')
@@ -62,13 +40,7 @@ function SystemPromptContent({
   }
 
   return (
-    <div
-      className={cn(
-        'grid gap-3',
-        PLAYGROUND_PARAMETER_PANEL_SCROLL_CLASS,
-        compact ? 'px-4 pb-4' : 'p-1'
-      )}
-    >
+    <div className='grid gap-3'>
       <div className='grid gap-2'>
         <Textarea
           aria-label={t('System prompt')}
@@ -161,86 +133,5 @@ function SystemPromptContent({
         </div>
       </div>
     </div>
-  )
-}
-
-export function PlaygroundSystemPromptPanel(
-  props: PlaygroundSystemPromptPanelProps
-) {
-  const { t } = useTranslation()
-  const isMobile = useIsMobile()
-  const hasPrompt = props.value.trim().length > 0
-
-  const trigger = (
-    <PromptInputButton
-      aria-label={t('System prompt')}
-      className={cn(
-        'hover:bg-muted/70 relative font-medium',
-        hasPrompt
-          ? 'text-primary hover:text-primary'
-          : 'text-muted-foreground hover:text-foreground'
-      )}
-      disabled={props.disabled}
-      variant='ghost'
-    >
-      <ScrollTextIcon size={16} />
-      {hasPrompt && (
-        <span className='bg-primary absolute top-1 right-1 size-1.5 rounded-full' />
-      )}
-    </PromptInputButton>
-  )
-
-  if (isMobile) {
-    return (
-      <Sheet>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <SheetTrigger asChild>{trigger}</SheetTrigger>
-          </TooltipTrigger>
-          <TooltipContent>
-            <p>{t('System prompt')}</p>
-          </TooltipContent>
-        </Tooltip>
-        <SheetContent
-          className='max-h-[85vh] overflow-hidden rounded-t-xl'
-          side='bottom'
-        >
-          <SheetHeader>
-            <SheetTitle>{t('System prompt')}</SheetTitle>
-          </SheetHeader>
-          <SystemPromptContent {...props} compact />
-        </SheetContent>
-      </Sheet>
-    )
-  }
-
-  return (
-    <Popover>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent>
-          <p>{t('System prompt')}</p>
-        </TooltipContent>
-      </Tooltip>
-      <PopoverContent
-        align='start'
-        className='w-[26rem] max-w-[calc(100vw-2rem)] gap-3 p-3'
-        collisionPadding={8}
-        side='top'
-        sideOffset={8}
-      >
-        <div className='space-y-1 px-1'>
-          <div className='text-sm font-semibold'>{t('System prompt')}</div>
-          <div className='text-muted-foreground text-xs leading-4'>
-            {t(
-              'Sent as the first system message of this conversation. Each conversation keeps its own prompt.'
-            )}
-          </div>
-        </div>
-        <SystemPromptContent {...props} />
-      </PopoverContent>
-    </Popover>
   )
 }

@@ -1,72 +1,38 @@
-import { useEffect, useState } from 'react'
-import { Activity, Database, Zap } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { cn } from '@/lib/utils'
-import { useIsAdmin } from '@/hooks/use-admin'
 import { Badge } from '@/components/ui/badge'
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
+import { EditorSheet } from '@/components/editor-sheet'
+import { InlineError } from '@/components/inline-error'
+import { StatGroup } from '@/components/stat-group'
+import { fetchAdminGroupDetail } from '../api'
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { fetchAdminGroupDetail, fetchGroupHistory } from '../api'
-import type {
-  ChannelStat,
-  GroupDetail,
-  GroupSummary,
-  HistoryPoint,
-} from '../types'
+  groupHistoryOptions,
+  MONITORING_QUERY_KEY,
+} from '../hooks/use-monitoring-data'
+import { groupAvailability, groupLevel } from '../lib/group-status'
+import {
+  formatCacheHitRate,
+  formatMetricTime,
+  levelTextColor,
+  performanceTextColor,
+  RATE_LEVEL_LABEL_KEY,
+} from '../lib/model-performance'
+import type { ChannelStat, GroupSummary } from '../types'
 import { AvailabilityCacheChart } from './availability-cache-chart'
 import { StatusTimeline } from './status-timeline'
-
-function rateColor(rate: number | null | undefined): string {
-  if (rate == null || rate < 0) return 'var(--muted-foreground)'
-  if (rate >= 99) return 'rgb(34 197 94)'
-  if (rate >= 95) return 'rgb(132 204 22)'
-  if (rate >= 80) return 'rgb(245 158 11)'
-  return 'rgb(239 68 68)'
-}
 
 // common.ChannelStatusEnabled
 const CHANNEL_STATUS_ENABLED = 1
 
-function rateBadgeClass(rate: number | null | undefined): string {
-  if (rate == null || rate < 0) {
-    return 'border-muted-foreground/40 bg-muted/40 text-muted-foreground'
-  }
-  if (rate >= 99) {
-    return 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-  }
-  if (rate >= 95) {
-    return 'border-lime-500/40 bg-lime-500/10 text-lime-600 dark:text-lime-400'
-  }
-  if (rate >= 80) {
-    return 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400'
-  }
-  return 'border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400'
-}
-
-function formatFRT(ms: number | null | undefined): string {
-  if (ms == null || ms <= 0) return '—'
-  if (ms >= 1000) return `${(ms / 1000).toFixed(2)}s`
-  return `${Math.round(ms)}ms`
+function formatPercentRate(rate: number | null | undefined): string {
+  return rate != null && rate >= 0 ? `${rate.toFixed(1)}%` : '—'
 }
 
 function formatUpdatedAt(seconds: number | null | undefined): string {
   if (!seconds) return '—'
-  const date = new Date(seconds * 1000)
-  if (Number.isNaN(date.getTime())) return '—'
-  return date.toLocaleString([], {
+  return new Date(seconds * 1000).toLocaleString([], {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
@@ -75,280 +41,206 @@ function formatUpdatedAt(seconds: number | null | undefined): string {
   })
 }
 
-type StatProps = {
-  icon: React.ReactNode
-  label: string
-  value: string
-  valueColor?: string
+/** 可用率低的在前，没有样本的渠道排最后 */
+function byAvailability(a: ChannelStat, b: ChannelStat): number {
+  const rate = (channel: ChannelStat) =>
+    channel.availability_rate != null && channel.availability_rate >= 0
+      ? channel.availability_rate
+      : 101
+  return rate(a) - rate(b)
 }
 
-function Stat({ icon, label, value, valueColor }: StatProps) {
-  return (
-    <div className='bg-card rounded-xl border p-3'>
-      <div className='text-muted-foreground flex items-center gap-1.5'>
-        {icon}
-        <span className='text-[10px] font-semibold tracking-wider uppercase'>
-          {label}
-        </span>
-      </div>
-      <div
-        className='mt-1.5 font-mono text-xl leading-none font-semibold'
-        style={{ color: valueColor }}
-      >
-        {value}
-      </div>
-    </div>
-  )
-}
-
-type Props = {
-  open: boolean
-  group: GroupSummary | null
+/** 管理端专用：分组的历史走势和各渠道表现 */
+export function GroupDetailPanel({
+  group,
+  onClose,
+}: {
+  group: GroupSummary
   onClose: () => void
-}
-
-export function GroupDetailPanel({ open, group, onClose }: Props) {
+}) {
   const { t } = useTranslation()
-  const admin = useIsAdmin()
-  const [detail, setDetail] = useState<GroupDetail | null>(null)
-  const [history, setHistory] = useState<HistoryPoint[]>([])
-  const [loading, setLoading] = useState(false)
-  const [intervalMinutes, setIntervalMinutes] = useState(5)
-
-  useEffect(() => {
-    if (!open || !group) return
-    // async fetch 之前的合法同步 loading/重置——上游变化时清掉旧数据
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setLoading(true)
-    setDetail(null)
-    setHistory([])
-
-    const tasks: Promise<unknown>[] = []
-    if (admin) {
-      tasks.push(
-        fetchAdminGroupDetail(group.group_name)
-          .then((d) => setDetail(d))
-          .catch(() => {
-            /* silent */
-          })
-      )
-    }
-    tasks.push(
-      fetchGroupHistory(admin, group.group_name)
-        .then(({ history: h, intervalMinutes: itv }) => {
-          setHistory(h || [])
-          if (itv) setIntervalMinutes(itv)
-        })
-        .catch(() => {
-          /* silent */
-        })
-    )
-    Promise.all(tasks).finally(() => setLoading(false))
-  }, [open, group, admin])
-
-  if (!group) {
-    return (
-      <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
-        <SheetContent />
-      </Sheet>
-    )
-  }
-
-  const isOnline = group.is_online ?? (group.online_channels ?? 0) > 0
-  const availRate =
-    group.availability_rate != null && group.availability_rate >= 0
-      ? group.availability_rate
-      : null
-  const cacheRate =
-    group.cache_hit_rate != null && group.cache_hit_rate >= 0
-      ? group.cache_hit_rate
-      : null
-  const showCache = cacheRate != null && cacheRate >= 3
-  const channelData: ChannelStat[] = detail?.channel_stats ?? []
+  const history = useQuery(groupHistoryOptions(true, group.group_name))
+  const detail = useQuery({
+    queryKey: [...MONITORING_QUERY_KEY, 'detail', group.group_name],
+    queryFn: () => fetchAdminGroupDetail(group.group_name),
+    retry: 1,
+    meta: { handlesServerError: true },
+  })
+  const level = groupLevel(group)
+  const channels = [...(detail.data?.channel_stats ?? [])].sort(byAvailability)
 
   return (
-    <Sheet open={open} onOpenChange={(o) => !o && onClose()}>
-      <SheetContent className='flex w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-xl'>
-        <SheetHeader className='border-b px-4 py-3 sm:px-6 sm:py-4'>
-          <SheetTitle className='flex items-center gap-2'>
-            <Badge
-              variant='outline'
-              className={cn(
-                'font-normal',
-                isOnline
-                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                  : 'border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400'
-              )}
-            >
-              {isOnline ? t('Online') : t('Offline')}
-            </Badge>
-            <span className='font-medium'>{group.group_name}</span>
-            <span className='text-muted-foreground text-xs font-normal'>
-              {t('Group detail')}
-            </span>
-          </SheetTitle>
-        </SheetHeader>
+    <EditorSheet
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose()
+      }}
+      // 弹层在 body 下，状态颜色变量要靠这个 class 取得
+      className='monitoring-dashboard'
+      title={
+        <span className='[overflow-wrap:anywhere]'>{group.group_name}</span>
+      }
+      description={
+        <span style={{ color: levelTextColor(level) }}>
+          {t(RATE_LEVEL_LABEL_KEY[level])}
+        </span>
+      }
+    >
+      <div className='space-y-6'>
+        <StatGroup
+          aria-label={t('Group detail')}
+          items={[
+            {
+              key: 'availability',
+              label: t('Availability'),
+              value: { text: formatPercentRate(groupAvailability(group)) },
+            },
+            {
+              key: 'first-token',
+              label: t('First token'),
+              value: {
+                text: formatMetricTime(
+                  group.avg_frt ?? group.first_response_time
+                ),
+              },
+            },
+            {
+              key: 'cache',
+              label: t('Cache hit'),
+              value: { text: formatCacheHitRate(group.cache_hit_rate) },
+            },
+          ]}
+        />
 
-        <div className='flex-1 space-y-5 overflow-y-auto p-4 sm:p-5'>
-          {/* Hero metrics */}
-          <div className='grid grid-cols-3 gap-3'>
-            <Stat
-              icon={<Activity className='h-3 w-3' />}
-              label={t('Availability')}
-              value={availRate != null ? `${availRate.toFixed(1)}%` : 'N/A'}
-              valueColor={rateColor(availRate)}
-            />
-            <Stat
-              icon={<Zap className='h-3 w-3' />}
-              label='FRT'
-              value={formatFRT(group.avg_frt ?? group.first_response_time)}
-            />
-            <Stat
-              icon={<Database className='h-3 w-3' />}
-              label={t('Cache hit')}
-              value={showCache ? `${cacheRate.toFixed(1)}%` : '—'}
-              valueColor={showCache ? rateColor(cacheRate) : undefined}
-            />
-          </div>
-
-          {/* Status timeline */}
-          <div>
-            <div className='mb-2 text-sm font-semibold'>
-              {t('Status timeline')}
-            </div>
-            {history.length > 0 ? (
-              <StatusTimeline history={history} segmentCount={60} />
-            ) : (
-              <div className='border-muted-foreground/30 text-muted-foreground flex h-12 items-center justify-center rounded-md border border-dashed text-xs'>
-                {t('No history yet')}
+        <Section title={t('Status timeline')}>
+          {history.isPending ? (
+            <Skeleton className='h-72 w-full' />
+          ) : history.data ? (
+            <div className='space-y-4'>
+              <div className='space-y-1.5'>
+                <StatusTimeline
+                  history={history.data.history}
+                  segmentCount={60}
+                />
+                <p className='text-muted-foreground text-xs'>
+                  {t('Left → right: old → new')}
+                </p>
               </div>
-            )}
-          </div>
-
-          {/* Trend chart */}
-          {history.length > 0 && (
-            <div>
-              <div className='mb-2 text-sm font-semibold'>{t('Trend')}</div>
-              <div className='bg-card rounded-xl border p-3'>
+              <div className='rounded-lg border p-3'>
                 <AvailabilityCacheChart
-                  history={history}
-                  intervalMinutes={intervalMinutes}
+                  history={history.data.history}
+                  intervalMinutes={history.data.intervalMinutes}
                 />
               </div>
             </div>
+          ) : (
+            <InlineError
+              message={t('Failed to load timeline')}
+              onRetry={() => void history.refetch()}
+              retrying={history.isFetching}
+            />
           )}
+        </Section>
 
-          {/* Channel table — admin only */}
-          {admin && (
-            <div>
-              <div className='mb-2 text-sm font-semibold'>{t('Channels')}</div>
-              {loading && channelData.length === 0 ? (
-                <div className='space-y-2'>
-                  {[0, 1, 2].map((i) => (
-                    <Skeleton key={i} className='h-10 w-full' />
-                  ))}
-                </div>
-              ) : channelData.length === 0 ? (
-                <div className='text-muted-foreground py-6 text-center text-sm'>
-                  {t('No channel data')}
-                </div>
-              ) : (
-                <div className='overflow-x-auto rounded-md border'>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead className='w-16'>{t('ID')}</TableHead>
-                        <TableHead>{t('Channel')}</TableHead>
-                        <TableHead className='w-20'>{t('Status')}</TableHead>
-                        <TableHead className='w-24'>
-                          {t('Availability')}
-                        </TableHead>
-                        <TableHead className='w-24'>{t('Cache hit')}</TableHead>
-                        <TableHead className='w-20'>FRT</TableHead>
-                        <TableHead className='w-32'>{t('Updated')}</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {channelData
-                        .slice()
-                        .sort(
-                          (a, b) =>
-                            (a.availability_rate ?? 0) -
-                            (b.availability_rate ?? 0)
-                        )
-                        .map((ch) => (
-                          <TableRow key={ch.channel_id}>
-                            <TableCell className='font-mono'>
-                              {ch.channel_id}
-                            </TableCell>
-                            <TableCell
-                              className='max-w-[160px] truncate'
-                              title={ch.channel_name}
-                            >
-                              {ch.channel_name || '—'}
-                            </TableCell>
-                            <TableCell>
-                              <Badge
-                                variant='outline'
-                                className={cn(
-                                  'font-normal',
-                                  ch.channel_status === CHANNEL_STATUS_ENABLED
-                                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                                    : 'border-muted-foreground/40 bg-muted/40 text-muted-foreground'
-                                )}
-                              >
-                                {ch.channel_status === CHANNEL_STATUS_ENABLED
-                                  ? t('Enabled')
-                                  : t('Disabled')}
-                              </Badge>
-                            </TableCell>
-                            <TableCell>
-                              <Badge
-                                variant='outline'
-                                className={cn(
-                                  'font-normal',
-                                  rateBadgeClass(ch.availability_rate)
-                                )}
-                              >
-                                {ch.availability_rate != null &&
-                                ch.availability_rate >= 0
-                                  ? `${ch.availability_rate.toFixed(1)}%`
-                                  : '—'}
-                              </Badge>
-                            </TableCell>
-                            <TableCell>
-                              <Badge
-                                variant='outline'
-                                className={cn(
-                                  'font-normal',
-                                  ch.cache_hit_rate != null &&
-                                    ch.cache_hit_rate >= 3
-                                    ? rateBadgeClass(ch.cache_hit_rate)
-                                    : 'border-muted-foreground/40 bg-muted/40 text-muted-foreground'
-                                )}
-                              >
-                                {ch.cache_hit_rate != null &&
-                                ch.cache_hit_rate >= 3
-                                  ? `${ch.cache_hit_rate.toFixed(1)}%`
-                                  : '—'}
-                              </Badge>
-                            </TableCell>
-                            <TableCell className='font-mono text-xs'>
-                              {formatFRT(ch.avg_frt)}
-                            </TableCell>
-                            <TableCell className='text-muted-foreground text-xs'>
-                              {formatUpdatedAt(ch.updated_at)}
-                            </TableCell>
-                          </TableRow>
-                        ))}
-                    </TableBody>
-                  </Table>
-                </div>
+        <Section title={t('Channels')}>
+          <div className='text-muted-foreground mb-3 space-y-0.5 text-xs'>
+            <p>
+              {t('Interrupted after output')}:{' '}
+              <span className='text-foreground font-medium tabular-nums'>
+                {detail.data?.interrupted_after_output ??
+                  group.interrupted_after_output ??
+                  0}
+              </span>
+            </p>
+            <p>
+              {t(
+                'Streams interrupted after content was delivered, billed for the delivered part and counted as successes in availability'
               )}
+            </p>
+          </div>
+          {detail.isPending ? (
+            <div className='space-y-2'>
+              {[0, 1, 2].map((i) => (
+                <Skeleton key={i} className='h-16 w-full' />
+              ))}
             </div>
+          ) : detail.isError && !detail.data ? (
+            <InlineError
+              onRetry={() => void detail.refetch()}
+              retrying={detail.isFetching}
+            />
+          ) : channels.length === 0 ? (
+            <p className='text-muted-foreground py-6 text-center text-sm'>
+              {t('No channel data')}
+            </p>
+          ) : (
+            <ul className='divide-y rounded-lg border'>
+              {channels.map((channel) => (
+                <ChannelItem key={channel.channel_id} channel={channel} />
+              ))}
+            </ul>
           )}
-        </div>
-      </SheetContent>
-    </Sheet>
+        </Section>
+      </div>
+    </EditorSheet>
+  )
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section>
+      <h3 className='mb-2 text-sm font-semibold'>{title}</h3>
+      {children}
+    </section>
+  )
+}
+
+function ChannelItem({ channel }: { channel: ChannelStat }) {
+  const { t } = useTranslation()
+  const enabled = channel.channel_status === CHANNEL_STATUS_ENABLED
+  const metrics = [
+    {
+      label: t('Availability'),
+      value: formatPercentRate(channel.availability_rate),
+      color: performanceTextColor(channel.availability_rate),
+    },
+    { label: t('First token'), value: formatMetricTime(channel.avg_frt) },
+    {
+      label: t('Cache hit'),
+      value: formatCacheHitRate(channel.cache_hit_rate),
+    },
+    {
+      label: t('Interrupted after output'),
+      value: String(channel.interrupted_after_output ?? 0),
+    },
+    { label: t('Updated'), value: formatUpdatedAt(channel.updated_at) },
+  ]
+  return (
+    <li className='space-y-2 px-3 py-3'>
+      <div className='flex flex-wrap items-center gap-x-2 gap-y-1 text-sm'>
+        <span className='text-muted-foreground tabular-nums'>
+          #{channel.channel_id}
+        </span>
+        <span className='min-w-0 font-medium [overflow-wrap:anywhere]'>
+          {channel.channel_name || '—'}
+        </span>
+        <Badge variant={enabled ? 'secondary' : 'outline'}>
+          {enabled ? t('Enabled') : t('Disabled')}
+        </Badge>
+      </div>
+      <dl className='flex flex-wrap gap-x-5 gap-y-1 text-xs'>
+        {metrics.map((metric) => (
+          <div key={metric.label} className='flex gap-1.5'>
+            <dt className='text-muted-foreground'>{metric.label}</dt>
+            <dd
+              className='font-medium tabular-nums'
+              style={{ color: metric.color }}
+            >
+              {metric.value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </li>
   )
 }

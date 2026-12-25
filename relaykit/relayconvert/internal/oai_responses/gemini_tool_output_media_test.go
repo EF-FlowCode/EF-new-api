@@ -26,6 +26,8 @@ func useFakeGeminiMediaResolver(t *testing.T) {
 				return "", "", errors.New("blocked")
 			case strings.HasSuffix(raw, ".pdf"):
 				return "UERG", "application/pdf", nil
+			case strings.HasSuffix(raw, ".txt"):
+				return "aGVsbG8=", "text/plain", nil
 			case strings.HasSuffix(raw, ".wav"):
 				return "V0FW", "audio/wav", nil
 			default:

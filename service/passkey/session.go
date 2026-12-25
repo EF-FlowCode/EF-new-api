@@ -5,13 +5,15 @@ import (
 	"errors"
 	"time"
 
+	"eflow.local/new-api/common"
+
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
 	webauthn "github.com/go-webauthn/webauthn/webauthn"
 	"github.com/google/uuid"
 )
 
-var errSessionNotFound = errors.New("Passkey 会话不存在或已过期")
+var errSessionNotFound = common.NewMessage("Passkey session does not exist or has expired")
 
 func SaveSessionData(c *gin.Context, key string, data *webauthn.SessionData) error {
 	session := sessions.Default(c)
@@ -46,7 +48,7 @@ func PopSessionData(c *gin.Context, key string) (*webauthn.SessionData, error) {
 			return nil, err
 		}
 	default:
-		return nil, errors.New("Passkey 会话格式无效")
+		return nil, common.NewMessage("Invalid Passkey session format")
 	}
 	return &data, nil
 }
@@ -66,7 +68,7 @@ type Flow struct {
 // FlowTTL bounds how long a begun ceremony may be finished.
 const FlowTTL = 5 * time.Minute
 
-var errFlowInvalid = errors.New("Passkey 验证流程已失效，请重新开始")
+var errFlowInvalid = common.NewMessage("Passkey verification flow has expired. Please start again")
 
 // ErrFlowInvalid reports a missing, expired or mismatched ceremony.
 func ErrFlowInvalid() error { return errFlowInvalid }

@@ -130,7 +130,20 @@ func buildXunfeiAuthUrl(hostUrl string, apiKey, apiSecret string) string {
 	return callUrl
 }
 
-func xunfeiStreamHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, appId string, apiSecret string, apiKey string) (*dto.Usage, *types.NewAPIError) {
+// xunfeiResponseHasOutput: 帧里有非空文本才算首字（eflow 自加，参照上游 b69778632）。
+func xunfeiResponseHasOutput(resp *XunfeiChatResponse) bool {
+	if resp == nil {
+		return false
+	}
+	for _, item := range resp.Payload.Choices.Text {
+		if item.Content != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func xunfeiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, textRequest dto.GeneralOpenAIRequest, appId string, apiSecret string, apiKey string) (*dto.Usage, *types.NewAPIError) {
 	domain, authUrl := getXunfeiAuthUrl(c, apiKey, apiSecret, textRequest.Model)
 	dataChan, stopChan, err := xunfeiMakeRequest(relaycommon.ClientRequestContext(c), textRequest, domain, authUrl, appId)
 	if err != nil {
@@ -144,6 +157,10 @@ func xunfeiStreamHandler(c *gin.Context, textRequest dto.GeneralOpenAIRequest, a
 			usage.PromptTokens += xunfeiResponse.Payload.Usage.Text.PromptTokens
 			usage.CompletionTokens += xunfeiResponse.Payload.Usage.Text.CompletionTokens
 			usage.TotalTokens += xunfeiResponse.Payload.Usage.Text.TotalTokens
+			// eflow: 首字按第一个文本非空的帧记录（参照上游 b69778632）；原来不记首字。
+			if xunfeiResponseHasOutput(&xunfeiResponse) && info.IsFirstResponsePending() {
+				info.SetFirstResponseTime()
+			}
 			response := streamResponseXunfei2OpenAI(&xunfeiResponse)
 			jsonResponse, err := json.Marshal(response)
 			if err != nil {

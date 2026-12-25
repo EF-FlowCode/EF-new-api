@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import type { UsageLog } from '../data/schema'
 import type { LogOtherData } from '../types'
-import { buildBillingFormula } from './format'
+import { billingItemLabel, buildBillingFormula } from './format'
 
 const screenshotLog: UsageLog = {
   id: 5924801,
@@ -343,5 +343,64 @@ describe('billing formula time-based request rules', () => {
     assert.ok(formula)
     assert.equal(formula.timeMultiplier, null)
     assert.ok(Math.abs(formula.totalUSD - 0.01451928) < 1e-12)
+  })
+})
+
+describe('billing formula cache write labels', () => {
+  const cacheLog: UsageLog = {
+    ...screenshotLog,
+    model_name: 'gpt-5.5',
+    prompt_tokens: 10000,
+    completion_tokens: 100,
+  }
+  const cacheOther: LogOtherData = {
+    model_ratio: 1.25,
+    completion_ratio: 8,
+    cache_tokens: 2000,
+    cache_ratio: 0.1,
+    cache_creation_tokens: 3000,
+    cache_creation_ratio: 1.25,
+    group_ratio: 1,
+    model_price: -1,
+    user_group_ratio: -1,
+  }
+  const cacheWriteLabel = (log: UsageLog, other: LogOtherData) =>
+    buildBillingFormula(log, other)?.terms.find((term) => term.varName === 'cc')
+      ?.varLabel
+
+  test('labels GPT writes as 30m and other writes without a duration', () => {
+    assert.equal(cacheWriteLabel(cacheLog, cacheOther), 'Cache Write (30m)')
+    assert.equal(
+      cacheWriteLabel({ ...cacheLog, model_name: 'qwen3.6-plus' }, cacheOther),
+      'Cache Write'
+    )
+    assert.equal(
+      cacheWriteLabel(
+        { ...cacheLog, model_name: 'claude-sonnet-4.6' },
+        {
+          ...cacheOther,
+          claude: true,
+        }
+      ),
+      'Cache Write (5m)'
+    )
+  })
+
+  test('drops the 30m label when unpriced 12h writes are billed in cc', () => {
+    assert.equal(
+      cacheWriteLabel(cacheLog, {
+        ...cacheOther,
+        cache_creation_tokens_12h: 1000,
+      }),
+      'Cache Write'
+    )
+  })
+
+  test('normalizes historical labels only for display', () => {
+    assert.equal(billingItemLabel('Cache Write (30m)'), 'Cache Write (5m/30m)')
+    assert.equal(billingItemLabel('Cache Write (5m)'), 'Cache Write (5m/30m)')
+    assert.equal(billingItemLabel('Cache Write (Claude 1h)'), 'Cache Write (1h)')
+    assert.equal(billingItemLabel('Cache Write (GPT 12h)'), 'Cache Write (12h)')
+    assert.equal(billingItemLabel('Cache Write'), 'Cache Write')
   })
 })

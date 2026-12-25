@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react'
 import i18next from 'i18next'
 import { toast } from 'sonner'
 import { requestWaffoPayment, isApiSuccess } from '../api'
+import { getPaymentErrorTranslation } from '../lib'
 
 function getPaymentUrl(data: unknown): string | null {
   if (!data || typeof data !== 'object') {
@@ -49,7 +50,10 @@ export function useWaffoPayment() {
           }
         }
 
-        toast.error(getErrorMessage(response.message, response.data))
+        toast.error(
+          getPaymentErrorTranslation(response) ||
+            getErrorMessage(response.message, response.data)
+        )
         return false
       } catch (_error) {
         toast.error(i18next.t('Payment request failed'))

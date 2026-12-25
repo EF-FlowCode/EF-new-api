@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
 import { Loader2, RefreshCw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -17,9 +16,8 @@ import {
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { StatusBadge } from '@/components/status-badge'
-import { syncUpstream, previewUpstreamDiff } from '../../api'
+import { previewUpstreamDiff } from '../../api'
 import { getSyncLocaleOptions, getSyncSourceOptions } from '../../constants'
-import { modelsQueryKeys, vendorsQueryKeys } from '../../lib'
 import type { SyncLocale, SyncSource } from '../../types'
 import { useModels } from '../models-provider'
 
@@ -33,7 +31,6 @@ export function SyncWizardDialog({
   onOpenChange,
 }: SyncWizardDialogProps) {
   const { t } = useTranslation()
-  const queryClient = useQueryClient()
   const {
     setOpen,
     setUpstreamConflicts,
@@ -52,7 +49,7 @@ export function SyncWizardDialog({
   useEffect(() => {
     if (open) {
       setLocale(syncWizardOptions.locale || 'zh')
-      const preferredSource = SYNC_SOURCE_OPTIONS.find(
+      const preferredSource = getSyncSourceOptions(t).find(
         (option) => option.value === syncWizardOptions.source
       )
       setSource(
@@ -61,12 +58,11 @@ export function SyncWizardDialog({
           : 'official'
       )
     }
-  }, [open, syncWizardOptions, SYNC_SOURCE_OPTIONS])
+  }, [open, syncWizardOptions, t])
 
   const handleSync = async () => {
     setIsSyncing(true)
     try {
-      setSyncWizardOptions({ locale, source })
       const previewRes = await previewUpstreamDiff({ locale, source })
 
       if (!previewRes.success) {
@@ -75,30 +71,19 @@ export function SyncWizardDialog({
 
       const conflicts = previewRes.data?.conflicts || []
 
-      if (conflicts.length > 0) {
-        toast.warning(
-          `Found ${conflicts.length} conflict${conflicts.length > 1 ? 's' : ''}. Please resolve them first.`
-        )
-        setUpstreamConflicts(conflicts)
-        setOpen('upstream-conflict')
+      const missing = previewRes.data?.missing || []
+      if (!conflicts.length && !missing.length) {
+        toast.info(t('No changes'))
         return
       }
-
-      // No conflicts, proceed with sync
-      const response = await syncUpstream({ locale, source })
-
-      if (response.success) {
-        const { created_models, created_vendors, updated_models } =
-          response.data || {}
-        toast.success(
-          `Sync completed! Created ${created_models || 0} models, updated ${updated_models || 0}, and added ${created_vendors || 0} vendors.`
-        )
-        queryClient.invalidateQueries({ queryKey: modelsQueryKeys.lists() })
-        queryClient.invalidateQueries({ queryKey: vendorsQueryKeys.lists() })
-        onOpenChange(false)
-      } else {
-        toast.error(response.message || 'Sync failed')
-      }
+      setSyncWizardOptions({
+        locale,
+        source,
+        missing,
+        previewHash: previewRes.data?.preview_hash,
+      })
+      setUpstreamConflicts(conflicts)
+      setOpen('upstream-conflict')
     } catch (error: unknown) {
       toast.error((error as Error)?.message || 'Sync failed')
     } finally {
@@ -232,7 +217,7 @@ export function SyncWizardDialog({
           <Button onClick={handleSync} disabled={isSyncing}>
             {isSyncing && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
             <RefreshCw className='mr-2 h-4 w-4' />
-            {isSyncing ? 'Syncing...' : 'Sync Now'}
+            {t('Preview')}
           </Button>
         </DialogFooter>
       </DialogContent>

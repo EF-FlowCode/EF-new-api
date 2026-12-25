@@ -271,7 +271,7 @@ export function UptimeKumaSection({ enabled, data }: UptimeKumaSectionProps) {
         </div>
 
         <div className='rounded-md border'>
-          <Table>
+          <Table pinActions>
             <TableHeader>
               <TableRow>
                 <TableHead className='w-12'>

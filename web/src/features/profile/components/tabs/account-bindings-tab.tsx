@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Mail, Shield, Send, Link2, Unlink } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -19,11 +20,13 @@ import {
   indexCustomOAuthBindings,
   type CustomOAuthBinding,
 } from '@/lib/oauth'
+import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useDialogs } from '@/hooks/use-dialog'
 import { useStatus } from '@/hooks/use-status'
 import { Button } from '@/components/ui/button'
-import { Separator } from '@/components/ui/separator'
+import { Skeleton } from '@/components/ui/skeleton'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { InlineError } from '@/components/inline-error'
 import { StatusBadge } from '@/components/status-badge'
 import { OAUTH_BIND_STORAGE_KEY } from '@/features/auth/constants'
 import {
@@ -37,13 +40,14 @@ import type { UserProfile, BindingItem } from '../../types'
 import { EmailBindDialog } from '../dialogs/email-bind-dialog'
 import { TelegramBindDialog } from '../dialogs/telegram-bind-dialog'
 import { WeChatBindDialog } from '../dialogs/wechat-bind-dialog'
+import { SettingsSection } from '../settings-section'
 
 // ============================================================================
 // Account Bindings Tab Component
 // ============================================================================
 
 interface AccountBindingsTabProps {
-  profile: UserProfile | null
+  profile: UserProfile
   onUpdate: () => void
 }
 
@@ -56,7 +60,12 @@ export function AccountBindingsTab({
   const { t } = useTranslation()
   const dialogs = useDialogs<DialogKey>()
   const { status, loading } = useStatus()
-  const [customBindings, setCustomBindings] = useState<CustomOAuthBinding[]>([])
+  const queryClient = useQueryClient()
+  // null 表示还没读到，不能当成「未绑定」
+  const [customBindings, setCustomBindings] = useState<
+    CustomOAuthBinding[] | null
+  >(null)
+  const [customError, setCustomError] = useState(false)
   const [unbindTarget, setUnbindTarget] = useState<CustomOAuthBinding | null>(
     null
   )
@@ -66,7 +75,7 @@ export function AccountBindingsTab({
     | CustomOAuthProviderInfo[]
     | undefined
   const customBindingsByProviderId = useMemo(
-    () => indexCustomOAuthBindings(customBindings),
+    () => indexCustomOAuthBindings(customBindings ?? []),
     [customBindings]
   )
 
@@ -74,11 +83,10 @@ export function AccountBindingsTab({
     if (!customProviders || customProviders.length === 0) return
     try {
       const res = await getSelfOAuthBindings()
-      if (res.success && res.data) {
-        setCustomBindings(res.data)
-      }
+      if (res.success) setCustomBindings(res.data ?? [])
+      setCustomError(!res.success)
     } catch {
-      // ignore
+      setCustomError(true)
     }
   }, [customProviders])
 
@@ -177,6 +185,7 @@ export function AccountBindingsTab({
         }
         if (payload?.status === 'success') {
           onUpdate()
+          void fetchCustomBindings()
         }
       } catch {
         // ignore malformed payloads
@@ -190,11 +199,11 @@ export function AccountBindingsTab({
 
     window.addEventListener('storage', handleStorage)
     return () => window.removeEventListener('storage', handleStorage)
-  }, [onUpdate])
+  }, [onUpdate, fetchCustomBindings])
 
   // Memoize bindings to prevent unnecessary recalculations
   const bindings: BindingItem[] = useMemo(() => {
-    if (!profile || !status) return []
+    if (!status) return []
 
     return [
       {
@@ -308,117 +317,111 @@ export function AccountBindingsTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile, status, t])
 
-  if (!profile || loading) return null
+  if (!status) {
+    return (
+      <SettingsSection title={t('Account Bindings')}>
+        {loading ? (
+          <Skeleton className='h-32 w-full' />
+        ) : (
+          <InlineError
+            onRetry={() =>
+              void queryClient.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
+            }
+          />
+        )}
+      </SettingsSection>
+    )
+  }
 
   return (
     <>
-      <div className='grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3'>
-        {bindings.map((binding) => (
-          <div
-            key={binding.id}
-            className='flex items-center justify-between gap-2.5 rounded-lg border p-2.5 sm:gap-3 sm:p-3'
-          >
-            <div className='flex min-w-0 items-center gap-2.5 sm:gap-3'>
-              <div className='bg-muted shrink-0 rounded-md p-1.5 sm:p-2'>
-                <binding.icon className='h-4 w-4' />
-              </div>
-              <div className='min-w-0'>
-                <div className='flex items-center gap-1.5'>
-                  <p className='text-sm font-medium'>{binding.label}</p>
-                  {binding.isBound && (
-                    <StatusBadge
-                      label={t('Bound')}
-                      variant='success'
-                      copyable={false}
-                    />
-                  )}
-                </div>
-                <p className='text-muted-foreground truncate text-xs'>
-                  {binding.value || t('Not bound')}
-                </p>
-              </div>
-            </div>
-            <Button
-              variant='outline'
-              size='sm'
-              className='h-7 shrink-0 px-2.5 text-xs'
-              onClick={binding.onBind}
-              disabled={binding.isBound && binding.id !== 'email'}
-            >
-              {binding.isBound
-                ? binding.id === 'email'
-                  ? t('Change')
-                  : t('Bound')
-                : t('Bind')}
-            </Button>
-          </div>
-        ))}
-      </div>
-
-      {/* Custom OAuth Bindings */}
-      {customProviders && customProviders.length > 0 && (
-        <>
-          <Separator className='my-4' />
-          <p className='text-muted-foreground mb-3 text-sm font-medium'>
-            {t('Custom OAuth')}
-          </p>
-          <div className='grid grid-cols-1 gap-2.5 sm:grid-cols-2 sm:gap-3'>
-            {customProviders.map((provider) => {
-              const binding = customBindingsByProviderId.get(provider.id)
-              const isBound = !!binding
-              return (
-                <div
-                  key={provider.id}
-                  className='flex items-center justify-between gap-2.5 rounded-lg border p-2.5 sm:gap-3 sm:p-3'
-                >
-                  <div className='flex min-w-0 items-center gap-2.5 sm:gap-3'>
-                    <div className='bg-muted shrink-0 rounded-md p-1.5 sm:p-2'>
-                      <Link2 className='h-4 w-4' />
-                    </div>
-                    <div className='min-w-0'>
-                      <div className='flex items-center gap-1.5'>
-                        <p className='text-sm font-medium'>{provider.name}</p>
-                        {isBound && (
-                          <StatusBadge
-                            label={t('Bound')}
-                            variant='success'
-                            copyable={false}
-                          />
-                        )}
-                      </div>
-                      <p className='text-muted-foreground truncate text-xs'>
-                        {isBound
-                          ? binding?.provider_user_id || t('Bound')
-                          : t('Not bound')}
-                      </p>
-                    </div>
-                  </div>
-                  {isBound ? (
-                    <Button
-                      variant='ghost'
-                      size='sm'
-                      className='text-destructive hover:text-destructive h-7 shrink-0 px-2.5 text-xs'
-                      onClick={() => setUnbindTarget(binding)}
-                    >
-                      <Unlink className='mr-1 h-3 w-3' />
-                      {t('Unbind')}
-                    </Button>
-                  ) : (
+      <SettingsSection
+        title={t('Account Bindings')}
+        contentClassName='space-y-5'
+      >
+        <BindingList>
+          {bindings.map((binding) => (
+            <BindingRow
+              key={binding.id}
+              icon={binding.icon}
+              label={binding.label}
+              bound={binding.isBound}
+              value={binding.value}
+              action={
+                binding.isBound ? (
+                  // 除邮箱外，已绑定的内置方式不能在这里更换
+                  binding.id === 'email' && (
                     <Button
                       variant='outline'
                       size='sm'
-                      className='h-7 shrink-0 px-2.5 text-xs'
-                      onClick={() => handleBindCustomOAuth(provider)}
+                      onClick={binding.onBind}
                     >
-                      {t('Bind')}
+                      {t('Change')}
                     </Button>
-                  )}
-                </div>
-              )
-            })}
+                  )
+                ) : (
+                  <Button variant='outline' size='sm' onClick={binding.onBind}>
+                    {t('Bind')}
+                  </Button>
+                )
+              }
+            />
+          ))}
+        </BindingList>
+
+        {/* Custom OAuth Bindings */}
+        {customProviders && customProviders.length > 0 && (
+          <div className='space-y-3'>
+            <h3 className='text-sm font-medium'>{t('Custom OAuth')}</h3>
+            {customError && (
+              <InlineError
+                message={t('Failed to load linked accounts')}
+                onRetry={() => void fetchCustomBindings()}
+              />
+            )}
+            {!customBindings && !customError && (
+              <Skeleton className='h-14 w-full' />
+            )}
+            {customBindings && (
+              <BindingList>
+                {customProviders.map((provider) => {
+                  const binding = customBindingsByProviderId.get(provider.id)
+                  return (
+                    <BindingRow
+                      key={provider.id}
+                      icon={Link2}
+                      label={provider.name}
+                      bound={!!binding}
+                      value={binding?.provider_user_id}
+                      action={
+                        binding ? (
+                          <Button
+                            variant='outline'
+                            size='sm'
+                            className='text-destructive'
+                            onClick={() => setUnbindTarget(binding)}
+                          >
+                            <Unlink />
+                            {t('Unbind')}
+                          </Button>
+                        ) : (
+                          <Button
+                            variant='outline'
+                            size='sm'
+                            onClick={() => handleBindCustomOAuth(provider)}
+                          >
+                            {t('Bind')}
+                          </Button>
+                        )
+                      }
+                    />
+                  )
+                })}
+              </BindingList>
+            )}
           </div>
-        </>
-      )}
+        )}
+      </SettingsSection>
 
       {/* Custom OAuth Unbind Confirmation */}
       <ConfirmDialog
@@ -485,5 +488,49 @@ export function AccountBindingsTab({
         }}
       />
     </>
+  )
+}
+
+function BindingList(props: { children: React.ReactNode }) {
+  return (
+    <ul className='grid gap-3 @3xl/content:grid-cols-2 @7xl/content:grid-cols-3'>
+      {props.children}
+    </ul>
+  )
+}
+
+function BindingRow(props: {
+  icon: React.ElementType
+  label: string
+  bound: boolean
+  value?: string
+  action: React.ReactNode
+}) {
+  const { t } = useTranslation()
+  const Icon = props.icon
+  return (
+    <li className='flex min-w-0 items-center justify-between gap-3 rounded-md border p-3'>
+      <div className='flex min-w-0 items-center gap-3'>
+        <Icon className='size-4 shrink-0' aria-hidden='true' />
+        <div className='min-w-0'>
+          <div className='flex flex-wrap items-center gap-x-2'>
+            <p className='min-w-0 text-sm font-medium wrap-anywhere'>
+              {props.label}
+            </p>
+            <StatusBadge
+              label={props.bound ? t('Bound') : t('Not bound')}
+              variant={props.bound ? 'success' : 'neutral'}
+              copyable={false}
+            />
+          </div>
+          {props.bound && props.value && (
+            <p className='text-muted-foreground text-xs wrap-anywhere'>
+              {props.value}
+            </p>
+          )}
+        </div>
+      </div>
+      {props.action && <div className='shrink-0'>{props.action}</div>}
+    </li>
   )
 }

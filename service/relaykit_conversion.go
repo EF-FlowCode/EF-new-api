@@ -60,6 +60,12 @@ func ConvertOpenAIResponsesRequestToGemini(ctx context.Context, info *relaycommo
 	return convertRelayRequest[dto.GeminiChatRequest](ctx, info, relaytypes.RelayFormatGemini, request)
 }
 
+// ConvertOpenAIResponsesRequestToClaude adapts an OpenAI Responses request to
+// the Anthropic Messages shape for Advanced Custom routes.
+func ConvertOpenAIResponsesRequestToClaude(ctx context.Context, info *relaycommon.RelayInfo, request *dto.OpenAIResponsesRequest) (*dto.ClaudeRequest, error) {
+	return convertRelayRequest[dto.ClaudeRequest](ctx, info, relaytypes.RelayFormatClaude, request)
+}
+
 func ConvertClaudeResponseToOpenAI(ctx context.Context, info *relaycommon.RelayInfo, response *dto.ClaudeResponse) (*dto.OpenAITextResponse, error) {
 	return convertRelayResponse[dto.OpenAITextResponse](ctx, info, relaytypes.RelayFormatOpenAI, response)
 }
@@ -79,6 +85,12 @@ func UsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTo
 // ConvertGeminiResponseToOpenAIResponses adapts a non-stream Gemini response
 // to the OpenAI Responses shape for an Advanced Custom route.
 func ConvertGeminiResponseToOpenAIResponses(ctx context.Context, info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) (*dto.OpenAIResponsesResponse, error) {
+	return convertRelayResponse[dto.OpenAIResponsesResponse](ctx, info, relaytypes.RelayFormatOpenAIResponses, response)
+}
+
+// ConvertClaudeResponseToOpenAIResponses adapts a non-stream Anthropic
+// Messages response to the OpenAI Responses shape for an Advanced Custom route.
+func ConvertClaudeResponseToOpenAIResponses(ctx context.Context, info *relaycommon.RelayInfo, response *dto.ClaudeResponse) (*dto.OpenAIResponsesResponse, error) {
 	return convertRelayResponse[dto.OpenAIResponsesResponse](ctx, info, relaytypes.RelayFormatOpenAIResponses, response)
 }
 
@@ -287,6 +299,7 @@ func relayConversionMeta(info *relaycommon.RelayInfo) *convmeta.Values {
 		meta.Options.OpenRouterDialect = info.ChannelType == constant.ChannelTypeOpenRouter
 	}
 	meta.ConversionChain = append(meta.ConversionChain, info.RequestConversionChain...)
+	meta.ReasoningAdjustments = append([]string(nil), info.ReasoningAdjustments...)
 	return meta
 }
 
@@ -296,6 +309,7 @@ func syncRelayConversionMeta(info *relaycommon.RelayInfo, meta *convmeta.Values)
 	}
 	info.ResponsesTools = meta.ResponsesTools
 	info.ReasoningEffort = meta.ReasoningEffort
+	info.ReasoningAdjustments = convmeta.AppendUniqueCodes(info.ReasoningAdjustments, meta.ReasoningAdjustments...)
 	info.RequestConversionChain = append([]hosttypes.RelayFormat(nil), meta.ConversionChain...)
 }
 

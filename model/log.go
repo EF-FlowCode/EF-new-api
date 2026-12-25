@@ -2,7 +2,6 @@ package model
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -121,6 +120,7 @@ func formatUserLogs(logs []*Log, startIdx int) {
 		logs[i].ChannelId = 0
 		// 异常计费标记是管理员审核信息，不下发给普通用户。
 		logs[i].BillingAnomaly = 0
+		logs[i].formatDiagnosticContent()
 		logs[i].Other = projectLogOther(logs[i].Other, common.RoleCommonUser)
 		logs[i].Id = startIdx + i + 1
 	}
@@ -140,7 +140,9 @@ func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
 	return logs, err
 }
 
-func RecordLog(userId int, logType int, content string) {
+// RecordLog 记录一条日志。parts 是正文的结构化版本（见 log_content.go），存进
+// other.content_parts 供控制台按查看者语言显示；content 列照旧写 content。
+func RecordLog(userId int, logType int, content string, parts ...*common.Message) {
 	featureSettings := common.GetFeatureSettings()
 	if logType == LogTypeConsume && !featureSettings.LogConsumeEnabled {
 		return
@@ -152,6 +154,9 @@ func RecordLog(userId int, logType int, content string) {
 		CreatedAt: common.GetTimestamp(),
 		Type:      logType,
 		Content:   content,
+	}
+	if other := withContentParts(nil, parts); len(other) > 0 {
+		log.Other = marshalLogOther(other)
 	}
 	err := LOG_DB.Create(log).Error
 	if err != nil {
@@ -160,7 +165,8 @@ func RecordLog(userId int, logType int, content string) {
 }
 
 // RecordLogWithAdminInfo 记录操作日志，并将管理员相关信息存入 Other.admin_info，
-func RecordLogWithAdminInfo(userId int, logType int, content string, adminInfo map[string]any) {
+// parts 同 RecordLog。
+func RecordLogWithAdminInfo(userId int, logType int, content string, adminInfo map[string]any, parts ...*common.Message) {
 	featureSettings := common.GetFeatureSettings()
 	if logType == LogTypeConsume && !featureSettings.LogConsumeEnabled {
 		return
@@ -173,10 +179,13 @@ func RecordLogWithAdminInfo(userId int, logType int, content string, adminInfo m
 		Type:      logType,
 		Content:   content,
 	}
+	var other map[string]any
 	if len(adminInfo) > 0 {
-		other := map[string]any{
+		other = map[string]any{
 			"admin_info": adminInfo,
 		}
+	}
+	if other = withContentParts(other, parts); len(other) > 0 {
 		log.Other = marshalLogOther(other)
 	}
 	if err := LOG_DB.Create(log).Error; err != nil {
@@ -184,7 +193,8 @@ func RecordLogWithAdminInfo(userId int, logType int, content string, adminInfo m
 	}
 }
 
-func RecordTopupLog(userId int, content string, callerIp string, paymentMethod string, callbackPaymentMethod string) {
+// RecordTopupLog 记录充值日志，parts 同 RecordLog。
+func RecordTopupLog(userId int, content string, callerIp string, paymentMethod string, callbackPaymentMethod string, parts ...*common.Message) {
 	username, _ := GetUsernameById(userId, false)
 	adminInfo := map[string]any{
 		"server_ip":               common.GetIp(),
@@ -204,7 +214,7 @@ func RecordTopupLog(userId int, content string, callerIp string, paymentMethod s
 		Type:      LogTypeTopup,
 		Content:   content,
 		Ip:        callerIp,
-		Other:     marshalLogOther(other),
+		Other:     marshalLogOther(withContentParts(other, parts)),
 	}
 	err := LOG_DB.Create(log).Error
 	if err != nil {
@@ -214,6 +224,7 @@ func RecordTopupLog(userId int, content string, callerIp string, paymentMethod s
 
 func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string, tokenName string, content string, tokenId int, useTimeSeconds int,
 	isStream bool, group string, other map[string]any) {
+	content = common.PublicErrorText(content)
 	logger.LogInfo(c, fmt.Sprintf("record error log: userId=%d, channelId=%d, modelName=%s, tokenName=%s, content=%s", userId, channelId, modelName, tokenName, common.LocalLogPreview(content)))
 	username := c.GetString("username")
 	requestId := c.GetString(common.RequestIdKey)
@@ -266,25 +277,27 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 				sc = int(n)
 			}
 		}
-		common.GroupMonitoringHook(group, channelId, false, 0, 0, useTimeSeconds*1000, 0, modelName, sc, content)
+		common.GroupMonitoringHook(group, channelId, false, 0, 0, useTimeSeconds*1000, 0, modelName, sc, content, false)
 	}
 }
 
 type RecordConsumeLogParams struct {
-	ChannelId        int            `json:"channel_id"`
-	PromptTokens     int            `json:"prompt_tokens"`
-	CompletionTokens int            `json:"completion_tokens"`
-	QuotaDataTokens  int            `json:"-"` // 归一化面板总量；零值兼容旧调用方。
-	ModelName        string         `json:"model_name"`
-	TokenName        string         `json:"token_name"`
-	Quota            int            `json:"quota"`
-	Content          string         `json:"content"`
-	TokenId          int            `json:"token_id"`
-	UseTimeSeconds   int            `json:"use_time_seconds"`
-	IsStream         bool           `json:"is_stream"`
-	Group            string         `json:"group"`
-	Other            map[string]any `json:"other"`
-	BillingAnomaly   int            `json:"billing_anomaly,omitempty"`
+	ChannelId        int    `json:"channel_id"`
+	PromptTokens     int    `json:"prompt_tokens"`
+	CompletionTokens int    `json:"completion_tokens"`
+	QuotaDataTokens  int    `json:"-"` // 归一化面板总量；零值兼容旧调用方。
+	ModelName        string `json:"model_name"`
+	TokenName        string `json:"token_name"`
+	Quota            int    `json:"quota"`
+	Content          string `json:"content"`
+	// ContentParts 是 Content 的结构化版本（见 log_content.go），存进 other.content_parts。
+	ContentParts   []*common.Message `json:"content_parts,omitempty"`
+	TokenId        int               `json:"token_id"`
+	UseTimeSeconds int               `json:"use_time_seconds"`
+	IsStream       bool              `json:"is_stream"`
+	Group          string            `json:"group"`
+	Other          map[string]any    `json:"other"`
+	BillingAnomaly int               `json:"billing_anomaly,omitempty"`
 }
 
 func quotaDataTokenUsed(params RecordConsumeLogParams) int {
@@ -334,7 +347,7 @@ func recordConsumeLogAt(c *gin.Context, userId int, params RecordConsumeLogParam
 	username := c.GetString("username")
 	requestId := c.GetString(common.RequestIdKey)
 	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
-	otherStr := marshalLogOther(params.Other)
+	otherStr := marshalLogOther(withContentParts(params.Other, params.ContentParts))
 	// 判断是否需要记录 IP
 	needRecordIp := false
 	if settingMap, err := GetUserSetting(userId, false); err == nil {
@@ -403,19 +416,22 @@ func recordConsumeMonitoring(params RecordConsumeLogParams) {
 	if sem, ok := params.Other["usage_semantic"]; ok && sem == "anthropic" && cacheTokens > 0 {
 		monitorPromptTokens += cacheTokens
 	}
-	common.GroupMonitoringHook(params.Group, params.ChannelId, true, monitorPromptTokens, cacheTokens, params.UseTimeSeconds*1000, frtMs, params.ModelName, 0, "")
+	interruptedAfterOutput, _ := params.Other[common.LogOtherStreamInterruptedAfterOutput].(bool)
+	common.GroupMonitoringHook(params.Group, params.ChannelId, true, monitorPromptTokens, cacheTokens, params.UseTimeSeconds*1000, frtMs, params.ModelName, 0, "", interruptedAfterOutput)
 }
 
 type RecordTaskBillingLogParams struct {
-	UserId    int
-	LogType   int
-	Content   string
-	ChannelId int
-	ModelName string
-	Quota     int
-	TokenId   int
-	Group     string
-	Other     map[string]any
+	UserId  int
+	LogType int
+	Content string
+	// ContentParts 是 Content 的结构化版本（见 log_content.go），存进 other.content_parts。
+	ContentParts []*common.Message
+	ChannelId    int
+	ModelName    string
+	Quota        int
+	TokenId      int
+	Group        string
+	Other        map[string]any
 }
 
 func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
@@ -442,7 +458,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 		ChannelId: params.ChannelId,
 		TokenId:   params.TokenId,
 		Group:     params.Group,
-		Other:     marshalLogOther(params.Other),
+		Other:     marshalLogOther(withContentParts(params.Other, params.ContentParts)),
 	}
 	err := LOG_DB.Create(log).Error
 	if err != nil {
@@ -664,7 +680,7 @@ func GetUserLogs(userId int, logType int, startTimestamp int64, endTimestamp int
 	err = sortOpts.Apply(tx).Limit(num).Offset(startIdx).Find(&logs).Error
 	if err != nil {
 		common.SysError("failed to search user logs: " + err.Error())
-		return nil, 0, errors.New("查询日志失败")
+		return nil, 0, common.NewMessage("Failed to query logs")
 	}
 	if countFailed {
 		total = estimatedUserLogTotal(startIdx, num, len(logs))
@@ -907,14 +923,14 @@ func SumUsedQuota(logType int, startTimestamp int64, endTimestamp int64, modelNa
 		stat.Quota = int(cached)
 	} else if err := tx.Scan(&stat).Error; err != nil {
 		common.SysError("failed to query log stat: " + err.Error())
-		return stat, errors.New("查询统计数据失败")
+		return stat, common.NewMessage("Failed to query statistics")
 	} else {
 		setCachedLogAgg(sumKey, int64(stat.Quota))
 	}
 	var rateStat Stat
 	if err := rpmTpmQuery.Scan(&rateStat).Error; err != nil {
 		common.SysError("failed to query rpm/tpm stat: " + err.Error())
-		return stat, errors.New("查询统计数据失败")
+		return stat, common.NewMessage("Failed to query statistics")
 	}
 	stat.Rpm, stat.Tpm = rateStat.Rpm, rateStat.Tpm
 

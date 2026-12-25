@@ -47,8 +47,11 @@ function extractChats(status: SystemStatus | null): RawChatConfig {
 export function useChatPresets(): {
   chatPresets: ChatPreset[]
   serverAddress: string
+  isLoading: boolean
+  /** 站点配置没取到，不能当成「没有预设」 */
+  isError: boolean
 } {
-  const { status } = useStatus()
+  const { status, loading, error } = useStatus()
 
   const serverAddress = useMemo(() => extractServerAddress(status), [status])
 
@@ -60,5 +63,7 @@ export function useChatPresets(): {
   return {
     chatPresets,
     serverAddress,
+    isLoading: loading,
+    isError: Boolean(error) && !status && chatPresets.length === 0,
   }
 }

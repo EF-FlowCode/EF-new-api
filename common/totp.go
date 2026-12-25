@@ -2,10 +2,12 @@ package common
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
@@ -19,6 +21,8 @@ const (
 	// 限制配置
 	MaxFailAttempts = 5   // 最大失败尝试次数
 	LockoutDuration = 300 // 锁定时间（秒）
+
+	totpPeriod = 30 // TOTP 时间步长（秒）
 )
 
 // GenerateTOTPSecret 生成TOTP密钥和配置
@@ -27,22 +31,33 @@ func GenerateTOTPSecret(accountName string) (*otp.Key, error) {
 	return totp.Generate(totp.GenerateOpts{
 		Issuer:      issuer,
 		AccountName: accountName,
-		Period:      30,
+		Period:      totpPeriod,
 		Digits:      otp.DigitsSix,
 		Algorithm:   otp.AlgorithmSHA1,
 	})
 }
 
-// ValidateTOTPCode 验证TOTP验证码
-func ValidateTOTPCode(secret, code string) bool {
+// MatchTOTPStep 返回验证码命中的时间步，容忍前后各一步的时钟偏差；未命中返回 false。
+// 只判断验证码是否正确，不代表可用：调用方必须消费返回的时间步，防止重复使用。
+func MatchTOTPStep(secret, code string) (int64, bool) {
 	// 清理验证码格式
 	cleanCode := strings.ReplaceAll(code, " ", "")
 	if len(cleanCode) != 6 {
-		return false
+		return 0, false
 	}
 
-	// 验证验证码
-	return totp.Validate(cleanCode, secret)
+	current := time.Now().Unix() / totpPeriod
+	// 从大到小：万一相邻两步的码相同，消费较大的一步，避免同一个码再用一次
+	for step := current + 1; step >= current-1; step-- {
+		expected, err := totp.GenerateCode(secret, time.Unix(step*totpPeriod, 0))
+		if err != nil {
+			return 0, false
+		}
+		if subtle.ConstantTimeCompare([]byte(expected), []byte(cleanCode)) == 1 {
+			return step, true
+		}
+	}
+	return 0, false
 }
 
 // GenerateBackupCodes 生成备用恢复码
@@ -130,12 +145,12 @@ func ValidateNumericCode(code string) (string, error) {
 	code = strings.ReplaceAll(code, " ", "")
 
 	if len(code) != 6 {
-		return "", fmt.Errorf("验证码必须是6位数字")
+		return "", NewMessage("Verification code must be 6 digits")
 	}
 
 	// 检查是否为纯数字
 	if _, err := strconv.Atoi(code); err != nil {
-		return "", fmt.Errorf("验证码只能包含数字")
+		return "", NewMessage("Verification code can only contain digits")
 	}
 
 	return code, nil

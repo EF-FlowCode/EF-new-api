@@ -5,8 +5,11 @@ import {
   List,
   Building2,
   AlertCircle,
+  ListOrdered,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { useAuthStore } from '@/stores/auth-store'
+import { ROLE } from '@/lib/roles'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -21,6 +24,9 @@ import { useModels } from './models-provider'
 export function ModelsPrimaryButtons() {
   const { t } = useTranslation()
   const { setOpen, setCurrentRow } = useModels()
+  const isRoot = useAuthStore(
+    (state) => (state.auth.user?.role ?? 0) >= ROLE.SUPER_ADMIN
+  )
 
   const handleCreateModel = () => {
     setCurrentRow(null)
@@ -88,6 +94,19 @@ export function ModelsPrimaryButtons() {
               <Building2 className='h-4 w-4' />
             </DropdownMenuShortcut>
           </DropdownMenuItem>
+
+          {/* 排序是站点设置，且预览带全站绝对用量，只给 Root。 */}
+          {isRoot && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => setOpen('model-square-order')}>
+                {t('Model square order')}
+                <DropdownMenuShortcut>
+                  <ListOrdered className='h-4 w-4' />
+                </DropdownMenuShortcut>
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
     </div>

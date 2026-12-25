@@ -92,7 +92,7 @@ func requireTelegramBindRejected(t *testing.T, res *httptest.ResponseRecorder) {
 	t.Helper()
 	require.Equal(t, http.StatusOK, res.Code)
 	require.Contains(t, res.Body.String(), `"success":false`)
-	require.Contains(t, res.Body.String(), "绑定流程已失效")
+	require.Contains(t, res.Body.String(), `"message_key":"The binding flow has expired. Start Telegram binding again"`)
 }
 
 func TestTelegramBindRejectsMissingOrForeignFlowToken(t *testing.T) {

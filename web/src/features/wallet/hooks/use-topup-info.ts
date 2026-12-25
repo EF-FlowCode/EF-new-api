@@ -147,16 +147,20 @@ export function useTopupInfo() {
   const [topupInfo, setTopupInfo] = useState<TopupInfo | null>(null)
   const [presetAmounts, setPresetAmounts] = useState<PresetAmount[]>([])
   const [loading, setLoading] = useState(true)
+  // eflow: 读取失败要和「未启用在线充值」分开显示
+  const [error, setError] = useState(false)
 
   const fetchTopupInfo = async () => {
     try {
       setLoading(true)
+      setError(false)
 
       const response = await getTopupInfo()
 
       if (!response.success || !response.data) {
         // eslint-disable-next-line no-console
         console.error('Failed to fetch topup info:', response.message)
+        setError(true)
         return
       }
 
@@ -190,6 +194,7 @@ export function useTopupInfo() {
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error('Failed to fetch topup info:', err)
+      setError(true)
     } finally {
       setLoading(false)
     }
@@ -203,6 +208,7 @@ export function useTopupInfo() {
     topupInfo,
     presetAmounts,
     loading,
+    error,
     refetch: fetchTopupInfo,
   }
 }

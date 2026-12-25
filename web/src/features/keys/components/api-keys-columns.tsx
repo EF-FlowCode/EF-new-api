@@ -20,6 +20,7 @@ import {
   isTokenBelowWarningLine,
   parseTokenQuotaWarningSettings,
 } from '../lib/quota-warning'
+import { getApiKeyStatus } from '../lib/status'
 import { type ApiKey } from '../types'
 import {
   ApiKeyCell,
@@ -136,7 +137,7 @@ export function useApiKeysColumns(): ColumnDef<ApiKey>[] {
         <DataTableColumnHeader column={column} title={t('Status')} />
       ),
       cell: ({ row }) => {
-        const statusConfig = API_KEY_STATUSES[row.getValue('status') as number]
+        const statusConfig = API_KEY_STATUSES[getApiKeyStatus(row.original)]
         if (!statusConfig) return null
         return (
           <StatusBadge
@@ -147,7 +148,6 @@ export function useApiKeysColumns(): ColumnDef<ApiKey>[] {
           />
         )
       },
-      filterFn: (row, id, value) => value.includes(String(row.getValue(id))),
       enableSorting: false,
       meta: { label: t('Status'), mobileBadge: true },
     },

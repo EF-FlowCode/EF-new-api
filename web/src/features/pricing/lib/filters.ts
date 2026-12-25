@@ -1,5 +1,6 @@
 import {
   SORT_OPTIONS,
+  MODEL_ORDER_SORTS,
   FILTER_ALL,
   QUOTA_TYPES,
   QUOTA_TYPE_VALUES,
@@ -7,10 +8,17 @@ import {
   type QuotaTypeOption,
   type SortOption,
 } from '../constants'
-import type { PricingEndpointOverride, PricingModel } from '../types'
+import type {
+  ModelOrder,
+  PricingEndpointOverride,
+  PricingModel,
+} from '../types'
 import { isPerRequestBillingExpr } from './billing-expr'
 import { isDimensionalPricingModel } from './dimensional-price'
-import { getDynamicPricingSummary } from './dynamic-price'
+import {
+  getDynamicDisplayGroupRatio,
+  getDynamicPricingSummary,
+} from './dynamic-price'
 import {
   getFlatTokenPriceEntries,
   isFlatTokenPriceModel,
@@ -147,6 +155,18 @@ function finitePrice(value: number | undefined): number | undefined {
 
 export function getSortPrice(
   model: PricingModel,
+  kind: SortPriceKind,
+  selectedGroup?: string
+): number | undefined {
+  const unitPrice = getBaseSortPrice(model, kind)
+  if (unitPrice === undefined) return undefined
+  return finitePrice(
+    unitPrice * getDynamicDisplayGroupRatio(model, selectedGroup)
+  )
+}
+
+function getBaseSortPrice(
+  model: PricingModel,
   kind: SortPriceKind
 ): number | undefined {
   const dynamic = getDynamicPricingSummary(model, { tokenUnit: 'M' })
@@ -188,20 +208,53 @@ export function getSortPrice(
   )
 }
 
+function compareModelNames(a: PricingModel, b: PricingModel): number {
+  return (a.model_name || '').localeCompare(b.model_name || '')
+}
+
+/**
+ * Orders models for the usage sorts of the model square: most used first,
+ * equal usage in plain string order like the server's list, and models
+ * without usage by name like the rest of the square.
+ */
+export function compareModelUsage(
+  a: { name: string; usage: number },
+  b: { name: string; usage: number }
+): number {
+  if (a.usage !== b.usage) return b.usage - a.usage
+  if (a.usage === 0) return a.name.localeCompare(b.name)
+  if (a.name === b.name) return 0
+  return a.name < b.name ? -1 : 1
+}
+
 /**
  * Sort models by specified option
  */
 export function sortModels(
   models: PricingModel[],
-  sortBy: string
+  sortBy: string,
+  modelOrder?: ModelOrder,
+  selectedGroup?: string
 ): PricingModel[] {
   const sorted = [...models]
+
+  if (MODEL_ORDER_SORTS.has(sortBy)) {
+    // Models missing from the order follow it by name
+    const order = modelOrder?.[sortBy as keyof ModelOrder] ?? []
+    const rank = new Map(order.map((name, index) => [name, index]))
+    sorted.sort(
+      (a, b) =>
+        (rank.get(a.model_name) ?? order.length) -
+          (rank.get(b.model_name) ?? order.length) || compareModelNames(a, b)
+    )
+    return sorted
+  }
 
   const priceSort = PRICE_SORTS[sortBy as SortOption]
   if (priceSort) {
     // 取价要解析计费表达式，先每个模型算一次。
     const price = new Map(
-      sorted.map((m) => [m, getSortPrice(m, priceSort.kind)])
+      sorted.map((m) => [m, getSortPrice(m, priceSort.kind, selectedGroup)])
     )
     sorted.sort((a, b) => {
       const priceA = price.get(a)
@@ -215,9 +268,7 @@ export function sortModels(
   }
 
   if (sortBy === SORT_OPTIONS.NAME) {
-    sorted.sort((a, b) =>
-      (a.model_name || '').localeCompare(b.model_name || '')
-    )
+    sorted.sort(compareModelNames)
   }
 
   return sorted
@@ -237,6 +288,7 @@ export function filterAndSortModels(
     tag: string
     sortBy: string
     groupEndpointOverrides?: Record<string, PricingEndpointOverride>
+    modelOrder?: ModelOrder
   }
 ): PricingModel[] {
   let result = filterBySearch(models, filters.search)
@@ -250,7 +302,12 @@ export function filterAndSortModels(
     filters.groupEndpointOverrides
   )
   result = filterByTag(result, filters.tag)
-  result = sortModels(result, filters.sortBy)
+  result = sortModels(
+    result,
+    filters.sortBy,
+    filters.modelOrder,
+    filters.group === FILTER_ALL ? undefined : filters.group
+  )
 
   return result
 }

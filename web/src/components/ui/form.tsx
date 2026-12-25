@@ -101,18 +101,27 @@ function FormLabel({
   )
 }
 
-function FormControl({ ...props }: React.ComponentProps<typeof Slot>) {
+function FormControl({
+  describedBy,
+  ...props
+}: React.ComponentProps<typeof Slot> & {
+  /** 额外关联的提示元素 id（如密码强度），追加到 aria-describedby。 */
+  describedBy?: string
+}) {
   const { error, formItemId, formDescriptionId, formMessageId } = useFormField()
+  const ariaDescribedBy = [
+    formDescriptionId,
+    error ? formMessageId : undefined,
+    describedBy,
+  ]
+    .filter(Boolean)
+    .join(' ')
 
   return (
     <Slot
       data-slot='form-control'
       id={formItemId}
-      aria-describedby={
-        !error
-          ? `${formDescriptionId}`
-          : `${formDescriptionId} ${formMessageId}`
-      }
+      aria-describedby={ariaDescribedBy}
       aria-invalid={!!error}
       {...props}
     />

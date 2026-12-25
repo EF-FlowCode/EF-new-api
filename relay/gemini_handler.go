@@ -195,7 +195,7 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return openaiErr
 	}
 
-	if retryErr := service.StreamAbortRetryError(c, info); retryErr != nil {
+	if retryErr := finishRelayStream(c, info); retryErr != nil {
 		return retryErr
 	}
 

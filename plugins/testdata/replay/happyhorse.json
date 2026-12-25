@@ -1,0 +1,31 @@
+{
+  "cases": [
+    {
+      "name": "Text-to-video 720P default 5s, succeeded",
+      "model": "happyhorse-1.0-t2v",
+      "input": {"requestBody": {"model": "happyhorse-1.0-t2v", "prompt": "a cat"}},
+      "task": {"output": {"task_status": "SUCCEEDED", "video_url": "https://result.example/video.mp4"}, "usage": {"duration": 5, "input_video_duration": 0, "output_video_duration": 5, "video_count": 1, "SR": 720}}
+    },
+    {
+      "name": "Image-to-video 1080P 10s from metadata",
+      "model": "happyhorse-1.0-i2v",
+      "input": {"requestBody": {"model": "happyhorse-1.0-i2v", "prompt": "move", "seconds": 10, "input_reference": "https://example.com/image.png", "metadata": {"resolution": "1080P"}}},
+      "task": {"output": {"task_status": "RUNNING"}}
+    },
+    {
+      "name": "Size picks 480P and 9:16",
+      "model": "happyhorse-1.0-t2v",
+      "input": {"requestBody": {"model": "happyhorse-1.0-t2v", "prompt": "portrait", "size": "480x832", "duration": 3}}
+    },
+    {
+      "name": "Duration out of range is refused",
+      "model": "happyhorse-1.0-t2v",
+      "input": {"requestBody": {"model": "happyhorse-1.0-t2v", "prompt": "long", "duration": 30}}
+    },
+    {
+      "name": "Provider failure",
+      "model": "happyhorse-1.0-t2v",
+      "task": {"output": {"task_status": "FAILED", "code": "DataInspectionFailed", "message": "denied"}}
+    }
+  ]
+}

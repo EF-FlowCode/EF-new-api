@@ -166,12 +166,13 @@ export function getFlatTokenPriceEntries(
       (item) => item.key === variableKey
     )
     if (!variable?.field || !Number.isFinite(value)) return []
+    const { label, shortLabel } = variable
     return [
       {
         key: variable.key,
         field: variable.field,
-        label: variable.label,
-        shortLabel: variable.shortLabel,
+        label,
+        shortLabel,
         value,
         formatted: formatDynamicUnitPrice(value, options),
         variable,

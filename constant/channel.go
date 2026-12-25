@@ -59,6 +59,7 @@ const (
 
 	// ChannelTypeTaskPlugin matches upstream's dedicated task-plugin channel type.
 	ChannelTypeTaskPlugin = 61
+	ChannelTypeSub2API    = 59
 
 	// vLLM / SGLang use upstream's numbers. They are named channels backed by
 	// fixed Advanced Custom route presets (see model.AdvancedCustomPreset).
@@ -233,6 +234,7 @@ var ChannelTypeNames = map[int]string{
 	ChannelTypeSora:           "Sora",
 	ChannelTypeReplicate:      "Replicate",
 	ChannelTypeCodex:          "Codex",
+	ChannelTypeSub2API:        "Sub2API",
 	ChannelTypeVLLM:           "vLLM",
 	ChannelTypeSGLang:         "SGLang",
 	ChannelTypeAliHappyhorse:  "AliHappyhorse",
@@ -247,7 +249,7 @@ var ChannelTypeNames = map[int]string{
 // route is configured; vLLM and SGLang always carry a fixed route preset.
 func SupportsAdvancedCustomRoutes(channelType int) bool {
 	switch channelType {
-	case ChannelTypeCustom, ChannelTypeVLLM, ChannelTypeSGLang:
+	case ChannelTypeCustom, ChannelTypeSub2API, ChannelTypeVLLM, ChannelTypeSGLang:
 		return true
 	default:
 		return false

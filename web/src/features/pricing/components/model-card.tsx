@@ -38,7 +38,7 @@ import {
   formatAudioSecondPrice,
   getEffectivePricingGroup,
 } from '../lib/price'
-import { getTaskPriceRows } from '../lib/task-price'
+import { getTaskCardRows } from '../lib/task-price'
 import type { PricingEndpointOverride, PricingModel, TokenUnit } from '../types'
 import { ModelPerfBadge, type ModelPerfBadgeData } from './model-perf-badge'
 
@@ -164,7 +164,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
     ),
   })
   // eflow: task-plugin rule prices take precedence over the token fallback.
-  const taskPriceRows = getTaskPriceRows(props.model, {
+  const taskPriceRows = getTaskCardRows(props.model, {
     showRechargePrice,
     priceRate,
     usdExchangeRate,
@@ -181,7 +181,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         label: row.label,
         value: row.formatted,
         baseValue: undefined,
-        unit: row.unit === 'second' ? '/' + t('Second') : '',
+        unit: row.unit ? '/' + (row.unit === 'second' ? t('Second') : t('calls')) : '',
       }))
     : dynamicSummary
       ? dynamicSummary.entries.length > 0
@@ -428,7 +428,9 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
                       {row.tier.label || t('Default')}
                     </span>
                     <span className='text-muted-foreground truncate text-[10px]'>
-                      {condition || t('Default')}
+                      {dynamicSummary?.schedule
+                        ? t('Current')
+                        : condition || t('Default')}
                     </span>
                   </div>
                   <div className='grid grid-cols-2 gap-x-3 gap-y-1.5'>
@@ -512,16 +514,17 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
                 className='font-mono tabular-nums'
               >
                 {t('Current {{multiplier}}x', {
-                  multiplier: currentEffectiveMultiplier.toLocaleString(
-                    undefined,
-                    {
-                      maximumFractionDigits: 4,
-                    }
-                  ),
+                  multiplier: (dynamicSummary?.schedule
+                    ? currentTimeMultiplier
+                    : currentEffectiveMultiplier
+                  ).toLocaleString(undefined, {
+                    maximumFractionDigits: 4,
+                  }),
                 })}
               </Badge>
             </div>
             <p className='text-muted-foreground mt-0.5 truncate text-[10px]'>
+              {dynamicSummary?.schedule && t('Monday to Friday') + ' · '}
               {timePricing.periods.length > 0
                 ? timePricing.periods
                     .map(

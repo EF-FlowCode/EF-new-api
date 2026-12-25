@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { useSearch, useNavigate } from '@tanstack/react-router'
 import {
   flexRender,
   getCoreRowModel,
@@ -11,7 +11,7 @@ import { useMediaQuery } from '@/hooks'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
-import { useTableUrlState } from '@/hooks/use-table-url-state'
+import { useTableUrlState, type NavigateFn } from '@/hooks/use-table-url-state'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -35,6 +35,8 @@ import {
   MobileCardList,
   TableEmpty,
   TableSkeleton,
+  pinnedActionsCell,
+  pinnedActionsHead,
 } from '@/components/data-table'
 import { DataTablePagination } from '@/components/data-table/pagination'
 import { PageFooterPortal } from '@/components/layout'
@@ -49,7 +51,7 @@ import { UpdateConfigDialog } from './dialogs/update-config-dialog'
 import { ViewDetailsDialog } from './dialogs/view-details-dialog'
 import { ViewLogsDialog } from './dialogs/view-logs-dialog'
 
-const route = getRouteApi('/_authenticated/models/$section')
+// eflow: 宽松读取 search，兼容 /models/$section 与 /admin/models/deployments。
 
 export function DeploymentsTable() {
   const { t } = useTranslation()
@@ -66,8 +68,8 @@ export function DeploymentsTable() {
     onPaginationChange,
     ensurePageInRange,
   } = useTableUrlState({
-    search: route.useSearch(),
-    navigate: route.useNavigate(),
+    search: useSearch({ strict: false }),
+    navigate: useNavigate() as unknown as NavigateFn,
     pagination: {
       pageKey: 'dPage',
       pageSizeKey: 'dPageSize',
@@ -268,6 +270,7 @@ export function DeploymentsTable() {
                       <TableHead
                         key={header.id}
                         style={{ width: header.getSize() }}
+                        className={pinnedActionsHead(header.column.id)}
                       >
                         {header.isPlaceholder
                           ? null
@@ -298,7 +301,10 @@ export function DeploymentsTable() {
                   table.getRowModel().rows.map((row) => (
                     <TableRow key={row.id}>
                       {row.getVisibleCells().map((cell) => (
-                        <TableCell key={cell.id}>
+                        <TableCell
+                          key={cell.id}
+                          className={pinnedActionsCell(cell.column.id)}
+                        >
                           {flexRender(
                             cell.column.columnDef.cell,
                             cell.getContext()

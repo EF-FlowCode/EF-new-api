@@ -2,7 +2,6 @@ package controller
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -18,9 +17,9 @@ import (
 	"gorm.io/gorm"
 )
 
-// providerParams returns map with Provider key for i18n templates
+// providerParams returns the params of messages that name the OAuth provider.
 func providerParams(name string) map[string]any {
-	return map[string]any{"Provider": name}
+	return map[string]any{"provider": name}
 }
 
 // GenerateOAuthCode generates a state code for OAuth CSRF protection
@@ -102,15 +101,12 @@ func consumeOAuthState(c *gin.Context, session sessions.Session) bool {
 	if expected != "" {
 		session.Delete("oauth_state")
 		if err := session.Save(); err != nil {
-			common.ApiErrorI18n(c, i18n.MsgUserSessionSaveFailed)
+			common.ApiErrorT(c, "Failed to save session, please try again")
 			return false
 		}
 	}
 	if state == "" || expected == "" || state != expected {
-		c.JSON(http.StatusForbidden, gin.H{
-			"success": false,
-			"message": i18n.T(c, i18n.MsgOAuthStateInvalid),
-		})
+		common.ApiErrorStatus(c, http.StatusForbidden, common.NewMessage("State parameter is empty or mismatched"))
 		return false
 	}
 	return true
@@ -121,10 +117,7 @@ func HandleOAuth(c *gin.Context) {
 	providerName := c.Param("provider")
 	provider := oauth.GetProvider(providerName)
 	if provider == nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": i18n.T(c, i18n.MsgOAuthUnknownProvider),
-		})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Unknown OAuth provider"))
 		return
 	}
 
@@ -149,7 +142,7 @@ func HandleOAuth(c *gin.Context) {
 
 	// 3. Check if provider is enabled
 	if !provider.IsEnabled() {
-		common.ApiErrorI18n(c, i18n.MsgOAuthNotEnabled, providerParams(provider.GetName()))
+		common.ApiErrorT(c, "{{provider}} login and registration has not been enabled by administrator", providerParams(provider.GetName()))
 		return
 	}
 
@@ -183,7 +176,7 @@ func HandleOAuth(c *gin.Context) {
 	user, err := findOrCreateOAuthUser(c, provider, oauthUser, session)
 	if err != nil {
 		if errors.Is(err, model.ErrEmailAlreadyTaken) {
-			common.ApiErrorI18n(c, i18n.MsgUserEmailAlreadyTaken)
+			common.ApiErrorT(c, "Email address is already in use")
 			return
 		}
 		if handleInvitationCodeError(c, err) {
@@ -191,13 +184,13 @@ func HandleOAuth(c *gin.Context) {
 		}
 		switch err.(type) {
 		case *OAuthUserDeletedError:
-			common.ApiErrorI18n(c, i18n.MsgOAuthUserDeleted)
+			common.ApiErrorT(c, "User has been deleted")
 		case *OAuthLegacyBindingError:
-			common.ApiErrorI18n(c, i18n.MsgOAuthLegacyBindingRebind)
+			common.ApiErrorT(c, "This GitHub binding uses an outdated format. Sign in another way, then rebind GitHub in your profile settings")
 		case *OAuthRegistrationDisabledError:
-			common.ApiErrorI18n(c, i18n.MsgUserRegisterDisabled)
+			common.ApiErrorT(c, "New user registration has been disabled by administrator")
 		case *OAuthEmailAlreadyTakenError:
-			common.ApiErrorI18n(c, i18n.MsgUserEmailAlreadyTaken)
+			common.ApiErrorT(c, "Email address is already in use")
 		case *oauth.TrustLevelError:
 			handleOAuthError(c, err)
 		default:
@@ -213,7 +206,7 @@ func HandleOAuth(c *gin.Context) {
 	// 8. Check user status
 	if user.Status != common.UserStatusEnabled {
 		_ = session.Save()
-		common.ApiErrorI18n(c, i18n.MsgOAuthUserBanned)
+		common.ApiErrorT(c, "User has been banned")
 		return
 	}
 
@@ -224,7 +217,7 @@ func HandleOAuth(c *gin.Context) {
 // handleOAuthBind handles binding OAuth account to existing user
 func handleOAuthBind(c *gin.Context, provider oauth.Provider) {
 	if !provider.IsEnabled() {
-		common.ApiErrorI18n(c, i18n.MsgOAuthNotEnabled, providerParams(provider.GetName()))
+		common.ApiErrorT(c, "{{provider}} login and registration has not been enabled by administrator", providerParams(provider.GetName()))
 		return
 	}
 
@@ -245,13 +238,13 @@ func handleOAuthBind(c *gin.Context, provider oauth.Provider) {
 
 	// Check if this OAuth account is already bound (check both new ID and legacy ID)
 	if provider.IsUserIDTaken(oauthUser.ProviderUserID) {
-		common.ApiErrorI18n(c, i18n.MsgOAuthAlreadyBound, providerParams(provider.GetName()))
+		common.ApiErrorT(c, "This {{provider}} account has already been bound", providerParams(provider.GetName()))
 		return
 	}
 	// Also check legacy ID to prevent duplicate bindings during migration period
 	if legacyID, ok := oauthUser.Extra["legacy_id"].(string); ok && legacyID != "" {
 		if provider.IsUserIDTaken(legacyID) {
-			common.ApiErrorI18n(c, i18n.MsgOAuthAlreadyBound, providerParams(provider.GetName()))
+			common.ApiErrorT(c, "This {{provider}} account has already been bound", providerParams(provider.GetName()))
 			return
 		}
 	}
@@ -260,7 +253,7 @@ func handleOAuthBind(c *gin.Context, provider oauth.Provider) {
 	session := sessions.Default(c)
 	userId, ok := session.Get("id").(int)
 	if !ok {
-		common.ApiErrorI18n(c, i18n.MsgAuthNotLoggedIn)
+		common.ApiErrorT(c, "Unauthorized, not logged in and no access token provided")
 		return
 	}
 
@@ -282,7 +275,8 @@ func handleOAuthBind(c *gin.Context, provider oauth.Provider) {
 	}
 
 	recordUserSecurityAudit(c, userId, "user.binding_bind", map[string]any{"provider": provider.GetName()})
-	common.ApiSuccessI18n(c, i18n.MsgOAuthBindSuccess, gin.H{
+	notifySecurityChange(c, userId, securityEvent{key: i18n.MsgEmailSecurityLoginLinked, provider: provider.GetName()})
+	common.ApiSuccessT(c, "Binding successful", gin.H{
 		"action": "bind",
 	})
 }
@@ -311,7 +305,7 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 	// 也不新建账号，请用户用其他方式登录后重新绑定 GitHub。
 	if legacyID, ok := oauthUser.Extra["legacy_id"].(string); ok && legacyID != "" {
 		if provider.IsUserIDTaken(legacyID) {
-			common.SysLog(fmt.Sprintf("[OAuth] Rejected GitHub login matching a legacy username binding, github_id=%s",
+			common.SysLog(common.LogText("[OAuth] Rejected GitHub login matching a legacy username binding, github_id=%s",
 				oauthUser.ProviderUserID))
 			return nil, &OAuthLegacyBindingError{}
 		}
@@ -495,19 +489,15 @@ func (e *OAuthEmailAlreadyTakenError) Error() string {
 	return "email is already in use"
 }
 
-// handleOAuthError handles OAuth errors and returns translated message
+// handleOAuthError handles OAuth errors and returns a web console message
 func handleOAuthError(c *gin.Context, err error) {
 	switch e := err.(type) {
 	case *oauth.OAuthError:
-		if e.Params != nil {
-			common.ApiErrorI18n(c, e.MsgKey, e.Params)
-		} else {
-			common.ApiErrorI18n(c, e.MsgKey)
-		}
+		common.ApiError(c, e.Message)
 	case *oauth.AccessDeniedError:
 		common.ApiErrorMsg(c, e.Message)
 	case *oauth.TrustLevelError:
-		common.ApiErrorI18n(c, i18n.MsgOAuthTrustLevelLow)
+		common.ApiErrorT(c, "Linux DO trust level does not meet the minimum required by administrator")
 	default:
 		common.ApiError(c, err)
 	}
@@ -518,16 +508,16 @@ func handleOAuthError(c *gin.Context, err error) {
 func authorizeOAuthBind(c *gin.Context, session sessions.Session, providerName string) bool {
 	userID, ok := session.Get("id").(int)
 	if !ok || userID <= 0 {
-		common.ApiErrorI18n(c, i18n.MsgAuthNotLoggedIn)
+		common.ApiErrorT(c, "Unauthorized, not logged in and no access token provided")
 		return false
 	}
 	user, err := model.GetUserById(userID, false)
 	if err != nil || user.Status != common.UserStatusEnabled {
-		common.ApiErrorI18n(c, i18n.MsgAuthNotLoggedIn)
+		common.ApiErrorT(c, "Unauthorized, not logged in and no access token provided")
 		return false
 	}
 	if providerName == "" || oauth.GetProvider(providerName) == nil {
-		common.ApiErrorI18n(c, i18n.MsgOAuthUnknownProvider)
+		common.ApiErrorT(c, "Unknown OAuth provider")
 		return false
 	}
 	c.Set("id", user.Id)

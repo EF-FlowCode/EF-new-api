@@ -20,7 +20,8 @@ export const PLAYGROUND_PARAMETER_CONTROLS = [
     labelKey: 'Temperature',
     descriptionKey: 'Controls randomness and creativity',
     valueType: 'slider',
-    min: 0.1,
+    // 允许 0：确定性输出常用 temperature=0
+    min: 0,
     max: 1,
     step: 0.1,
   },
@@ -73,6 +74,14 @@ export const PLAYGROUND_PARAMETER_CONTROLS = [
 
 export const PLAYGROUND_PARAMETER_PANEL_SCROLL_CLASS =
   'max-h-[min(28rem,calc(100vh-10rem))] overflow-y-auto pr-1'
+
+export function getEnabledParameterCount(
+  parameterEnabled: ParameterEnabled
+): number {
+  return PLAYGROUND_PARAMETER_CONTROLS.filter(
+    (control) => parameterEnabled[control.key]
+  ).length
+}
 
 export function normalizeParameterNumberValue(
   key: PlaygroundParameterKey,

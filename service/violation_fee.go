@@ -9,6 +9,7 @@ import (
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/logger"
 	"eflow.local/new-api/model"
+	"eflow.local/new-api/pkg/billingbreakdown"
 	relaycommon "eflow.local/new-api/relay/common"
 	"eflow.local/new-api/setting/model_setting"
 	"eflow.local/new-api/types"
@@ -164,6 +165,14 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 		"upstream_error_code":  fmt.Sprintf("%v", oai.Code),
 		"violation_fee_marker": CSAMViolationMarker,
 	}
+	// eflow: 计费明细：违规扣费金额 × 分组倍率（即 calcViolationFeeQuota 的计算）。
+	feeBreakdown := &billingbreakdown.Breakdown{
+		Mode:           billingbreakdown.ModeViolationFee,
+		Items:          []billingbreakdown.Item{billingbreakdown.CountItem("violation_fee", "Violation fee", billingbreakdown.UnitCalls, 1, settings.ViolationDeductionAmount, 1)},
+		GroupRatio:     groupRatio,
+		UserGroupRatio: relayInfo.PriceData.GroupRatioInfo.HasSpecialRatio,
+	}
+	billingbreakdown.Attach(other, feeBreakdown.Finish(feeQuota, common.GetQuotaPerUnit()))
 
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:      relayInfo.ChannelId,
@@ -171,6 +180,7 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 		TokenName:      tokenName,
 		Quota:          feeQuota,
 		Content:        "Violation fee charged",
+		ContentParts:   []*common.Message{common.NewMessage("Violation fee charged")},
 		TokenId:        relayInfo.TokenId,
 		UseTimeSeconds: int(useTimeSeconds),
 		IsStream:       relayInfo.IsStream,

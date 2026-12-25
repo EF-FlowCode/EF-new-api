@@ -53,7 +53,7 @@ func OpenaiTTSHandler(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 			if err := helper.StringData(c, data); err != nil {
 				sr.Error(err)
 			}
-		})
+		}, helper.WithFirstResponsePredicate(helper.HasSpeechStreamOutput))
 	} else {
 		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 		// 读取响应体到缓冲区

@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"strconv"
 	"testing"
 
 	"eflow.local/new-api/common"
@@ -314,4 +315,55 @@ func TestResetUserPasswordByEmailRequiresSingleActiveMatch(t *testing.T) {
 
 	err = ResetUserPasswordByEmail("missing@example.com", "NewPassword123")
 	require.True(t, errors.Is(err, ErrEmailNotFound))
+}
+
+// 生产 users.email 是 utf8mb4_general_ci（不区分重音），按邮箱找账号必须在 Go 里精确比对，
+// 否则 vìctim@ / café@ 这类相似地址会被数据库判为相等，进而接管别人的账号。
+func TestExactAccountEmailLookupIgnoresAccentInsensitiveCollation(t *testing.T) {
+	setupUserUpdateTestState(t)
+	require.NoError(t, DB.Exec("ALTER TABLE users MODIFY email varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci").Error)
+
+	password := "LookupPass123"
+	hash, err := common.Password2Hash(password)
+	require.NoError(t, err)
+
+	// 只有一个真实账号时，相似地址在 SQL 层能命中它，Go 层必须拒绝。
+	require.NoError(t, DB.Create(&User{Username: "victim", Password: hash, Email: "victim@example.test",
+		AffCode: "exact0", Status: common.UserStatusEnabled}).Error)
+	var collated int64
+	require.NoError(t, DB.Model(&User{}).Where("LOWER(email) = ?", "vìctim@example.test").Count(&collated).Error)
+	require.EqualValues(t, 1, collated, "测试库排序规则应把相似地址视为相等，才能复现问题")
+	_, err = GetUniqueUserByEmail("vìctim@example.test")
+	require.ErrorIs(t, err, ErrEmailNotFound)
+	require.ErrorIs(t, ResetUserPasswordByEmail("vìctim@example.test", "NewPassword123"), ErrEmailNotFound)
+	login := User{Username: "vìctim@example.test", Password: password}
+	require.ErrorIs(t, login.ValidateAndFill(), ErrInvalidCredentials)
+
+	// 两个相似地址不能被当成重复，也不能挤掉后来真正精确匹配的那一行（原来的 LIMIT 2 会）。
+	const domain = "@example.test"
+	for i, local := range []string{"café", "cafè"} {
+		require.NoError(t, DB.Create(&User{Username: "lookalike" + strconv.Itoa(i), Email: local + domain,
+			AffCode: "exact" + strconv.Itoa(i+1), Status: common.UserStatusEnabled}).Error)
+	}
+	lookup := User{Email: "cafe" + domain}
+	require.ErrorIs(t, lookup.FillUserByEmail(), ErrEmailNotFound)
+
+	member := User{Username: "member", Password: hash, Email: "cafe" + domain, AffCode: "exact3", Status: common.UserStatusEnabled}
+	require.NoError(t, DB.Create(&member).Error)
+	lookup = User{Email: "cafe" + domain}
+	require.NoError(t, lookup.FillUserByEmail())
+	assert.Equal(t, member.Id, lookup.Id)
+	for _, identifier := range []string{"member", "CAFE" + domain} {
+		login := User{Username: identifier, Password: password}
+		require.NoError(t, login.ValidateAndFill())
+		assert.Equal(t, member.Id, login.Id)
+	}
+
+	// 规范化后真正重复的邮箱：查找报不唯一，邮箱登录按凭据无效处理。
+	require.NoError(t, DB.Create(&User{Username: "member-dupe", Email: "Cafe" + domain, AffCode: "exact4",
+		Status: common.UserStatusEnabled}).Error)
+	lookup = User{Email: "cafe" + domain}
+	require.ErrorIs(t, lookup.FillUserByEmail(), ErrEmailAmbiguous)
+	login = User{Username: "cafe" + domain, Password: password}
+	require.ErrorIs(t, login.ValidateAndFill(), ErrInvalidCredentials)
 }

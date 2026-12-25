@@ -1,124 +1,133 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useState } from 'react'
+import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { TFunction } from 'i18next'
 import { Plus, RefreshCw, Settings2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { getRequestErrorMessage } from '@/lib/api'
-import { formatLocalCurrencyAmount } from '@/lib/currency'
+import { translateServerText } from '@/lib/server-error-message'
+import { cn } from '@/lib/utils'
 import { useIsStaff } from '@/hooks/use-admin'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Skeleton } from '@/components/ui/skeleton'
+import { EditorSheet } from '@/components/editor-sheet'
+import { SectionPageLayout } from '@/components/layout'
+import { StatGroup, type StatItem } from '@/components/stat-group'
+import { formatPaymentAmount, paymentStat } from '@/features/topup-history/lib'
 import {
   fetchMyInvitationCodeQuota,
-  fetchMyInvitationCodes,
   generateMyInvitationCode,
+  type GenerateMyInvitationCodePayload,
 } from './api'
 import { MyCodesList } from './components/my-codes-list'
-import type { InvitationCode, MyInvitationCodeQuota } from './types'
+import { MY_INVITATION_CODES_QUERY_KEY } from './lib'
+import type { MyInvitationCodeQuota } from './types'
 
-// 把"无限"配额显示成 ∞，其它正常数字。
-const renderUnlimitedOr = (n: number) => (n < 0 ? '∞' : String(n))
+/** 距离某个时刻还有多久：一天以内按小时，其余按天；已过去或没有时返回 null */
+function formatTimeUntil(unixSec: number, t: TFunction): string | null {
+  const diffMs = unixSec * 1000 - Date.now()
+  if (!unixSec || diffMs <= 0) return null
+  const days = Math.ceil(diffMs / 86_400_000)
+  return days <= 1
+    ? t('{{count}} hours', { count: Math.ceil(diffMs / 3_600_000) })
+    : t('{{count}} days', { count: days })
+}
 
-// "近 30 天还剩 X 天释放" 的相对描述。
-const formatRelativeDays = (sec: number): string | null => {
-  if (!sec) return null
-  const nowMs = Date.now()
-  const targetMs = sec * 1000
-  const diffMs = targetMs - nowMs
-  if (diffMs <= 0) return null
-  const days = Math.ceil(diffMs / 86400_000)
-  if (days <= 1) {
-    const hours = Math.max(1, Math.ceil(diffMs / 3_600_000))
-    return `${hours}h`
+/** 只列出设了限制的项；都没限制时返回空数组，不显示统计卡 */
+function quotaItems(
+  quota: MyInvitationCodeQuota,
+  t: TFunction,
+  locale: string
+): StatItem[] {
+  const items: StatItem[] = []
+  if (quota.limit >= 0) {
+    items.push({
+      key: 'lifetime',
+      label: t('Lifetime quota'),
+      value: { text: `${quota.used} / ${quota.limit}` },
+      hint: t('Remaining: {{n}}', { n: quota.remaining }),
+    })
   }
-  return `${days}d`
+  if (quota.monthly_limit > 0) {
+    const resetIn = formatTimeUntil(quota.monthly_next_reset_at, t)
+    items.push({
+      key: 'monthly',
+      label: t('Rolling 30-day quota'),
+      value: { text: `${quota.monthly_used} / ${quota.monthly_limit}` },
+      hint: resetIn
+        ? t('Next slot in {{when}}', { when: resetIn })
+        : t('Remaining: {{n}}', { n: quota.monthly_remaining }),
+    })
+  }
+  if (quota.min_account_age_days > 0) {
+    items.push({
+      key: 'age',
+      label: t('Account age'),
+      value: { text: t('{{count}} days', { count: quota.account_age_days }) },
+      hint:
+        quota.account_age_days >= quota.min_account_age_days
+          ? t('Threshold reached')
+          : t('Min required: {{n}}d', { n: quota.min_account_age_days }),
+    })
+  }
+  if (quota.min_topup_money > 0) {
+    // 累计充值是各订单的实付金额（人民币），与充值账单同一口径
+    items.push({
+      key: 'topup',
+      label: t('Cumulative top-up'),
+      value: paymentStat(quota.user_topup_money, locale),
+      hint:
+        quota.user_topup_money >= quota.min_topup_money
+          ? t('Threshold reached')
+          : t('Required: {{amount}}', {
+              amount: formatPaymentAmount(quota.min_topup_money),
+            }),
+    })
+  }
+  return items
 }
 
 export function MyInvitationCodes() {
-  const { t } = useTranslation()
-  // hook 内部已经 toast，无需再手动 toast.success / error
+  const { t, i18n } = useTranslation()
+  const queryClient = useQueryClient()
   const { copyToClipboard } = useCopyToClipboard()
-  // eflow: 客服 (role>=5) / admin 解锁批量 + 自定义参数的折叠表单。
+  // eflow: 客服 (role>=5) / admin 可以批量生成、自定义参数。
   const isStaff = useIsStaff()
-  const [codes, setCodes] = useState<InvitationCode[]>([])
-  const [quota, setQuota] = useState<MyInvitationCodeQuota | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [customizeOpen, setCustomizeOpen] = useState(false)
   const [generating, setGenerating] = useState(false)
-  // staff 折叠表单状态——默认收起、空值代表"按全局策略"
-  const [staffFormOpen, setStaffFormOpen] = useState(false)
-  const [staffCount, setStaffCount] = useState<string>('1')
-  const [staffMaxUses, setStaffMaxUses] = useState<string>('') // '' = 默认策略
-  const [staffValidDays, setStaffValidDays] = useState<string>('') // '' = 默认策略；'0' = 永久
+  const refreshing =
+    useIsFetching({ queryKey: MY_INVITATION_CODES_QUERY_KEY }) > 0
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const [list, q] = await Promise.all([
-        fetchMyInvitationCodes(),
-        fetchMyInvitationCodeQuota(),
-      ])
-      setCodes(list)
-      setQuota(q)
-    } catch (e) {
-      toast.error(
-        getRequestErrorMessage(e, t('Failed to load invitation codes'))
-      )
-    } finally {
-      setLoading(false)
-    }
-  }, [t])
+  const quotaQuery = useQuery({
+    queryKey: [...MY_INVITATION_CODES_QUERY_KEY, 'quota'],
+    queryFn: ({ signal }) => fetchMyInvitationCodeQuota(signal),
+    retry: false,
+    meta: { handlesServerError: true },
+  })
+  const quota = quotaQuery.data
+  const items = quota ? quotaItems(quota, t, i18n.language) : []
 
-  useEffect(() => {
-    void load()
-  }, [load])
+  // 列表和额度一起刷新
+  const refresh = () =>
+    queryClient.invalidateQueries({ queryKey: MY_INVITATION_CODES_QUERY_KEY })
 
-  const onGenerate = async () => {
-    if (!quota?.can_generate) return
+  const generate = async (payload?: GenerateMyInvitationCodePayload) => {
+    if (!quota?.can_generate || generating) return
     setGenerating(true)
     try {
-      // staff 折叠态展开且有参数时按自定义生成；否则普通单条路径。
-      let payload: Parameters<typeof generateMyInvitationCode>[0] | undefined
-      if (isStaff && staffFormOpen) {
-        const count = Math.max(1, Math.min(100, Number(staffCount) || 1))
-        const p: NonNullable<typeof payload> = { count }
-        if (staffMaxUses.trim() !== '') {
-          const n = Number(staffMaxUses)
-          if (!Number.isFinite(n) || n < 0) {
-            toast.error(t('Max uses must be ≥ 0 (0 = unlimited)'))
-            setGenerating(false)
-            return
-          }
-          p.max_uses = Math.floor(n)
-        }
-        if (staffValidDays.trim() !== '') {
-          const d = Number(staffValidDays)
-          if (!Number.isFinite(d) || d < 0) {
-            toast.error(t('Valid days must be ≥ 0 (0 = permanent)'))
-            setGenerating(false)
-            return
-          }
-          p.expired_time =
-            d === 0 ? 0 : Math.floor(Date.now() / 1000) + Math.floor(d) * 86400
-        }
-        payload = p
-      }
       const result = await generateMyInvitationCode(payload)
-      const arr = Array.isArray(result) ? result : [result]
+      const codes = Array.isArray(result) ? result : [result]
       toast.success(
-        arr.length === 1
+        codes.length === 1
           ? t('Invitation code generated')
-          : t('{{n}} invitation codes generated', { n: arr.length })
+          : t('{{n}} invitation codes generated', { n: codes.length })
       )
-      // 复用列表刷新代替手工 prepend，配额信息同步刷新（monthly_used + 1 等）。
-      await load()
-      // 单条仍按旧行为复制到剪贴板；批量复制换行拼接整段。
-      if (arr.length === 1) {
-        void copyToClipboard(arr[0].code)
-      } else {
-        void copyToClipboard(arr.map((c) => c.code).join('\n'))
-      }
+      setCustomizeOpen(false)
+      // 生成后直接复制；多个时每行一个
+      void copyToClipboard(codes.map((c) => c.code).join('\n'))
+      await refresh()
     } catch (e) {
       toast.error(getRequestErrorMessage(e, t('Operation failed')))
     } finally {
@@ -126,263 +135,195 @@ export function MyInvitationCodes() {
     }
   }
 
-  const onCopy = (text: string) => {
-    void copyToClipboard(text)
-  }
-
-  const onCopyLink = (code: string) => {
-    const url = `${window.location.origin}/register?invitation_code=${encodeURIComponent(code)}`
-    onCopy(url)
-  }
-
-  const renderQuotaCard = () => {
-    if (!quota) return null
-    const lifetimeLine =
-      quota.limit < 0
-        ? t('Unlimited')
-        : t('{{used}} / {{limit}}', {
-            used: quota.used,
-            limit: quota.limit,
-          })
-    const monthlyEnabled = quota.monthly_limit > 0
-    const monthlyLine = monthlyEnabled
-      ? t('{{used}} / {{limit}}', {
-          used: quota.monthly_used,
-          limit: quota.monthly_limit,
-        })
-      : t('Unlimited')
-    const resetIn = monthlyEnabled
-      ? formatRelativeDays(quota.monthly_next_reset_at)
-      : null
-    const topupGateEnabled = quota.min_topup_money > 0
-    // min>0 时算进度百分比，>=100% 即已解锁；min=0 时整个 block 不渲染。
-    const topupPct = topupGateEnabled
-      ? Math.min(100, (quota.user_topup_money / quota.min_topup_money) * 100)
-      : 0
-    const topupMet =
-      topupGateEnabled && quota.user_topup_money >= quota.min_topup_money
-
-    return (
-      <div className='space-y-3'>
-        <div className='bg-card grid gap-3 rounded-xl border p-4 sm:grid-cols-3 sm:p-5'>
-          <div className='space-y-1'>
-            <div className='text-muted-foreground text-xs tracking-wide uppercase'>
-              {t('Lifetime quota')}
-            </div>
-            <div className='text-2xl font-semibold tabular-nums'>
-              {lifetimeLine}
-            </div>
-            <div className='text-muted-foreground text-xs'>
-              {t('Remaining: {{n}}', {
-                n: renderUnlimitedOr(quota.remaining),
-              })}
-            </div>
-          </div>
-          <div className='space-y-1'>
-            <div className='text-muted-foreground text-xs tracking-wide uppercase'>
-              {t('Rolling 30-day quota')}
-            </div>
-            <div className='text-2xl font-semibold tabular-nums'>
-              {monthlyLine}
-            </div>
-            <div className='text-muted-foreground text-xs'>
-              {monthlyEnabled
-                ? resetIn
-                  ? t('Next slot in {{when}}', { when: resetIn })
-                  : t('Window not yet triggered')
-                : t('Not limited')}
-            </div>
-          </div>
-          <div className='space-y-1'>
-            <div className='text-muted-foreground text-xs tracking-wide uppercase'>
-              {t('Account age')}
-            </div>
-            <div className='text-2xl font-semibold tabular-nums'>
-              {quota.account_age_days}d
-            </div>
-            <div className='text-muted-foreground text-xs'>
-              {t('Min required: {{n}}d', { n: quota.min_account_age_days })}
-            </div>
-          </div>
-        </div>
-
-        {topupGateEnabled ? (
-          <div className='bg-card flex flex-col gap-2 rounded-xl border p-4 sm:p-5'>
-            <div className='flex items-center justify-between gap-3'>
-              <div className='space-y-0.5'>
-                <div className='text-muted-foreground text-xs tracking-wide uppercase'>
-                  {t('Cumulative top-up')}
-                </div>
-                <div className='text-base font-semibold tabular-nums'>
-                  {t('{{used}} / {{limit}}', {
-                    used: formatLocalCurrencyAmount(quota.user_topup_money),
-                    limit: formatLocalCurrencyAmount(quota.min_topup_money),
-                  })}
-                </div>
-              </div>
-              <div
-                className={
-                  topupMet
-                    ? 'text-xs font-medium text-emerald-600'
-                    : 'text-muted-foreground text-xs'
-                }
-              >
-                {topupMet
-                  ? t('Threshold reached')
-                  : t('{{pct}}% to unlock', { pct: topupPct.toFixed(0) })}
-              </div>
-            </div>
-            <div className='bg-muted h-1.5 w-full overflow-hidden rounded-full'>
-              <div
-                className={
-                  topupMet ? 'h-full bg-emerald-500' : 'bg-primary h-full'
-                }
-                style={{ width: `${topupPct}%` }}
-              />
-            </div>
-          </div>
-        ) : null}
-      </div>
-    )
-  }
-
-  const generateDisabled = !quota?.can_generate || generating
-  const generateReason = quota?.can_generate ? null : quota?.reason
-
   return (
-    <div className='px-4 py-6 sm:px-8'>
-      <div className='mx-auto w-full max-w-[1440px] space-y-5'>
-        <div className='flex flex-col gap-1'>
-          <h1 className='text-xl font-semibold tracking-tight'>
-            {t('My invitation codes')}
-          </h1>
-          <p className='text-muted-foreground text-sm'>
-            {t(
-              'Generate your own invitation codes to invite new users, and view existing ones.'
-            )}
-          </p>
-        </div>
-
-        {loading && !quota ? (
-          <Skeleton className='h-28 w-full rounded-xl' />
-        ) : (
-          renderQuotaCard()
-        )}
-
-        <div className='bg-card flex flex-wrap items-center gap-2 rounded-xl border p-3'>
+    <>
+      <SectionPageLayout>
+        <SectionPageLayout.Title>
+          {t('My invitation codes')}
+        </SectionPageLayout.Title>
+        <SectionPageLayout.Actions>
           <Button
             type='button'
-            onClick={() => void onGenerate()}
-            disabled={generateDisabled}
+            variant='outline'
+            size='sm'
+            disabled={refreshing}
+            onClick={() => void refresh()}
           >
-            {generating ? (
-              <RefreshCw className='mr-1.5 h-3.5 w-3.5 animate-spin' />
-            ) : (
-              <Plus className='mr-1.5 h-3.5 w-3.5' />
-            )}
-            {isStaff && staffFormOpen
-              ? t('Generate {{n}} code(s)', {
-                  n: Math.max(1, Math.min(100, Number(staffCount) || 1)),
-                })
-              : t('Generate a new code')}
+            <RefreshCw
+              className={cn('size-3.5', refreshing && 'animate-spin')}
+            />
+            {t('Refresh')}
           </Button>
-          {/* eflow: 仅 staff 见的"自定义"开关 */}
-          {isStaff ? (
+          {isStaff && (
             <Button
               type='button'
-              variant={staffFormOpen ? 'secondary' : 'ghost'}
+              variant='outline'
               size='sm'
-              onClick={() => setStaffFormOpen((v) => !v)}
+              disabled={!quota?.can_generate || generating}
+              onClick={() => setCustomizeOpen(true)}
             >
-              <Settings2 className='mr-1.5 h-3.5 w-3.5' />
+              <Settings2 className='size-3.5' />
               {t('Customize')}
             </Button>
-          ) : null}
-          {generateReason ? (
-            <span className='text-muted-foreground text-xs'>
-              {generateReason}
-            </span>
-          ) : null}
-          <div className='ml-auto'>
-            <Button
-              type='button'
-              variant='ghost'
-              size='sm'
-              onClick={() => void load()}
-              disabled={loading}
-            >
-              <RefreshCw className='mr-1.5 h-3.5 w-3.5' />
-              {t('Refresh')}
-            </Button>
+          )}
+          <Button
+            type='button'
+            size='sm'
+            disabled={!quota?.can_generate || generating}
+            onClick={() => void generate()}
+          >
+            <Plus className='size-3.5' />
+            {t('Generate a new code')}
+          </Button>
+        </SectionPageLayout.Actions>
+        <SectionPageLayout.Content>
+          <div className='space-y-4'>
+            {(quotaQuery.isError || items.length > 0) && (
+              <StatGroup
+                aria-label={t('Quota')}
+                items={items}
+                error={quotaQuery.isError}
+                errorMessage={t('Failed to load invitation code quota')}
+                onRetry={() => void quotaQuery.refetch()}
+                retrying={quotaQuery.isFetching}
+              />
+            )}
+            {quota && !quota.can_generate && quota.reason && (
+              <p className='bg-muted/40 text-muted-foreground rounded-lg border px-4 py-2.5 text-sm'>
+                {translateServerText(t, quota.reason)}
+              </p>
+            )}
+            <MyCodesList />
           </div>
-        </div>
+        </SectionPageLayout.Content>
+      </SectionPageLayout>
 
-        {/* eflow: staff 折叠表单——展开时显示三个参数；空值=按全局策略。
-            count 1-100；max_uses 0=无限次；valid_days 0=永久、空=策略默认。 */}
-        {isStaff && staffFormOpen ? (
-          <div className='bg-card grid gap-3 rounded-xl border p-4 sm:grid-cols-3 sm:p-5'>
-            <div className='space-y-1.5'>
-              <Label htmlFor='staff-ic-count' className='text-xs'>
-                {t('Count')}
-                <span className='text-muted-foreground ms-1'>(1-100)</span>
-              </Label>
-              <Input
-                id='staff-ic-count'
-                type='number'
-                inputMode='numeric'
-                min={1}
-                max={100}
-                value={staffCount}
-                onChange={(e) => setStaffCount(e.target.value)}
-                disabled={generating}
-              />
-            </div>
-            <div className='space-y-1.5'>
-              <Label htmlFor='staff-ic-max-uses' className='text-xs'>
-                {t('Max uses per code')}
-                <span className='text-muted-foreground ms-1'>
-                  ({t('0 = unlimited, blank = default')})
-                </span>
-              </Label>
-              <Input
-                id='staff-ic-max-uses'
-                type='number'
-                inputMode='numeric'
-                min={0}
-                placeholder={String(quota?.default_code_max_uses ?? '')}
-                value={staffMaxUses}
-                onChange={(e) => setStaffMaxUses(e.target.value)}
-                disabled={generating}
-              />
-            </div>
-            <div className='space-y-1.5'>
-              <Label htmlFor='staff-ic-valid-days' className='text-xs'>
-                {t('Valid days')}
-                <span className='text-muted-foreground ms-1'>
-                  ({t('0 = permanent, blank = default')})
-                </span>
-              </Label>
-              <Input
-                id='staff-ic-valid-days'
-                type='number'
-                inputMode='numeric'
-                min={0}
-                placeholder={String(quota?.default_code_valid_days ?? '')}
-                value={staffValidDays}
-                onChange={(e) => setStaffValidDays(e.target.value)}
-                disabled={generating}
-              />
-            </div>
-          </div>
-        ) : null}
-
-        <MyCodesList
-          codes={codes}
-          loading={loading}
-          onCopy={onCopy}
-          onCopyLink={onCopyLink}
+      {isStaff && quota && (
+        <CustomizeSheet
+          open={customizeOpen}
+          onOpenChange={setCustomizeOpen}
+          quota={quota}
+          generating={generating}
+          onGenerate={(payload) => void generate(payload)}
         />
+      )}
+    </>
+  )
+}
+
+type CustomizeSheetProps = {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  quota: MyInvitationCodeQuota
+  generating: boolean
+  onGenerate: (payload: GenerateMyInvitationCodePayload) => void
+}
+
+/** 批量 / 自定义生成。次数和天数留空按全局策略；次数 0 = 不限，天数 0 = 永久 */
+function CustomizeSheet(props: CustomizeSheetProps) {
+  const { open, onOpenChange, quota, generating, onGenerate } = props
+  const { t } = useTranslation()
+  const [count, setCount] = useState('1')
+  const [maxUses, setMaxUses] = useState('')
+  const [validDays, setValidDays] = useState('')
+  const total = Math.max(1, Math.min(100, Math.floor(Number(count)) || 1))
+
+  const submit = () => {
+    const payload: GenerateMyInvitationCodePayload = { count: total }
+    if (maxUses.trim() !== '') {
+      const uses = Number(maxUses)
+      if (!Number.isFinite(uses) || uses < 0) {
+        toast.error(t('Max uses must be ≥ 0 (0 = unlimited)'))
+        return
+      }
+      payload.max_uses = Math.floor(uses)
+    }
+    if (validDays.trim() !== '') {
+      const days = Number(validDays)
+      if (!Number.isFinite(days) || days < 0) {
+        toast.error(t('Valid days must be ≥ 0 (0 = permanent)'))
+        return
+      }
+      payload.expired_time =
+        days === 0
+          ? 0
+          : Math.floor(Date.now() / 1000) + Math.floor(days) * 86400
+    }
+    onGenerate(payload)
+  }
+
+  const fields = [
+    {
+      id: 'staff-ic-count',
+      label: t('Quantity'),
+      hint: '1-100',
+      min: 1,
+      max: 100,
+      value: count,
+      onChange: setCount,
+    },
+    {
+      id: 'staff-ic-max-uses',
+      label: t('Max uses per code'),
+      hint: t('0 = unlimited, blank = default'),
+      min: 0,
+      placeholder: String(quota.default_code_max_uses),
+      value: maxUses,
+      onChange: setMaxUses,
+    },
+    {
+      id: 'staff-ic-valid-days',
+      label: t('Valid days'),
+      hint: t('0 = permanent, blank = default'),
+      min: 0,
+      placeholder: String(quota.default_code_valid_days),
+      value: validDays,
+      onChange: setValidDays,
+    },
+  ]
+
+  return (
+    <EditorSheet
+      open={open}
+      onOpenChange={(next) => {
+        if (!generating) onOpenChange(next)
+      }}
+      width='narrow'
+      title={t('Customize')}
+      footer={
+        <>
+          <Button
+            variant='outline'
+            disabled={generating}
+            onClick={() => onOpenChange(false)}
+          >
+            {t('Cancel')}
+          </Button>
+          <Button disabled={generating} onClick={submit}>
+            {t('Generate {{n}} code(s)', { n: total })}
+          </Button>
+        </>
+      }
+    >
+      <div className='space-y-4'>
+        {fields.map((field) => (
+          <div key={field.id} className='space-y-1.5'>
+            <Label htmlFor={field.id}>{field.label}</Label>
+            <Input
+              id={field.id}
+              type='number'
+              inputMode='numeric'
+              min={field.min}
+              max={field.max}
+              placeholder={field.placeholder}
+              value={field.value}
+              disabled={generating}
+              onChange={(e) => field.onChange(e.target.value)}
+            />
+            <p className='text-muted-foreground text-xs'>{field.hint}</p>
+          </div>
+        ))}
       </div>
-    </div>
+    </EditorSheet>
   )
 }

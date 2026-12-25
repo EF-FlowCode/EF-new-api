@@ -14,6 +14,7 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
+	"eflow.local/new-api/i18n"
 	"eflow.local/new-api/logger"
 	"eflow.local/new-api/middleware"
 	"eflow.local/new-api/model"
@@ -113,9 +114,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				logger.LogWarn(c, fmt.Sprintf("relay cancelled by client (499), channels tried: %v: %s",
 					c.GetStringSlice("use_channel"), common.LocalLogPreview(newAPIError.Error())))
 			} else {
-				logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
+				logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(newAPIError.MaskSensitiveError())))
 			}
-			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
+			newAPIError = newAPIError.ForClient(requestId)
 			if relayFormat != types.RelayFormatOpenAIRealtime && relayFormat != types.RelayFormatOpenAIResponses &&
 				c.Writer.Written() && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
 				// A keepalive or partial output already committed the SSE response;
@@ -328,14 +329,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 				logger.LogWarn(c, fmt.Sprintf("channel %d (%s) rate-limited: reason=%s, action=%s", channel.Id, channel.Name, decision.Reason, effectiveOnLimit))
 				rlErr := types.NewErrorWithStatusCode(
-					fmt.Errorf("渠道 %s 已达限流 (%s)", channel.Name, decision.Reason),
+					errors.New(i18n.T(c, i18n.MsgRelayChannelRateLimited, map[string]any{"Channel": channel.Name, "Reason": decision.Reason})),
 					types.ErrorCodeChannelRateLimited,
 					http.StatusTooManyRequests,
 				)
 				relayInfo.LastError = rlErr
 				if effectiveOnLimit == channel_limiter.OnLimitReject {
 					newAPIError = types.NewErrorWithStatusCode(
-						fmt.Errorf("渠道 %s 已达限流 (%s)", channel.Name, decision.Reason),
+						errors.New(i18n.T(c, i18n.MsgRelayChannelRateLimited, map[string]any{"Channel": channel.Name, "Reason": decision.Reason})),
 						types.ErrorCodeChannelRateLimited,
 						http.StatusTooManyRequests,
 						types.ErrOptionWithSkipRetry(),
@@ -428,6 +429,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		retryLogStr := fmt.Sprintf("重试：%s", strings.Trim(strings.Join(strings.Fields(fmt.Sprint(useChannel)), "->"), "[]"))
 		logger.LogInfo(c, retryLogStr)
 	}
+	if types.IsClientClosedRequestError(newAPIError) {
+		perfmetrics.RecordRelayCancellation(relayInfo)
+	}
 	// eflow: a client cancellation is not a channel error sample.
 	if newAPIError != nil && !types.IsClientClosedRequestError(newAPIError) {
 		statusCode, _, message := getErrorFilterMatchInput(newAPIError)
@@ -469,11 +473,10 @@ func tryProtocolChatFallback(c *gin.Context, relayFormat types.RelayFormat, rela
 	if action == service.ProtocolFailureReturn {
 		return types.NewErrorWithStatusCode(nativeErr.Err, nativeErr.GetErrorCode(), nativeErr.StatusCode, types.ErrOptionWithSkipRetry()), true
 	}
-	if action != service.ProtocolFailureChatFallback || relaycommon.ResponseOutputWritten(c) {
+	if action != service.ProtocolFailureChatFallback || c.Writer.Written() || relaycommon.ResponseOutputWritten(c) {
 		return nativeErr, false
 	}
-	settings := channel.GetOtherSettings()
-	if !settings.AllowsUpstreamProtocol(constant.UpstreamProtocolChat) || model.ChannelPassThroughBody(channel) {
+	if !protocolChatFallbackAllowed(relayInfo, channel) {
 		return nativeErr, false
 	}
 	logger.LogInfo(c, fmt.Sprintf("protocol routing: channel #%d native %s failed (%s, status %d), retrying through Chat", channel.Id, relayInfo.RequestURLPath, reason, nativeErr.StatusCode))
@@ -490,6 +493,13 @@ func tryProtocolChatFallback(c *gin.Context, relayFormat types.RelayFormat, rela
 	fallbackErr := dispatchRelay(c, relayFormat, relayInfo)
 	recordProtocolAttempt(c, channel.Id, relaycommon.ProtocolAttemptChatFallback, fallbackErr, "")
 	return fallbackErr, true
+}
+
+// protocolChatFallbackAllowed reports whether the failed native attempt's
+// route allows a same-channel Chat fallback (fallback_to_chat) and the
+// channel does not pass request bodies through.
+func protocolChatFallbackAllowed(relayInfo *relaycommon.RelayInfo, channel *model.Channel) bool {
+	return relayInfo != nil && relayInfo.RouteFallbackToChat && !model.ChannelPassThroughBody(channel)
 }
 
 // recordProtocolAttempt appends one attempt to the admin-only protocol log.
@@ -579,10 +589,10 @@ func getChannelWithPolicy(c *gin.Context, info *relaycommon.RelayInfo, retryPara
 		return nil, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}
 	if err != nil {
-		return nil, types.NewError(fmt.Errorf("获取分组 %s 下模型 %s 的可用渠道失败（retry）: %s", selectGroup, info.OriginModelName, err.Error()), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+		return nil, types.NewError(errors.New(i18n.T(c, i18n.MsgRelayRetryGetChannelFailed, map[string]any{"Group": selectGroup, "Model": info.OriginModelName, "Error": err.Error()})), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}
 	if channel == nil {
-		return nil, types.NewError(fmt.Errorf("分组 %s 下模型 %s 的可用渠道不存在（retry）", selectGroup, info.OriginModelName), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+		return nil, types.NewError(errors.New(i18n.T(c, i18n.MsgRelayRetryNoAvailableChannel, map[string]any{"Group": selectGroup, "Model": info.OriginModelName})), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}
 
 	// Only refresh pricing after selection succeeds. A failed lookup must not
@@ -663,7 +673,15 @@ func getErrorFilterMatchInput(apiErr *types.NewAPIError) (statusCode int, errorC
 	if apiErr == nil {
 		return 0, "", ""
 	}
-	oaiErr := apiErr.ToOpenAIError()
+	// Match the same masked provider text as before. Public redaction must
+	// not change whether an existing rule retries or rewrites a failure.
+	oaiErr := types.OpenAIError{Code: apiErr.GetErrorCode(), Message: apiErr.Error()}
+	if provider, ok := apiErr.RelayError.(types.OpenAIError); ok {
+		oaiErr = provider
+	}
+	if apiErr.GetErrorCode() != types.ErrorCodeCountTokenFailed {
+		oaiErr.Message = common.MaskSensitiveInfo(oaiErr.Message)
+	}
 	if oaiErr.Code == nil {
 		return apiErr.StatusCode, "", oaiErr.Message
 	}
@@ -702,15 +720,7 @@ func applyChannelErrorFilter(apiErr *types.NewAPIError, rules []dto.ErrorFilterR
 // writeRelayStreamError sends the final relay error as an event on an SSE
 // response that is already committed.
 func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
-	if c.Request.Context().Err() != nil {
-		return
-	}
-	if format == types.RelayFormatClaude {
-		_ = helper.ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError()})
-		return
-	}
-	_ = helper.ObjectData(c, gin.H{"error": apiError.ToOpenAIError()})
-	helper.Done(c)
+	helper.StreamErrorData(c, format, apiError)
 }
 
 func respondResponsesRelayError(c *gin.Context, apiErr *types.NewAPIError) {
@@ -751,8 +761,8 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int, p
 		return false
 	}
 	// A stream that delivered output cannot be replaced, including by a
-	// force-retry rule. Keepalive pings alone do not count.
-	if relaycommon.ResponseOutputWritten(c) && strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
+	// force-retry rule. Even a heartbeat commits a response to this attempt.
+	if c.Writer.Written() || relaycommon.ResponseOutputWritten(c) {
 		return false
 	}
 	if openaiErr.IsForceRetry() {
@@ -886,7 +896,7 @@ func RelayMidjourney(c *gin.Context) {
 	if mjErr != nil {
 		statusCode := http.StatusBadRequest
 		if mjErr.Code == 30 {
-			mjErr.Result = "当前分组负载已饱和，请稍后再试，或升级账户以提升服务质量。"
+			mjErr.Result = i18n.T(c, i18n.MsgRelayGroupSaturated)
 			statusCode = http.StatusTooManyRequests
 		}
 		c.JSON(statusCode, gin.H{
@@ -1148,12 +1158,21 @@ func completeTaskSubmission(c *gin.Context, relayInfo *relaycommon.RelayInfo, re
 
 // respondTaskError 统一输出 Task 错误响应（含 429 限流提示改写）
 func respondTaskError(c *gin.Context, taskErr *dto.TaskError) {
+	// eflow: an upstream refusal of our channel credentials or balance is not
+	// the caller's authentication problem; clients that renew their token on
+	// 401 would otherwise resubmit. Channel health already saw the real status.
+	if taskErr.Code == "plugin_submission_rejected" {
+		switch taskErr.StatusCode {
+		case http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden, http.StatusProxyAuthRequired:
+			taskErr.StatusCode = http.StatusBadGateway
+		}
+	}
 	if route := service.TaskPublicRoute(c); route != nil && route.Protocol == "openai_responses" {
 		respondPublicTaskError(c, taskErr.StatusCode, taskErr.Code)
 		return
 	}
 	if taskErr.StatusCode == http.StatusTooManyRequests {
-		taskErr.Message = "当前分组上游负载已饱和，请稍后再试"
+		taskErr.Message = i18n.T(c, i18n.MsgRelayGroupUpstreamSaturated)
 	}
 	c.JSON(taskErr.StatusCode, taskErr)
 }

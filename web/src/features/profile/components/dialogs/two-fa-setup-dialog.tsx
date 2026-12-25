@@ -192,12 +192,12 @@ export function TwoFASetupDialog({
                     <QRCodeSVG value={setupData.qr_code_data} size={200} />
                   </div>
                   <div className='bg-muted rounded-lg p-3'>
-                    <div className='flex items-center justify-between'>
-                      <div>
+                    <div className='flex items-center justify-between gap-2'>
+                      <div className='min-w-0'>
                         <p className='text-muted-foreground text-xs'>
                           {t('Or enter this key manually:')}
                         </p>
-                        <code className='font-mono text-sm'>
+                        <code className='font-mono text-sm break-all'>
                           {setupData.secret}
                         </code>
                       </div>

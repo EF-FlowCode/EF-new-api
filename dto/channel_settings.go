@@ -1,7 +1,9 @@
 package dto
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -41,6 +43,8 @@ type RiskControlHeaderRule struct {
 }
 
 type ChannelSettings struct {
+	NoChargeEmptyFailure   bool                    `json:"no_charge_empty_failure,omitempty"`
+	StrictStreamTerminal   bool                    `json:"strict_stream_terminal,omitempty"`
 	ForceFormat            bool                    `json:"force_format,omitempty"`
 	ThinkingToContent      bool                    `json:"thinking_to_content,omitempty"`
 	Proxy                  string                  `json:"proxy"`
@@ -52,6 +56,48 @@ type ChannelSettings struct {
 	RateLimit              *ChannelRateLimit       `json:"rate_limit,omitempty"`
 	HTTPProtocol           string                  `json:"http_protocol,omitempty"`
 	HTTP2ConnectionShards  int                     `json:"http2_connection_shards,omitempty"`
+	// eflow: 任务插件成片下载。ContentHost 把插件给出的下载地址换成该源（保留路径与签名），
+	// 如 "https://203.0.113.30:8443"；ContentConnections 是成片缓存下载的连接数（0 = 默认 8，1 = 单连接顺序下载）。
+	ContentHost        string `json:"content_host,omitempty"`
+	ContentConnections int    `json:"content_connections,omitempty"`
+}
+
+const MaxContentConnections = 16
+
+// ValidateContentDownload (eflow) 只接受 http(s)://host[:port] 形式的源，不带路径、查询与凭据。
+func (s *ChannelSettings) ValidateContentDownload() error {
+	if s == nil {
+		return nil
+	}
+	if s.ContentConnections < 0 || s.ContentConnections > MaxContentConnections {
+		return fmt.Errorf("invalid content_connections: %d", s.ContentConnections)
+	}
+	if strings.TrimSpace(s.ContentHost) == "" {
+		return nil
+	}
+	u, err := url.Parse(strings.TrimSpace(s.ContentHost))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil ||
+		(u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("invalid content_host: must be http(s)://host[:port]")
+	}
+	return nil
+}
+
+// ContentURL (eflow) 把下载地址的协议与主机换成 ContentHost；未配置或地址无法解析时原样返回。
+func (s *ChannelSettings) ContentURL(raw string) string {
+	if s == nil || strings.TrimSpace(s.ContentHost) == "" {
+		return raw
+	}
+	target, err := url.Parse(strings.TrimSpace(s.ContentHost))
+	if err != nil || target.Host == "" {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return raw
+	}
+	u.Scheme, u.Host, u.User = target.Scheme, target.Host, nil
+	return u.String()
 }
 
 const (
@@ -117,19 +163,18 @@ const (
 )
 
 type ChannelOtherSettings struct {
-	// SupportedEndpointTypes optionally limits which inbound API surfaces may
-	// select this channel. An empty value preserves the legacy routing behavior.
-	SupportedEndpointTypes []string `json:"supported_endpoint_types,omitempty"`
-	// UpstreamProtocols is the administrator-confirmed set of upstream
-	// protocols (messages/chat/responses) the channel may use. Empty keeps the
-	// legacy adaptor behavior. Probe results never write it directly.
-	UpstreamProtocols []string `json:"upstream_protocols,omitempty"`
-	// RejectedProtocols lists governed protocols whose inbound requests are
-	// never routed to this channel. It only applies alongside a non-empty
-	// UpstreamProtocols; a protocol in neither list keeps the fallback rules.
-	RejectedProtocols                     []string                     `json:"rejected_protocols,omitempty"`
-	UpstreamProtocolsConfirmedAt          int64                        `json:"upstream_protocols_confirmed_at,omitempty"`
-	UpstreamProtocolsConfirmedBy          int                          `json:"upstream_protocols_confirmed_by,omitempty"`
+	// eflow: retired routing keys (unified channel routing, phase 8). Before
+	// channel_routing they decided the routing of OpenAI / Anthropic channels
+	// (upstream_protocols, rejected_protocols and their confirmation) and of
+	// Custom channels (advanced_custom). This binary never reads them; they are
+	// kept as opaque JSON so that a value of any shape neither fails parsing
+	// (GetOtherSettings would reset the whole settings object) nor disappears
+	// when settings are written back through this struct.
+	RetiredUpstreamProtocols              json.RawMessage              `json:"upstream_protocols,omitempty"`
+	RetiredRejectedProtocols              json.RawMessage              `json:"rejected_protocols,omitempty"`
+	RetiredUpstreamProtocolsConfirmedAt   json.RawMessage              `json:"upstream_protocols_confirmed_at,omitempty"`
+	RetiredUpstreamProtocolsConfirmedBy   json.RawMessage              `json:"upstream_protocols_confirmed_by,omitempty"`
+	RetiredAdvancedCustom                 json.RawMessage              `json:"advanced_custom,omitempty"`
 	UpstreamProtocolProbe                 *UpstreamProtocolProbeResult `json:"upstream_protocol_probe,omitempty"`
 	AzureResponsesVersion                 string                       `json:"azure_responses_version,omitempty"`
 	VertexKeyType                         VertexKeyType                `json:"vertex_key_type,omitempty"`    // "json" or "api_key"
@@ -154,9 +199,16 @@ type ChannelOtherSettings struct {
 	UpstreamModelUpdateIgnoredModels      []string                     `json:"upstream_model_update_ignored_models,omitempty"`       // 手动忽略的模型
 	RatioSyncAccessToken                  string                       `json:"ratio_sync_access_token,omitempty"`                    // 上游价格接口访问令牌
 	RatioSyncUserID                       int                          `json:"ratio_sync_user_id,omitempty"`                         // 上游 New-Api-User
-	// AdvancedCustom is optional for eflow's legacy Custom channel (type 8).
-	// It stays configuration-only; the dedicated upstream type 58 is not adopted yet.
-	AdvancedCustom *AdvancedCustomConfig `json:"advanced_custom,omitempty"`
+	// AdvancedCustom is runtime only and never stored: the proxy routes the
+	// Advanced Custom adaptor relays through for one attempt (set from the
+	// routing table), and the fixed vLLM / SGLang preset that
+	// model.Channel.GetOtherSettings applies.
+	AdvancedCustom *AdvancedCustomConfig `json:"-"`
+	// ChannelRouting is the unified routing table (written by the channel
+	// editor). Without it a channel follows its type defaults
+	// (DefaultChannelRouting). A value this binary cannot parse is kept as is
+	// and ignored.
+	ChannelRouting *ChannelRouting `json:"channel_routing,omitempty"`
 }
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {

@@ -74,7 +74,7 @@ func TestRunClaudeCodeChannelTestRejectsCannedReply(t *testing.T) {
 	t.Setenv("CC_PROBE_SECRET", "probe-secret")
 
 	_, err := RunClaudeCodeChannelTest(context.Background(), claudeCodeTestChannel(), "claude-public")
-	require.ErrorContains(t, err, "预设回复")
+	require.ErrorContains(t, err, "canned reply")
 }
 
 func TestRunClaudeCodeChannelTestRequiresService(t *testing.T) {

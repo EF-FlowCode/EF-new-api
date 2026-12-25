@@ -7,33 +7,46 @@ import (
 	"unicode/utf8"
 
 	"eflow.local/new-api/common"
-	"eflow.local/new-api/i18n"
 	"eflow.local/new-api/model"
 	"github.com/gin-gonic/gin"
+)
+
+// Web console messages of invitation code errors (common.Message keys).
+const (
+	msgInvitationCodeRequired             = "Invitation code is required"
+	msgInvitationCodeInvalid              = "Invalid invitation code"
+	msgInvitationCodeExhausted            = "This invitation code has been used up"
+	msgInvitationCodeExpired              = "This invitation code has expired"
+	msgInvitationCodeDisabled             = "This invitation code has been disabled"
+	msgInvitationCodeQuotaExceeded        = "Invitation code generation quota has been exhausted"
+	msgInvitationCodeMonthlyQuotaExceeded = "Rolling 30-day invitation code generation quota has been exhausted, please wait until it refreshes"
+	msgInvitationCodeAccountTooYoung      = "Account age does not meet the invitation code generation requirement"
+	msgInvitationCodeTopupNotEnough       = "Cumulative top-up has not reached the minimum threshold required to generate invitation codes"
+	msgInvitationCodeUserGenerateDisabled = "User self-service invitation code generation is disabled"
 )
 
 func invitationCodeErrorKey(err error) string {
 	switch {
 	case errors.Is(err, model.ErrInvitationCodeRequired):
-		return i18n.MsgInvitationCodeRequired
+		return msgInvitationCodeRequired
 	case errors.Is(err, model.ErrInvitationCodeInvalid):
-		return i18n.MsgInvitationCodeInvalid
+		return msgInvitationCodeInvalid
 	case errors.Is(err, model.ErrInvitationCodeExhausted):
-		return i18n.MsgInvitationCodeExhausted
+		return msgInvitationCodeExhausted
 	case errors.Is(err, model.ErrInvitationCodeExpired):
-		return i18n.MsgInvitationCodeExpired
+		return msgInvitationCodeExpired
 	case errors.Is(err, model.ErrInvitationCodeDisabled):
-		return i18n.MsgInvitationCodeDisabled
+		return msgInvitationCodeDisabled
 	case errors.Is(err, model.ErrInvitationCodeQuotaExceeded):
-		return i18n.MsgInvitationCodeQuotaExceeded
+		return msgInvitationCodeQuotaExceeded
 	case errors.Is(err, model.ErrInvitationCodeMonthlyQuotaExceeded):
-		return i18n.MsgInvitationCodeMonthlyQuotaExceeded
+		return msgInvitationCodeMonthlyQuotaExceeded
 	case errors.Is(err, model.ErrInvitationCodeAccountTooYoung):
-		return i18n.MsgInvitationCodeAccountTooYoung
+		return msgInvitationCodeAccountTooYoung
 	case errors.Is(err, model.ErrInvitationCodeTopupNotEnough):
-		return i18n.MsgInvitationCodeTopupNotEnough
+		return msgInvitationCodeTopupNotEnough
 	case errors.Is(err, model.ErrInvitationCodeUserGenerateDisabled):
-		return i18n.MsgInvitationCodeUserGenerateDisabled
+		return msgInvitationCodeUserGenerateDisabled
 	default:
 		return ""
 	}
@@ -41,7 +54,7 @@ func invitationCodeErrorKey(err error) string {
 
 func handleInvitationCodeError(c *gin.Context, err error) bool {
 	if key := invitationCodeErrorKey(err); key != "" {
-		common.ApiErrorI18n(c, key)
+		common.ApiErrorT(c, key)
 		return true
 	}
 	return false
@@ -101,18 +114,18 @@ func buildInvitationCodeQuotaResponse(c *gin.Context, user *model.User) (*invita
 		resp.MinTopupMoney = 0
 	}
 	if canGenerateErr != nil {
-		if key := invitationCodeErrorKey(canGenerateErr); key != "" {
-			resp.Reason = i18n.T(c, key)
-		}
+		// Reason is the English source text; the web console translates it
+		// (translateServerText).
+		resp.Reason = invitationCodeErrorKey(canGenerateErr)
 	}
 	return resp, nil
 }
 
-func validateInvitationCodeExpiredTime(c *gin.Context, expired int64) (bool, string) {
+func validateInvitationCodeExpiredTime(expired int64) error {
 	if expired != 0 && expired < common.GetTimestamp() {
-		return false, i18n.T(c, i18n.MsgInvitationCodeExpired)
+		return common.NewMessage(msgInvitationCodeExpired)
 	}
-	return true, ""
+	return nil
 }
 
 func GetAllInvitationCodes(c *gin.Context) {
@@ -143,7 +156,7 @@ func SearchInvitationCodes(c *gin.Context) {
 func GetInvitationCode(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidId)
+		common.ApiErrorT(c, "Invalid ID")
 		return
 	}
 	invitationCode, err := model.GetInvitationCodeById(id)
@@ -157,7 +170,7 @@ func GetInvitationCode(c *gin.Context) {
 func GetInvitationCodeUsages(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidId)
+		common.ApiErrorT(c, "Invalid ID")
 		return
 	}
 	usages, err := model.GetInvitationCodeUsages(id)
@@ -171,33 +184,33 @@ func GetInvitationCodeUsages(c *gin.Context) {
 func AddInvitationCode(c *gin.Context) {
 	invitationCode := model.InvitationCode{}
 	if err := common.DecodeJson(c.Request.Body, &invitationCode); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	invitationCode.Name = strings.TrimSpace(invitationCode.Name)
 	if utf8.RuneCountInString(invitationCode.Name) == 0 || utf8.RuneCountInString(invitationCode.Name) > 64 {
-		common.ApiErrorI18n(c, i18n.MsgInvitationCodeNameLength)
+		common.ApiErrorT(c, "Invitation code name length must be between 1-64")
 		return
 	}
 	if invitationCode.Count <= 0 {
-		common.ApiErrorI18n(c, i18n.MsgRedemptionCountPositive)
+		common.ApiErrorT(c, "Invitation code count must be greater than 0")
 		return
 	}
 	if invitationCode.Count > 100 {
-		common.ApiErrorI18n(c, i18n.MsgInvitationCodeCountMax)
+		common.ApiErrorT(c, "Maximum 100 invitation codes can be generated at once")
 		return
 	}
 	if invitationCode.MaxUses < 0 {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	if valid, msg := validateInvitationCodeExpiredTime(c, invitationCode.ExpiredTime); !valid {
-		common.ApiErrorMsg(c, msg)
+	if err := validateInvitationCodeExpiredTime(invitationCode.ExpiredTime); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 	if invitationCode.OwnerUserId != 0 {
 		if _, err := model.GetUserById(invitationCode.OwnerUserId, false); err != nil {
-			common.ApiErrorI18n(c, i18n.MsgUserNotExists)
+			common.ApiErrorT(c, "User does not exist")
 			return
 		}
 	}
@@ -215,7 +228,7 @@ func AddInvitationCode(c *gin.Context) {
 			IsAdmin:     true,
 		}
 		if err := cleanInvitationCode.Insert(); err != nil {
-			common.ApiErrorI18n(c, i18n.MsgInvitationCodeCreateFailed)
+			common.ApiErrorT(c, "Failed to create invitation code, please try again later")
 			return
 		}
 		keys = append(keys, cleanInvitationCode.Code)
@@ -226,7 +239,7 @@ func AddInvitationCode(c *gin.Context) {
 func UpdateInvitationCode(c *gin.Context) {
 	invitationCode := model.InvitationCode{}
 	if err := common.DecodeJson(c.Request.Body, &invitationCode); err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	cleanInvitationCode, err := model.GetInvitationCodeById(invitationCode.Id)
@@ -236,28 +249,28 @@ func UpdateInvitationCode(c *gin.Context) {
 	}
 	invitationCode.Name = strings.TrimSpace(invitationCode.Name)
 	if utf8.RuneCountInString(invitationCode.Name) == 0 || utf8.RuneCountInString(invitationCode.Name) > 64 {
-		common.ApiErrorI18n(c, i18n.MsgInvitationCodeNameLength)
+		common.ApiErrorT(c, "Invitation code name length must be between 1-64")
 		return
 	}
 	if invitationCode.Status != model.InvitationCodeStatusEnabled && invitationCode.Status != model.InvitationCodeStatusDisabled {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	if invitationCode.MaxUses < 0 || (invitationCode.MaxUses > 0 && invitationCode.MaxUses < cleanInvitationCode.UsedCount) {
-		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
 	// eflow: 前端切换状态或改名时会把原过期时间一起回传。过期时间没有改动时不因为它已过期
 	// 而拒绝（否则已过期的码无法启用或禁用）；把过期时间改成一个过去的时间仍然拒绝。
 	if invitationCode.ExpiredTime != cleanInvitationCode.ExpiredTime {
-		if valid, msg := validateInvitationCodeExpiredTime(c, invitationCode.ExpiredTime); !valid {
-			common.ApiErrorMsg(c, msg)
+		if err := validateInvitationCodeExpiredTime(invitationCode.ExpiredTime); err != nil {
+			common.ApiError(c, err)
 			return
 		}
 	}
 	if invitationCode.OwnerUserId != 0 {
 		if _, err := model.GetUserById(invitationCode.OwnerUserId, false); err != nil {
-			common.ApiErrorI18n(c, i18n.MsgUserNotExists)
+			common.ApiErrorT(c, "User does not exist")
 			return
 		}
 	}
@@ -276,7 +289,7 @@ func UpdateInvitationCode(c *gin.Context) {
 func DeleteInvitationCode(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
-		common.ApiErrorI18n(c, i18n.MsgInvalidId)
+		common.ApiErrorT(c, "Invalid ID")
 		return
 	}
 	if err := model.DeleteInvitationCodeById(id); err != nil {
@@ -349,8 +362,8 @@ func GenerateMyInvitationCode(c *gin.Context) {
 		if body.ExpiredTime != nil {
 			opts.ExpiredTime = *body.ExpiredTime
 			opts.HasExpired = true
-			if valid, msg := validateInvitationCodeExpiredTime(c, *body.ExpiredTime); !valid {
-				common.ApiErrorMsg(c, msg)
+			if err := validateInvitationCodeExpiredTime(*body.ExpiredTime); err != nil {
+				common.ApiError(c, err)
 				return
 			}
 		}
@@ -364,7 +377,7 @@ func GenerateMyInvitationCode(c *gin.Context) {
 		return
 	}
 	if len(codes) == 0 {
-		common.ApiErrorI18n(c, i18n.MsgInvitationCodeCreateFailed)
+		common.ApiErrorT(c, "Failed to create invitation code, please try again later")
 		return
 	}
 	// 兼容前端契约：单个时回单对象（普通用户路径），批量回数组（客服路径）。

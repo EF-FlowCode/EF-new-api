@@ -195,7 +195,7 @@ func TestValidateModerationRuleRequiresGroupsWhenEnabled(t *testing.T) {
 		Conditions: string(condBytes),
 		Groups:     "[]",
 	}
-	if err := ValidateModerationRule(rule); err == nil || !strings.Contains(err.Error(), "分组") {
+	if err := ValidateModerationRule(rule); err == nil || !strings.Contains(err.Error(), "group") {
 		t.Fatalf("expected groups-required error, got %v", err)
 	}
 }

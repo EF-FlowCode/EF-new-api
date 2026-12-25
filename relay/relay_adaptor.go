@@ -2,10 +2,8 @@ package relay
 
 import (
 	"strconv"
-	"strings"
 
 	"eflow.local/new-api/constant"
-	"eflow.local/new-api/dto"
 	"eflow.local/new-api/relay/channel"
 	"eflow.local/new-api/relay/channel/advancedcustom"
 	"eflow.local/new-api/relay/channel/ali"
@@ -128,41 +126,17 @@ func GetAdaptor(apiType int) channel.Adaptor {
 }
 
 // GetAdaptorForInfo selects the protocol adaptor using both the legacy API
-// type and channel-scoped settings. Advanced Custom is stored as the legacy
-// Custom channel type (8), so it cannot be selected from ApiType alone; vLLM
-// and SGLang always relay through their route preset.
+// type and the channel routing: an attempt on a proxy route (Advanced Custom
+// on type 8, the vLLM / SGLang presets, or a routed Chat / Responses /
+// Messages entry) relays through the Advanced Custom adaptor.
 func GetAdaptorForInfo(info *relaycommon.RelayInfo) channel.Adaptor {
 	if info == nil || info.ChannelMeta == nil {
 		return nil
 	}
-	// eflow: protocol routing synthesizes a single route for this attempt.
-	if info.ProtocolRouteSynthesized() {
+	if info.UsesRouteProxy() {
 		return &advancedcustom.Adaptor{}
 	}
-	if constant.SupportsAdvancedCustomRoutes(info.ChannelType) {
-		if config := info.ChannelOtherSettings.AdvancedCustom; config != nil && advancedCustomRelayRouteConfigured(config, info) {
-			return &advancedcustom.Adaptor{}
-		}
-	}
 	return GetAdaptor(info.ApiType)
-}
-
-func advancedCustomRelayRouteConfigured(config *dto.AdvancedCustomConfig, info *relaycommon.RelayInfo) bool {
-	if config == nil {
-		return false
-	}
-	requestPath := ""
-	if info != nil {
-		requestPath = strings.TrimSpace(strings.Split(info.RequestURLPath, "?")[0])
-	}
-	if requestPath != "" && config.SupportsPathForModel(requestPath, info.OriginModelName) {
-		return true
-	}
-	// A configuration with only management routes (/v1/models and balance)
-	// must retain legacy Custom relay behavior. If a relay route exists but the
-	// current path does not match, keep the advanced adaptor so it can return a
-	// clear unsupported-route error instead of silently using the wrong endpoint.
-	return config.HasRelayRoutes()
 }
 
 func GetTaskPlatform(c *gin.Context) constant.TaskPlatform {

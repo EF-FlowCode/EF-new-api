@@ -73,20 +73,30 @@ func UpdateTaskWithBillingAtomic(task *Task, fromStatus TaskStatus, adjustment B
 	return won, nil
 }
 
+// ErrBillingCommitUnknown 表示提交时出错（多为连接中断），改动可能已经生效，也可能没有。
+// 其余错误都发生在提交之前，事务已整体回滚。
+var ErrBillingCommitUnknown = errors.New("billing commit outcome unknown")
+
 // AdjustBillingQuotaAtomic keeps the funding source and token quota in one DB
 // transaction. Cache updates happen only after commit.
 func AdjustBillingQuotaAtomic(adjustment BillingQuotaAdjustment) error {
 	if adjustment.Delta == 0 {
 		return nil
 	}
+	readyToCommit := false
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		if adjustment.UserID > 0 {
 			if err := settleUserQuotaTx(tx, adjustment.UserID, adjustment.Delta); err != nil {
 				return err
 			}
 		}
-		return adjustTokenDeltaTx(tx, adjustment.TokenID, adjustment.Delta)
+		err := adjustTokenDeltaTx(tx, adjustment.TokenID, adjustment.Delta)
+		readyToCommit = err == nil
+		return err
 	})
+	if err != nil && readyToCommit {
+		err = fmt.Errorf("%w: %w", ErrBillingCommitUnknown, err)
+	}
 	if err == nil {
 		updateBillingQuotaCaches(adjustment.UserID, adjustment.TokenID, adjustment.TokenKey, adjustment.Delta, adjustment.Delta)
 	}
@@ -193,6 +203,9 @@ func updateBillingQuotaCaches(userID int, tokenID int, tokenKey string, fundingD
 }
 
 func updateUserQuotaCacheAfterBilling(userID int, delta int) {
+	if delta < 0 {
+		rearmWalletWarning(userID)
+	}
 	if !common.RedisEnabled || userID <= 0 || delta == 0 {
 		return
 	}

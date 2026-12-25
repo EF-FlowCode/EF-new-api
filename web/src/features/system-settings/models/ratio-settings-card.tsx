@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { ModelChangeHistory } from '@/components/model-change-history'
 import { resetModelRatios, updateSystemOptionsBulk } from '../api'
 import { SettingsSection } from '../components/settings-section'
 import { pricingModelFromSearch } from './lib/pricing-settings-link'
@@ -255,7 +256,8 @@ export function RatioSettingsCard({
   }, [modelDefaults, modelForm])
 
   const saveModelRatios = useCallback(
-    async (values: ModelFormValues) => {
+    async (values: ModelFormValues, base?: ModelFormValues) => {
+      const saved = base ?? modelNormalizedDefaults.current
       const normalized = {
         ModelPrice: normalizeJsonString(values.ModelPrice),
         ModelRatio: normalizeJsonString(values.ModelRatio),
@@ -279,11 +281,20 @@ export function RatioSettingsCard({
       const updates = (
         Object.keys(normalized) as Array<keyof ModelFormValues>
       ).filter(
-        (key) => normalized[key] !== modelNormalizedDefaults.current[key]
+        (key) =>
+          normalized[key] !==
+          (key === 'ExposeRatioEnabled'
+            ? saved[key]
+            : normalizeJsonString(saved[key]))
       )
 
       if (updates.length > 0) {
         await bulkUpdateAsync({
+          pricing_base: Object.fromEntries(
+            updates
+              .filter((key) => key !== 'ExposeRatioEnabled')
+              .map((key) => [apiKeyMap[key] || key, String(saved[key])])
+          ),
           options: updates.map((key) => ({
             key: apiKeyMap[key as string] || (key as string),
             value: normalized[key],
@@ -310,6 +321,9 @@ export function RatioSettingsCard({
         'Configure model, caching, and group ratios used for billing'
       )}
     >
+      <div className='flex justify-end'>
+        <ModelChangeHistory kind='pricing' />
+      </div>
       <Tabs
         value={tab}
         onValueChange={(value) => {

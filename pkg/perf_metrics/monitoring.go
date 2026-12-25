@@ -37,7 +37,11 @@ func QueryMonitoringModels(ctx context.Context, groups []string) (MonitoringMode
 	merged := map[bucketKey]counters{}
 	for _, row := range rows {
 		mergeCounters(merged, bucketKey{model: row.ModelName, group: row.Group, bucketTs: row.BucketTs}, counters{
-			requestCount: row.RequestCount, successCount: row.SuccessCount,
+			outcomeCount:     row.OutcomeCount,
+			completeCount:    row.CompleteCount,
+			interruptedCount: row.InterruptedCount,
+			cancelledCount:   row.CancelledCount,
+			requestCount:     row.RequestCount, successCount: row.SuccessCount,
 			totalLatencyMs: row.TotalLatencyMs, ttftSumMs: row.TtftSumMs, ttftCount: row.TtftCount,
 			outputTokens: row.OutputTokens, generationMs: row.GenerationMs,
 		})
@@ -63,7 +67,7 @@ func buildMonitoringModels(groups []string, startTs, endTs int64, merged map[buc
 	}
 	models := map[string]map[bucketKey]counters{}
 	for key, value := range merged {
-		if _, ok := result.Groups[key.group]; !ok || key.bucketTs < startTs || key.bucketTs > endTs || key.model == "" || value.requestCount <= 0 {
+		if _, ok := result.Groups[key.group]; !ok || key.bucketTs < startTs || key.bucketTs > endTs || key.model == "" || (value.requestCount <= 0 && value.outcomeCount <= 0) {
 			continue
 		}
 		if models[key.model] == nil {

@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"eflow.local/new-api/dto"
 	"eflow.local/new-api/logger"
@@ -36,7 +35,6 @@ func cfStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 	helper.SetEventStreamHeaders(c)
 	id := helper.GetResponseID(c)
 	var responseText strings.Builder
-	isFirst := true
 
 	for scanner.Scan() {
 		data := scanner.Text()
@@ -63,9 +61,9 @@ func cfStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Res
 		response.Id = id
 		response.Model = info.UpstreamModelName
 		err = helper.ObjectData(c, response)
-		if isFirst {
-			isFirst = false
-			info.FirstResponseTime = time.Now()
+		// eflow: 首字按第一个真正带输出的块记录，不再是第一个块（参照上游 b69778632）。
+		if info.IsFirstResponsePending() && helper.HasOpenAIChatStreamOutput(data) {
+			info.SetFirstResponseTime()
 		}
 		if err != nil {
 			logger.LogError(c, "error_rendering_stream_response: "+err.Error())

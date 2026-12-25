@@ -138,8 +138,8 @@ export function TicketUserProfileSheet({ ticketId, username, userId }: Props) {
   return (
     <Sheet open={open} onOpenChange={setOpen}>
       <SheetTrigger asChild>
-        <Button type='button' variant='outline'>
-          <User className='mr-1.5 h-3.5 w-3.5' />
+        <Button type='button' variant='outline' size='sm'>
+          <User className='size-3.5' />
           {t('User profile')}
         </Button>
       </SheetTrigger>

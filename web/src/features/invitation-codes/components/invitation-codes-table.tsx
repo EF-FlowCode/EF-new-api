@@ -1,4 +1,4 @@
-import { getRouteApi } from '@tanstack/react-router'
+import { useSearch, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { ServerDataTable, useServerTable } from '@/components/data-table'
 import { fetchInvitationCodes } from '../api'
@@ -6,7 +6,7 @@ import { INVITATION_CODES_QUERY_KEY } from '../lib'
 import type { InvitationCode } from '../types'
 import { useInvitationCodesColumns } from './invitation-codes-columns'
 
-const route = getRouteApi('/_authenticated/invitation-codes/')
+// eflow: 宽松读取 search，兼容 /invitation-codes 与管理端引用。
 
 export function InvitationCodesTable() {
   const { t } = useTranslation()
@@ -26,8 +26,8 @@ export function InvitationCodesTable() {
         signal
       ),
     columns,
-    search: route.useSearch(),
-    navigate: route.useNavigate(),
+    search: useSearch({ strict: false }),
+    navigate: useNavigate() as never,
     defaultPageSize: 10,
     searchKey: 'filter',
     getRowId: (record) => String(record.id),

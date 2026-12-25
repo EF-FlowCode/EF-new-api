@@ -3,11 +3,7 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import { ChevronsUpDown, Home } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAuthStore } from '@/stores/auth-store'
-import { ROLE } from '@/lib/roles'
-import {
-  switchWorkspace,
-  useActiveWorkspaceId,
-} from '@/hooks/use-active-workspace'
+import { useActiveWorkspaceId } from '@/hooks/use-active-workspace'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import {
@@ -91,21 +87,10 @@ export function WorkspaceSwitcher({
     availableWorkspaces[0]
 
   const handleWorkspaceChange = (workspace: Workspace) => {
-    // 显式切换：先记住目标工作区再导航。落地页是共用页面（如 /dashboard）时，
-    // 靠这份记录决定显示哪个工作区的侧栏。
+    // 管理端统一落 /admin（按角色进第一个能看的对象：管理员进概览，客服进用户 / 工单）。
     if (workspace.id === WORKSPACE_IDS.SYSTEM_SETTINGS) {
-      switchWorkspace(WORKSPACE_IDS.SYSTEM_SETTINGS)
-      // eflow: 按角色选落地页——Admin(>=10) 跳 /channels 看运营数据，
-      // 客服/财务(5-9) 跳 /admin-tickets 直接进工单后台。
-      // 原来一律跳 /channels，导致 role<10 的用户切 workspace 就 403。
-      const userRole = useAuthStore.getState().auth.user?.role ?? 0
-      if (userRole >= ROLE.ADMIN) {
-        navigate({ to: '/channels' })
-      } else {
-        navigate({ to: '/admin-tickets' })
-      }
+      navigate({ to: '/admin' })
     } else {
-      switchWorkspace(WORKSPACE_IDS.DEFAULT)
       navigate({ to: '/dashboard' })
     }
   }

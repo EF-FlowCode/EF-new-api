@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"sort"
 	"strings"
 
 	"eflow.local/new-api/pkg/billingexpr"
@@ -136,6 +137,24 @@ type TaskPriceExample struct {
 // model resolves to the same expression; otherwise the plugin is omitted so the
 // market never shows a price some routes would not charge. An example the rule
 // cannot evaluate is skipped.
+// taskExamplePriceKey identifies an example by the facts that are not plain
+// quantities (resolution, video input, product, ...) plus its evaluated
+// amount. Numeric facts such as duration or tokens are left out so a rule
+// whose price does not change with them publishes only one example per tier
+// (e.g. 720p·5s and 720p·10s at the same price keep only the first).
+func taskExamplePriceKey(facts map[string]any, amount float64) string {
+	parts := make([]string, 0, len(facts)+1)
+	for key, value := range facts {
+		switch value.(type) {
+		case string, bool:
+			parts = append(parts, fmt.Sprintf("%s=%v", key, value))
+		}
+	}
+	sort.Strings(parts)
+	parts = append(parts, fmt.Sprintf("amount=%.9f", amount))
+	return strings.Join(parts, "|")
+}
+
 func taskPriceExamplesForUsage(info BillingUsageInfo, rules map[string][]billing_setting.TaskBillingRule) map[string][]TaskPriceExample {
 	result := map[string][]TaskPriceExample{}
 	for plugin, profile := range info.Plugins {
@@ -146,6 +165,7 @@ func taskPriceExamplesForUsage(info BillingUsageInfo, rules map[string][]billing
 		if !ok {
 			continue
 		}
+		seen := map[string]bool{}
 		for _, example := range profile.Examples {
 			facts := make(map[string]any, len(example.Facts))
 			for key, value := range example.Facts {
@@ -155,6 +175,11 @@ func taskPriceExamplesForUsage(info BillingUsageInfo, rules map[string][]billing
 			if err != nil {
 				continue
 			}
+			key := taskExamplePriceKey(facts, amount)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
 			result[plugin] = append(result[plugin], TaskPriceExample{Label: example.Label, Facts: example.Facts, Amount: amount})
 		}
 	}
@@ -176,8 +201,9 @@ func evalTaskAmount(expression string, schema map[string]jsplugin.UsageFieldSche
 	return amount, nil
 }
 
-// TaskUnitPricing (eflow) is a per-second price per resolution derived from
-// a task rule that is exactly linear in the requested seconds. Amounts are
+// TaskUnitPricing (eflow) is a price per resolution derived from a task rule
+// that depends only on resolution and is either exactly linear in the
+// requested seconds ("second") or constant in seconds ("call"). Amounts are
 // pre-group, like TaskPriceExample.
 type TaskUnitPricing struct {
 	Unit           string          `json:"unit"`
@@ -191,10 +217,11 @@ type TaskUnitPrice struct {
 	Amount float64 `json:"amount"`
 }
 
-// taskUnitPricingForUsage publishes "price per second for each resolution"
-// when the rule is proportional to `seconds` for every resolution it accepts
-// (checked at 1 s and 10 s). Resolutions the rule refuses (e.g. 4k) are
-// left out; a rule that also depends on other usage (tokens, input video)
+// taskUnitPricingForUsage publishes "price per resolution" when the rule is
+// either proportional to `seconds` for every resolution it accepts (checked at
+// 1 s and 10 s, unit "second") or does not depend on `seconds` at all
+// (unit "call"). Resolutions the rule refuses (e.g. 4k) are left out; a rule
+// that also depends on other usage (tokens, input video) or mixes both modes
 // keeps the example list instead. Facts other than seconds/resolution come
 // from an example without input video, since only text-to-video is offered.
 func taskUnitPricingForUsage(info BillingUsageInfo, rules map[string][]billing_setting.TaskBillingRule) *TaskUnitPricing {
@@ -231,21 +258,41 @@ func taskUnitPricingForUsage(info BillingUsageInfo, rules map[string][]billing_s
 			facts["resolution"], facts["seconds"] = key, value
 			return facts
 		}
-		pricing := TaskUnitPricing{Unit: "second", Dimension: "resolution", SampleQuantity: 5}
-		linear := true
+		pricing := TaskUnitPricing{Dimension: "resolution"}
+		mode := ""
+		valid := true
 		for _, key := range resolution.Enum {
 			one, err := evalTaskAmount(expression, profile.Schema, with(key, 1))
 			if err != nil {
 				continue // refused by the rule
 			}
 			ten, err := evalTaskAmount(expression, profile.Schema, with(key, 10))
-			if err != nil || one <= 0 || math.Abs(ten-10*one) > 1e-9*math.Max(1, ten) {
-				linear = false
+			if err != nil || one <= 0 {
+				valid = false
 				break
 			}
+			current := ""
+			switch {
+			case math.Abs(ten-10*one) <= 1e-9*math.Max(1, ten):
+				current = "second"
+			case math.Abs(ten-one) <= 1e-9*math.Max(1, math.Max(one, ten)):
+				current = "call"
+			}
+			if current == "" || (mode != "" && mode != current) {
+				valid = false
+				break
+			}
+			mode = current
 			pricing.Rows = append(pricing.Rows, TaskUnitPrice{Key: key, Amount: one})
 		}
-		if linear && len(pricing.Rows) > 0 {
+		if valid && len(pricing.Rows) > 0 {
+			if mode == "call" {
+				pricing.Unit = "call"
+				pricing.SampleQuantity = 1
+			} else {
+				pricing.Unit = "second"
+				pricing.SampleQuantity = 5
+			}
 			result = append(result, pricing)
 		}
 	}

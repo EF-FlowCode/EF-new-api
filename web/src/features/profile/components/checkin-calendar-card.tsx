@@ -1,400 +1,308 @@
-import { useEffect, useState, useMemo, useCallback } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   CalendarDays,
-  ChevronDown,
+  Check,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
-  Sparkles,
+  Loader2,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
+import { useAuthStore } from '@/stores/auth-store'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import dayjs from '@/lib/dayjs'
+import { toIntlLocale } from '@/lib/relative-time'
+import { numberStat, quotaStat } from '@/lib/stat-value'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-  TooltipProvider,
-} from '@/components/ui/tooltip'
+import { InlineError } from '@/components/inline-error'
+import { StatGroup } from '@/components/stat-group'
 import { getCheckinStatus, performCheckin } from '../api'
-import type { CheckinRecord } from '../types'
+import type { CheckinStats } from '../types'
 
-interface CheckinCalendarCardProps {
-  checkinEnabled: boolean
+// 签到按服务器日期（北京时间）计算，不随浏览器时区变化
+const SERVER_TZ = 'Asia/Shanghai'
+
+function useCheckinMonth(month: string, enabled = true) {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  return useQuery({
+    queryKey: ['checkin-status', userId, month],
+    queryFn: async (): Promise<CheckinStats> => {
+      const res = await getCheckinStatus(month)
+      if (!res.success || !res.data) {
+        throw new Error(res.message || 'Failed to fetch checkin status')
+      }
+      return res.data.stats
+    },
+    enabled,
+    staleTime: 30_000,
+    retry: false,
+    meta: { handlesServerError: true },
+  })
 }
 
-export function CheckinCalendarCard(props: CheckinCalendarCardProps) {
+/** 每日签到：默认一行，月历按需展开。 */
+export function CheckinCalendarCard() {
   const { t } = useTranslation()
-  const [currentMonth, setCurrentMonth] = useState(() => {
-    const now = new Date()
-    return new Date(now.getFullYear(), now.getMonth(), 1)
-  })
-  const [checkinLoading, setCheckinLoading] = useState(false)
-  const [initialLoaded, setInitialLoaded] = useState(false)
-  const [collapsed, setCollapsed] = useState<boolean>(false)
+  const today = dayjs().tz(SERVER_TZ).format('YYYY-MM-DD')
+  const current = useCheckinMonth(today.slice(0, 7))
+  const [calendarOpen, setCalendarOpen] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
 
-  const currentMonthStr = useMemo(() => {
-    const y = currentMonth.getFullYear()
-    const m = String(currentMonth.getMonth() + 1).padStart(2, '0')
-    return `${y}-${m}`
-  }, [currentMonth])
+  const stats = current.data
+  const checkedToday = stats?.checked_in_today === true
+  const todayAward = stats?.records?.find(
+    (record) => record.checkin_date === today
+  )?.quota_awarded
 
-  // Fetch checkin status
-  /* eslint-disable @tanstack/query/exhaustive-deps */
-  const {
-    data: checkinData,
-    isLoading,
-    refetch,
-  } = useQuery({
-    queryKey: ['checkin-status', currentMonthStr],
-    queryFn: async () => {
-      const res = await getCheckinStatus(currentMonthStr)
-      if (res.success && res.data) {
-        return res.data
-      }
-      throw new Error(res.message || t('Failed to fetch checkin status'))
-    },
-    enabled: props.checkinEnabled,
-    staleTime: 30000,
-  })
-  /* eslint-enable @tanstack/query/exhaustive-deps */
-
-  const checkinRecordsMap = useMemo(() => {
-    const map: Record<string, number> = {}
-    const records = checkinData?.stats?.records || []
-    records.forEach((record: CheckinRecord) => {
-      map[record.checkin_date] = record.quota_awarded
-    })
-    return map
-  }, [checkinData?.stats?.records])
-
-  const monthlyQuota = useMemo(() => {
-    const records = checkinData?.stats?.records || []
-    return records.reduce(
-      (sum: number, record: CheckinRecord) => sum + (record.quota_awarded || 0),
-      0
-    )
-  }, [checkinData?.stats?.records])
-
-  const todayString = useMemo(() => {
-    const d = new Date()
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-  }, [])
-
-  const checkedToday = checkinData?.stats?.checked_in_today === true
-  const todayAward = checkinRecordsMap[todayString]
-
-  useEffect(() => {
-    if (initialLoaded) return
-    if (isLoading) return
-    if (!checkinData) return
-    setCollapsed(checkedToday)
-    setInitialLoaded(true)
-  }, [checkinData, checkedToday, initialLoaded, isLoading])
-
-  const doCheckin = useCallback(async () => {
-    setCheckinLoading(true)
+  const checkIn = async () => {
+    setSubmitting(true)
     try {
       const res = await performCheckin()
       if (res.success && res.data) {
         toast.success(
           `${t('Check-in successful! Received')} ${formatQuotaWithCurrency(res.data.quota_awarded)}`
         )
-        refetch()
+        await current.refetch()
       } else {
         toast.error(res.message || t('Check-in failed'))
       }
     } catch (_error) {
       toast.error(t('Check-in failed'))
     } finally {
-      setCheckinLoading(false)
+      setSubmitting(false)
     }
-  }, [refetch, t])
-
-  const handlePrevMonth = () => {
-    setCurrentMonth(
-      new Date(currentMonth.getFullYear(), currentMonth.getMonth() - 1, 1)
-    )
-  }
-
-  const handleNextMonth = () => {
-    setCurrentMonth(
-      new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 1)
-    )
-  }
-
-  // Build calendar grid
-  const calendarDays = useMemo(() => {
-    const year = currentMonth.getFullYear()
-    const month = currentMonth.getMonth()
-    const firstDay = new Date(year, month, 1)
-    const lastDay = new Date(year, month + 1, 0)
-    const daysInMonth = lastDay.getDate()
-    const startDayOfWeek = firstDay.getDay() // 0 = Sunday
-
-    const days: Array<{ date: Date; isCurrentMonth: boolean }> = []
-
-    // Fill leading empty days
-    for (let i = 0; i < startDayOfWeek; i++) {
-      const d = new Date(year, month, -startDayOfWeek + i + 1)
-      days.push({ date: d, isCurrentMonth: false })
-    }
-
-    // Fill current month days
-    for (let i = 1; i <= daysInMonth; i++) {
-      days.push({ date: new Date(year, month, i), isCurrentMonth: true })
-    }
-
-    // Fill trailing empty days to complete the grid
-    const remaining = 7 - (days.length % 7)
-    if (remaining < 7) {
-      for (let i = 1; i <= remaining; i++) {
-        days.push({ date: new Date(year, month + 1, i), isCurrentMonth: false })
-      }
-    }
-
-    return days
-  }, [currentMonth])
-
-  const weekDays = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa']
-
-  if (!props.checkinEnabled) {
-    return null
-  }
-
-  if (isLoading) {
-    return (
-      <div className='bg-card overflow-hidden rounded-2xl border'>
-        <div className='p-6'>
-          <div className='flex items-start justify-between gap-4'>
-            <div className='flex items-center gap-3'>
-              <Skeleton className='h-10 w-10 rounded-full' />
-              <div className='space-y-2'>
-                <Skeleton className='h-5 w-32' />
-                <Skeleton className='h-3 w-56' />
-              </div>
-            </div>
-            <Skeleton className='h-9 w-28 rounded-full' />
-          </div>
-        </div>
-      </div>
-    )
   }
 
   return (
-    <TooltipProvider delayDuration={100}>
-      <div className='bg-card overflow-hidden rounded-2xl border'>
-        {/* Header */}
-        <div className='border-b p-4 sm:p-6'>
-          <div className='flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4'>
+    <section className='overflow-hidden rounded-lg border'>
+      <div className='flex flex-wrap items-center justify-between gap-x-4 gap-y-3 px-4 py-3 sm:px-5'>
+        <div className='min-w-0'>
+          <h2 className='text-base font-semibold'>{t('Daily Check-in')}</h2>
+          {current.isPending && <Skeleton className='mt-1 h-5 w-48' />}
+          {current.isError && !stats && (
+            <InlineError
+              className='mt-1'
+              message={t('Failed to fetch checkin status')}
+              onRetry={() => void current.refetch()}
+              retrying={current.isFetching}
+            />
+          )}
+          {stats && (
+            <p className='text-muted-foreground mt-0.5 text-sm'>
+              {checkedToday && todayAward !== undefined
+                ? `${t('Today')} +${formatQuotaWithCurrency(todayAward)}`
+                : t('Check in daily to receive random quota rewards')}
+            </p>
+          )}
+        </div>
+        {stats && (
+          <div className='flex flex-wrap items-center gap-2'>
             <Button
-              type='button'
-              variant='ghost'
-              className='flex h-auto min-w-0 flex-1 items-start gap-3 p-0 text-left whitespace-normal hover:bg-transparent'
-              onClick={() => setCollapsed((v) => !v)}
+              variant='outline'
+              size='sm'
+              aria-expanded={calendarOpen}
+              onClick={() => setCalendarOpen((open) => !open)}
             >
-              <div className='bg-primary/10 text-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-xl sm:h-11 sm:w-11'>
-                <CalendarDays
-                  className='h-4 w-4 sm:h-5 sm:w-5'
-                  strokeWidth={2}
-                />
-              </div>
-              <div className='min-w-0 flex-1'>
-                <div className='flex flex-wrap items-center gap-1.5 sm:gap-2'>
-                  <h3 className='text-base font-semibold tracking-tight sm:text-lg'>
-                    {t('Daily Check-in')}
-                  </h3>
-                  {checkedToday && (
-                    <div className='inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-600 sm:gap-1.5 sm:px-2.5 sm:text-xs dark:text-emerald-400'>
-                      <Sparkles className='h-2.5 w-2.5 sm:h-3 sm:w-3' />
-                      {t('Checked in')}
-                    </div>
-                  )}
-                  <span className='text-muted-foreground inline-flex items-center'>
-                    {collapsed ? (
-                      <ChevronDown className='h-4 w-4' />
-                    ) : (
-                      <ChevronUp className='h-4 w-4' />
-                    )}
-                  </span>
-                </div>
-                <p className='text-muted-foreground mt-1 line-clamp-2 text-xs sm:text-sm'>
-                  {checkedToday && todayAward !== undefined
-                    ? `${t('Today')} +${formatQuotaWithCurrency(todayAward)}`
-                    : t('Check in daily to receive random quota rewards')}
-                </p>
-              </div>
+              <CalendarDays />
+              {calendarOpen ? t('Hide calendar') : t('View calendar')}
             </Button>
             <Button
-              onClick={() => doCheckin()}
-              disabled={checkinLoading || checkedToday}
               size='sm'
-              className='w-full shrink-0 rounded-full sm:w-auto'
+              disabled={submitting || checkedToday}
+              onClick={() => void checkIn()}
             >
-              {checkinLoading
-                ? t('Loading...')
-                : checkedToday
-                  ? t('Checked in')
-                  : t('Check in now')}
+              {submitting && <Loader2 className='animate-spin' />}
+              {checkedToday && <Check />}
+              {checkedToday ? t('Checked in') : t('Check in now')}
+            </Button>
+          </div>
+        )}
+      </div>
+      {calendarOpen && stats && <CheckinCalendar today={today} />}
+    </section>
+  )
+}
+
+function CheckinCalendar({ today }: { today: string }) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const currentMonth = today.slice(0, 7)
+  const [month, setMonth] = useState(currentMonth)
+  const [selected, setSelected] = useState<string | null>(null)
+  const query = useCheckinMonth(month)
+
+  const awards = useMemo(
+    () =>
+      new Map(
+        (query.data?.records ?? []).map((record) => [
+          record.checkin_date,
+          record.quota_awarded,
+        ])
+      ),
+    [query.data?.records]
+  )
+  const monthlyQuota = [...awards.values()].reduce((sum, v) => sum + v, 0)
+  const selectedAward = selected ? awards.get(selected) : undefined
+
+  // 用 UTC 日期只做日历排版，避免浏览器时区影响
+  const first = dayjs.utc(`${month}-01`)
+  const leadingDays = first.day()
+  const days = Array.from({ length: first.daysInMonth() }, (_, i) =>
+    first.add(i, 'day').format('YYYY-MM-DD')
+  )
+  const weekday = new Intl.DateTimeFormat(locale, {
+    weekday: 'short',
+    timeZone: 'UTC',
+  })
+  // 2023-01-01 是星期日
+  const weekDays = Array.from({ length: 7 }, (_, i) =>
+    weekday.format(Date.UTC(2023, 0, 1 + i))
+  )
+  const monthTitle = new Intl.DateTimeFormat(locale, {
+    year: 'numeric',
+    month: 'long',
+    timeZone: 'UTC',
+  }).format(first.valueOf())
+
+  const changeMonth = (offset: number) => {
+    setMonth(first.add(offset, 'month').format('YYYY-MM'))
+    setSelected(null)
+  }
+
+  return (
+    <div className='grid gap-4 border-t p-4 sm:p-5 @3xl/content:grid-cols-2 @3xl/content:items-start'>
+      <div className='min-w-0 space-y-2'>
+        <div className='flex items-center justify-between gap-2'>
+          <h3 className='text-sm font-medium'>{monthTitle}</h3>
+          <div className='flex gap-1'>
+            <Button
+              variant='ghost'
+              size='icon-sm'
+              aria-label={t('Previous month')}
+              onClick={() => changeMonth(-1)}
+            >
+              <ChevronLeft />
+            </Button>
+            <Button
+              variant='ghost'
+              size='icon-sm'
+              aria-label={t('Next month')}
+              disabled={month >= currentMonth}
+              onClick={() => changeMonth(1)}
+            >
+              <ChevronRight />
             </Button>
           </div>
         </div>
-
-        {!collapsed ? (
-          <>
-            {/* Stats */}
-            <div className='grid grid-cols-3 gap-px border-b'>
-              <div className='bg-card p-3 text-center sm:p-5'>
-                <div className='text-xl font-semibold tracking-tight tabular-nums sm:text-2xl'>
-                  {checkinData?.stats?.total_checkins || 0}
-                </div>
-                <div className='text-muted-foreground mt-0.5 text-[10px] font-medium sm:mt-1 sm:text-xs'>
-                  {t('Total check-ins')}
-                </div>
+        {query.isError && !query.data ? (
+          <InlineError
+            message={t('Failed to fetch checkin status')}
+            onRetry={() => void query.refetch()}
+            retrying={query.isFetching}
+          />
+        ) : (
+          <div className='grid grid-cols-7 gap-1 text-center text-sm'>
+            {weekDays.map((day) => (
+              <div key={day} className='text-muted-foreground py-1 text-xs'>
+                {day}
               </div>
-              <div className='bg-card p-3 text-center sm:p-5'>
-                <div className='text-xl font-semibold tracking-tight tabular-nums sm:text-2xl'>
-                  {formatQuotaWithCurrency(monthlyQuota, { digitsLarge: 0 })}
-                </div>
-                <div className='text-muted-foreground mt-0.5 text-[10px] font-medium sm:mt-1 sm:text-xs'>
-                  {t('This month')}
-                </div>
-              </div>
-              <div className='bg-card p-3 text-center sm:p-5'>
-                <div className='text-xl font-semibold tracking-tight tabular-nums sm:text-2xl'>
-                  {formatQuotaWithCurrency(
-                    checkinData?.stats?.total_quota || 0,
-                    {
-                      digitsLarge: 0,
-                    }
-                  )}
-                </div>
-                <div className='text-muted-foreground mt-0.5 text-[10px] font-medium sm:mt-1 sm:text-xs'>
-                  {t('Total earned')}
-                </div>
-              </div>
-            </div>
-
-            {/* Calendar */}
-            <div className='p-4 sm:p-6'>
-              <div className='space-y-3 sm:space-y-4'>
-                {/* Month navigation */}
-                <div className='flex items-center justify-between'>
-                  <h4 className='text-xs font-semibold sm:text-sm'>
-                    {dayjs(currentMonth).format('YYYY-MM')}
-                  </h4>
-                  <div className='flex items-center gap-0.5 sm:gap-1'>
-                    <Button
-                      variant='ghost'
-                      size='icon'
-                      className='h-7 w-7 sm:h-8 sm:w-8'
-                      onClick={handlePrevMonth}
-                    >
-                      <ChevronLeft className='h-3.5 w-3.5 sm:h-4 sm:w-4' />
-                    </Button>
-                    <Button
-                      variant='ghost'
-                      size='icon'
-                      className='h-7 w-7 sm:h-8 sm:w-8'
-                      onClick={handleNextMonth}
-                    >
-                      <ChevronRight className='h-3.5 w-3.5 sm:h-4 sm:w-4' />
-                    </Button>
-                  </div>
-                </div>
-
-                {/* Calendar grid */}
-                <div className='grid grid-cols-7 gap-0.5 sm:gap-1'>
-                  {/* Week day headers */}
-                  {weekDays.map((day) => (
-                    <div
-                      key={day}
-                      className='text-muted-foreground flex h-7 items-center justify-center text-[10px] font-medium sm:h-8 sm:text-xs'
-                    >
-                      {day}
-                    </div>
-                  ))}
-
-                  {/* Calendar days */}
-                  {calendarDays.map((dayObj, idx) => {
-                    const dateStr = `${dayObj.date.getFullYear()}-${String(
-                      dayObj.date.getMonth() + 1
-                    ).padStart(2, '0')}-${String(
-                      dayObj.date.getDate()
-                    ).padStart(2, '0')}`
-                    const isToday = dateStr === todayString
-                    const quotaAwarded = checkinRecordsMap[dateStr]
-                    const isCheckedIn = quotaAwarded !== undefined
-                    const dayNum = dayObj.date.getDate()
-
-                    const dayButton = (
-                      <Button
-                        key={idx}
-                        variant={isToday ? 'default' : 'ghost'}
-                        disabled={!dayObj.isCurrentMonth}
-                        className={cn(
-                          'relative flex h-9 w-full flex-col items-center justify-center rounded-lg px-0 text-xs font-medium sm:h-10 sm:text-sm',
-                          !dayObj.isCurrentMonth &&
-                            'text-muted-foreground/40 cursor-default',
-                          isToday && 'hover:bg-primary/90',
-                          !isToday && isCheckedIn && 'font-semibold'
-                        )}
-                      >
-                        <span className='tabular-nums'>{dayNum}</span>
-                        {isCheckedIn && !isToday && (
-                          <span className='absolute bottom-0.5 h-1 w-1 rounded-full bg-emerald-500 sm:bottom-1' />
-                        )}
-                      </Button>
-                    )
-
-                    if (isCheckedIn && dayObj.isCurrentMonth) {
-                      return (
-                        <Tooltip key={idx}>
-                          <TooltipTrigger asChild>{dayButton}</TooltipTrigger>
-                          <TooltipContent>
-                            <div className='text-xs'>
-                              <div className='font-medium'>
-                                {t('Checked in')}
-                              </div>
-                              <div className='text-muted-foreground mt-0.5'>
-                                +{formatQuotaWithCurrency(quotaAwarded)}
-                              </div>
-                            </div>
-                          </TooltipContent>
-                        </Tooltip>
-                      )
-                    }
-
-                    return dayButton
-                  })}
-                </div>
-
-                {/* Footer hint */}
-                <div className='text-muted-foreground border-t pt-3 text-center text-[11px] sm:pt-4 sm:text-xs'>
-                  {t('You can only check in once per day')}
-                </div>
-
-                <div className='bg-muted/30 text-muted-foreground rounded-lg border p-3 text-xs'>
-                  <ul className='list-disc space-y-1 pl-5'>
-                    <li>
-                      {t('Check in daily to receive random quota rewards')}
-                    </li>
-                    <li>
-                      {t('Rewards will be added directly to your balance')}
-                    </li>
-                    <li>{t('Do not repeat check-in; only once per day')}</li>
-                  </ul>
-                </div>
-              </div>
-            </div>
-          </>
-        ) : null}
+            ))}
+            {days.map((date, index) => (
+              <CalendarDay
+                key={date}
+                date={date}
+                isToday={date === today}
+                checked={awards.has(date)}
+                selected={date === selected}
+                column={index === 0 ? leadingDays + 1 : undefined}
+                onSelect={() => setSelected(date)}
+              />
+            ))}
+          </div>
+        )}
+        {selected && selectedAward !== undefined && (
+          <p role='status' className='text-sm'>
+            {selected} · {t('Checked in')} +
+            {formatQuotaWithCurrency(selectedAward)}
+          </p>
+        )}
       </div>
-    </TooltipProvider>
+
+      <div className='min-w-0 space-y-3'>
+        <StatGroup
+          aria-label={t('Daily Check-in')}
+          loading={query.isPending}
+          error={query.isError && !query.data}
+          onRetry={() => void query.refetch()}
+          retrying={query.isFetching}
+          items={[
+            {
+              key: 'month',
+              label: monthTitle,
+              value: quotaStat(monthlyQuota, i18n.language),
+            },
+            {
+              key: 'total',
+              label: t('Total earned'),
+              value: quotaStat(query.data?.total_quota, i18n.language),
+            },
+          ]}
+          secondary={[
+            {
+              key: 'count',
+              label: t('Total check-ins'),
+              value: numberStat(query.data?.total_checkins, i18n.language),
+            },
+          ]}
+        />
+        <p className='text-muted-foreground text-xs'>
+          {t('Rewards will be added directly to your balance')}
+        </p>
+      </div>
+    </div>
+  )
+}
+
+function CalendarDay(props: {
+  date: string
+  isToday: boolean
+  checked: boolean
+  selected: boolean
+  column?: number
+  onSelect: () => void
+}) {
+  const { t } = useTranslation()
+  const day = Number(props.date.slice(8))
+  const style = props.column ? { gridColumnStart: props.column } : undefined
+  const className = cn(
+    'flex h-9 items-center justify-center rounded-md tabular-nums',
+    props.isToday && 'border-primary border'
+  )
+
+  if (!props.checked) {
+    return (
+      <div className={cn(className, 'text-muted-foreground')} style={style}>
+        {day}
+      </div>
+    )
+  }
+  return (
+    <button
+      type='button'
+      style={style}
+      aria-pressed={props.selected}
+      aria-label={`${props.date} ${t('Checked in')}`}
+      onClick={props.onSelect}
+      className={cn(
+        className,
+        'bg-primary/10 text-primary focus-visible:ring-ring font-semibold outline-none focus-visible:ring-2',
+        props.selected && 'bg-primary text-primary-foreground'
+      )}
+    >
+      {day}
+    </button>
   )
 }

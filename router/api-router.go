@@ -4,6 +4,7 @@ import (
 	"eflow.local/new-api/controller"
 	taskplugincontroller "eflow.local/new-api/controller/taskplugin"
 	"eflow.local/new-api/middleware"
+	"eflow.local/new-api/model"
 	"eflow.local/new-api/service/taskplugin"
 
 	// Import oauth package to register providers via init()
@@ -36,17 +37,18 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/about", controller.GetAbout)
 		//apiRouter.GET("/midjourney", controller.GetMidjourney)
 		apiRouter.GET("/home_page_content", controller.GetHomePageContent)
-		apiRouter.GET("/pricing", middleware.HeaderNavModulePublicOrUserAuth("pricing"), controller.GetPricing)
+		// 定价与性能按访问者的可用分组裁剪，响应因人而异，禁止中间层缓存。
+		apiRouter.GET("/pricing", middleware.DisableCache(), middleware.HeaderNavModulePublicOrUserAuth("pricing"), controller.GetPricing)
 		apiRouter.GET("/model_ranking", controller.GetModelRanking)
 		perfMetricsRoute := apiRouter.Group("/perf-metrics")
-		perfMetricsRoute.Use(middleware.HeaderNavModulePublicOrUserAuth("pricing"))
+		perfMetricsRoute.Use(middleware.DisableCache(), middleware.HeaderNavModulePublicOrUserAuth("pricing"))
 		{
 			perfMetricsRoute.GET("/summary", controller.GetPerfMetricsSummary)
 			perfMetricsRoute.GET("", controller.GetPerfMetrics)
 		}
 		// 公共邮箱验证码供注册使用，继续保留 Turnstile 防滥发。
-		apiRouter.GET("/verification", middleware.EmailVerificationRateLimit(), middleware.TurnstileCheck(), controller.SendEmailVerification)
-		apiRouter.GET("/reset_password", middleware.CriticalRateLimit(), controller.SendPasswordResetEmail)
+		apiRouter.GET("/verification", middleware.EmailVerificationRateLimit(), middleware.TurnstileActionCheck(), controller.SendEmailVerification)
+		apiRouter.GET("/reset_password", middleware.CriticalRateLimit(), middleware.TurnstileActionCheck(), controller.SendPasswordResetEmail)
 		apiRouter.POST("/user/reset", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.ResetPassword)
 		// OAuth routes - specific routes must come before :provider wildcard
 		// OAuth initialization and callbacks do not share the critical IP bucket
@@ -79,7 +81,7 @@ func SetApiRouter(router *gin.Engine) {
 
 		userRoute := apiRouter.Group("/user")
 		{
-			userRoute.POST("/register", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, middleware.TurnstileCheck(), controller.Register)
+			userRoute.POST("/register", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, middleware.TurnstileActionCheck(), controller.Register)
 			userRoute.POST("/login", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.Login)
 			userRoute.POST("/login/2fa", middleware.CriticalRateLimit(), anonymousRequestBodyLimit, controller.Verify2FALogin)
 			userRoute.POST("/login/verify", middleware.CriticalRateLimit(), middleware.DisableCache(), anonymousRequestBodyLimit, controller.VerifyLogin)
@@ -227,6 +229,9 @@ func SetApiRouter(router *gin.Engine) {
 			ticketAttachmentDownloadRoute.GET("/:id", controller.DownloadTicketAttachment)
 		}
 
+		// eflow: 管理后台侧栏待办数（客服起可读；各项按角色裁剪）
+		apiRouter.GET("/admin/todo", middleware.TicketStaffAuth(), controller.GetAdminTodo)
+
 		// 工单后台路由：客服（role=5）可以访问，客服仅能处理分配给自己或所在组未分配的工单，
 		// 这层可见性在 controller 里通过 ensureTicketAccessible 二次校验。
 		ticketAdminRoute := apiRouter.Group("/ticket/admin")
@@ -235,6 +240,7 @@ func SetApiRouter(router *gin.Engine) {
 			ticketAdminRoute.GET("/", controller.GetAllTickets)
 			ticketAdminRoute.GET("/staff", controller.ListTicketStaff)
 			ticketAdminRoute.POST("/invoice-export", middleware.AdminAuth(), controller.ExportTicketInvoices)
+			ticketAdminRoute.POST("/:id/invoice/deliver", middleware.AdminAuth(), controller.DeliverTicketInvoice)
 			ticketAdminRoute.GET("/:id", controller.GetTicket)
 			ticketAdminRoute.GET("/:id/user-profile", controller.GetTicketUserProfile)
 			ticketAdminRoute.POST("/:id/message", controller.CreateAdminTicketMessage)
@@ -253,6 +259,10 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.GET("/", controller.GetOptions)
 			optionRoute.PUT("/", controller.UpdateOption)
 			optionRoute.PUT("/bulk", controller.UpdateOptionsBulk)
+			optionRoute.POST("/price-preview", controller.PreviewModelPrices)
+			optionRoute.GET("/changes", controller.ModelChanges(model.ChangePricing))
+			optionRoute.POST("/changes/preview", controller.RestoreModelChanges(model.ChangePricing, false))
+			optionRoute.POST("/changes/restore", controller.RestoreModelChanges(model.ChangePricing, true))
 			optionRoute.GET("/task_pricing_migration", controller.PreviewTaskPricingMigration)
 			optionRoute.GET("/task_pricing_usage", controller.GetTaskPricingUsage)
 			optionRoute.POST("/task_pricing_migration", controller.ApplyTaskPricingMigration)
@@ -358,6 +368,7 @@ func SetApiRouter(router *gin.Engine) {
 		channelRoute.Use(middleware.AdminAuth())
 		{
 			channelRoute.GET("/priority/order", controller.GetChannelPriorityOrder)
+			channelRoute.POST("/:id/sub2api", middleware.CriticalRateLimit(), controller.Sub2APIChannel)
 			channelRoute.POST("/priority/reorder", controller.ReorderChannelPriority)
 			channelRoute.GET("/", controller.GetAllChannels)
 			channelRoute.GET("/search", controller.SearchChannels)
@@ -405,9 +416,8 @@ func SetApiRouter(router *gin.Engine) {
 			// eflow: multi-key scheduler 状态快照（admin-api 状态面板用）。
 			// per-channel 返回 (key_fp, model) 上的实时 RPM/TPM/in_flight/cool_until。
 			channelRoute.GET("/:id/scheduler/state", controller.GetSchedulerState)
-			// eflow: 协议路由。探测只记录结果，确认后才写入渠道允许的上游协议。
+			// eflow: 协议探测只记录结果（路由编辑器据此推荐预设），不改路由。
 			channelRoute.POST("/:id/protocols/probe", controller.ProbeChannelProtocols)
-			channelRoute.PUT("/:id/protocols", controller.ConfirmChannelProtocols)
 		}
 		tokenRoute := apiRouter.Group("/token")
 		tokenRoute.Use(middleware.UserAuth())
@@ -427,7 +437,7 @@ func SetApiRouter(router *gin.Engine) {
 		usageRoute.Use(middleware.CORS(), middleware.CriticalRateLimit())
 		{
 			tokenUsageRoute := usageRoute.Group("/token")
-			tokenUsageRoute.Use(middleware.TokenAuthReadOnly())
+			tokenUsageRoute.Use(middleware.TokenUsageAuth(), middleware.DisableCache())
 			{
 				tokenUsageRoute.GET("/", controller.GetTokenUsage)
 			}
@@ -488,6 +498,8 @@ func SetApiRouter(router *gin.Engine) {
 		// eflow: 离线导出——后台异步跑（最多 30w 行）+ 把 ZIP 发到邮箱，避免大区间同步导出卡死。
 		// 入队很轻，真正的并发控制在任务级锁（见 controller/log_export_async.go），这里只用 SRX 防刷。
 		logRoute.GET("/self/export-async", middleware.UserAuth(), middleware.SearchRateLimitWithMark("SRX"), controller.ExportUserLogsAsync)
+		// eflow: 离线导出的下载链接：只有发起导出的账号能下（见 controller/log_export_download.go）。
+		logRoute.GET("/export/download/:id", middleware.UserAuth(), middleware.SearchRateLimitWithMark("SRX"), controller.DownloadLogExport)
 		logRoute.GET("/self/search", middleware.UserAuth(), middleware.SearchRateLimitWithMark("SRQ"), controller.SearchUserLogs)
 		// eflow: 超级管理员导出指定用户日志（user_id 必填，仅 root），格式与用户自助导出一致；
 		// 同步导出同样限流 + 单并发，离线导出发到发起人自己的邮箱。
@@ -499,6 +511,8 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/audit/self", middleware.DisableCache(), middleware.UserAuth(), middleware.SearchRateLimitWithMark("SRA"), controller.GetAuditLogs)
 
 		dataRoute := apiRouter.Group("/data")
+		// 管理员仪表盘的全站性能汇总（含私有分组）；公开的 /api/perf-metrics/summary 只汇总访问者可用分组。
+		dataRoute.GET("/perf-metrics/summary", middleware.DisableCache(), middleware.AdminAuth(), controller.GetDashboardPerfMetricsSummary)
 		dataRoute.GET("/", middleware.AdminAuth(), controller.GetAllQuotaDates)
 		dataRoute.GET("/users", middleware.AdminAuth(), controller.GetQuotaDatesByUser)
 		dataRoute.GET("/self", middleware.UserAuth(), controller.GetUserQuotaDates)
@@ -553,8 +567,13 @@ func SetApiRouter(router *gin.Engine) {
 			modelsRoute.POST("/catalog/preview", controller.PreviewModelCatalogDocument)
 			modelsRoute.GET("/catalog/source-preview", controller.PreviewModelCatalogSource)
 			modelsRoute.GET("/sync_upstream/preview", controller.SyncUpstreamPreview)
+			modelsRoute.GET("/changes", controller.ModelChanges(model.ChangeMetadata))
+			modelsRoute.POST("/changes/preview", controller.RestoreModelChanges(model.ChangeMetadata, false))
+			modelsRoute.POST("/changes/restore", controller.RestoreModelChanges(model.ChangeMetadata, true))
 			modelsRoute.POST("/sync_upstream", controller.SyncUpstreamModels)
 			modelsRoute.GET("/missing", controller.GetMissingModels)
+			// eflow: 返回全站绝对用量，上游是 AdminAuth，这里收紧到 Root。
+			modelsRoute.GET("/square_usage", middleware.RootAuth(), controller.GetModelSquareUsage)
 			modelsRoute.GET("/", controller.GetAllModelsMeta)
 			modelsRoute.GET("/search", controller.SearchModelsMeta)
 			modelsRoute.GET("/:id", controller.GetModelMeta)

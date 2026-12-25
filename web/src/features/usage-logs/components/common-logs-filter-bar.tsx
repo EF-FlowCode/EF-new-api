@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, type ReactNode } from 'react'
 import { useQueryClient, useIsFetching } from '@tanstack/react-query'
-import { useNavigate, getRouteApi } from '@tanstack/react-router'
+import { useNavigate, useSearch } from '@tanstack/react-router'
 import {
   ChevronDown,
   Download,
@@ -16,7 +16,7 @@ import { useAuthStore } from '@/stores/auth-store'
 import { getRequestErrorMessage } from '@/lib/api'
 import { ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
-import { useIsAdmin } from '@/hooks/use-admin'
+import { useAdminView } from '@/hooks/use-admin-view'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -40,7 +40,7 @@ import {
 import { LogGroupFilter } from './log-group-filter'
 import { useUsageLogsContext } from './usage-logs-provider'
 
-const route = getRouteApi('/_authenticated/usage-logs/$section')
+// eflow: 宽松读取 search，兼容 /usage-logs/$section 与 /admin/logs/*。
 const logTypeValues = ['0', '1', '2', '3', '4', '5', '6'] as const
 
 type LogTypeValue = (typeof logTypeValues)[number]
@@ -61,14 +61,16 @@ export function CommonLogsFilterBar({
   viewOptions,
 }: CommonLogsFilterBarProps) {
   const { t } = useTranslation()
-  const navigate = useNavigate()
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const navigate = useNavigate() as unknown as (opts: any) => void
   const queryClient = useQueryClient()
-  const searchParams = route.useSearch()
-  const isAdmin = useIsAdmin()
-  // eflow: 导出他人日志只开放给超级管理员（后端 /api/log/export 挂 RootAuth）。
-  const isSuperAdmin = useAuthStore(
+  const searchParams = useSearch({ strict: false }) as Record<string, unknown>
+  const isAdmin = useAdminView()
+  // eflow: 导出他人日志只开放给超级管理员（后端 /api/log/export 挂 RootAuth），且只在管理端。
+  const isRoot = useAuthStore(
     (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
   )
+  const isSuperAdmin = isRoot && isAdmin
   const { sensitiveVisible, setSensitiveVisible } = useUsageLogsContext()
   const fetchingLogs = useIsFetching({ queryKey: ['logs'] })
 
@@ -85,14 +87,14 @@ export function CommonLogsFilterBar({
   useEffect(() => {
     const next: Partial<CommonLogFilters> = {}
     if (searchParams.startTime)
-      next.startTime = new Date(searchParams.startTime)
-    if (searchParams.endTime) next.endTime = new Date(searchParams.endTime)
+      next.startTime = new Date(searchParams.startTime as string)
+    if (searchParams.endTime) next.endTime = new Date(searchParams.endTime as string)
     if (searchParams.channel) next.channel = String(searchParams.channel)
-    if (searchParams.model) next.model = searchParams.model
-    if (searchParams.token) next.token = searchParams.token
-    if (searchParams.username) next.username = searchParams.username
-    if (searchParams.userId) next.userId = searchParams.userId
-    if (searchParams.requestId) next.requestId = searchParams.requestId
+    if (searchParams.model) next.model = searchParams.model as string
+    if (searchParams.token) next.token = searchParams.token as string
+    if (searchParams.username) next.username = searchParams.username as string
+    if (searchParams.userId) next.userId = searchParams.userId as string
+    if (searchParams.requestId) next.requestId = searchParams.requestId as string
 
     if (Object.keys(next).length > 0) {
       setFilters((prev) => ({ ...prev, ...next }))
@@ -115,7 +117,7 @@ export function CommonLogsFilterBar({
   ])
 
   useEffect(() => {
-    setFilters((prev) => ({ ...prev, group: searchParams.group || '' }))
+    setFilters((prev) => ({ ...prev, group: (searchParams.group as string) || '' }))
   }, [searchParams.group])
 
   const handleChange = useCallback(
@@ -128,8 +130,8 @@ export function CommonLogsFilterBar({
   const handleApply = useCallback(() => {
     const filterParams = buildSearchParams(filters, 'common')
     navigate({
-      to: '/usage-logs/$section',
-      params: { section: 'common' },
+      // 两端共用：留在当前页面，不跳出管理端
+      to: '.',
       search: {
         ...filterParams,
         ...(logType ? { type: [logType] } : {}),
@@ -147,8 +149,7 @@ export function CommonLogsFilterBar({
     setLogType('')
 
     navigate({
-      to: '/usage-logs/$section',
-      params: { section: 'common' },
+      to: '.',
       search: {
         page: 1,
         startTime: start.getTime(),

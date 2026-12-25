@@ -6,7 +6,9 @@ param(
     [string]$Config = '',
     [string]$Release = '',
     [string]$Baseline = '',
-    [switch]$Maintenance
+    [switch]$Maintenance,
+    # Task plugins whose billing replay may differ, e.g. -AcceptPluginChange doubao,kling
+    [string[]]$AcceptPluginChange = @()
 )
 $ErrorActionPreference = 'Stop'
 $python = if ($env:NEW_API_PYTHON) { $env:NEW_API_PYTHON } else { 'E:\path\python\python.exe' }
@@ -15,5 +17,6 @@ if ($Config) { $arguments += @('--config', $Config) }
 if ($Release) { $arguments += @('--release', $Release) }
 if ($Baseline) { $arguments += @('--baseline', $Baseline) }
 if ($Maintenance) { $arguments += '--maintenance' }
+if ($AcceptPluginChange.Count -gt 0) { $arguments += @('--accept-plugin-change', ($AcceptPluginChange -join ',')) }
 & $python @arguments
 exit $LASTEXITCODE

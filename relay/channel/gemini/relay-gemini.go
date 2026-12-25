@@ -15,6 +15,7 @@ import (
 	"eflow.local/new-api/dto"
 	"eflow.local/new-api/logger"
 	relaycommon "eflow.local/new-api/relay/common"
+	relayconstant "eflow.local/new-api/relay/constant"
 	"eflow.local/new-api/relay/helper"
 	relaydto "eflow.local/new-api/relaykit/dto"
 	"eflow.local/new-api/service"
@@ -41,7 +42,7 @@ func ThinkingAdaptor(request *dto.GeminiChatRequest, info *relaycommon.RelayInfo
 func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (*dto.Usage, *types.NewAPIError) {
 	var usage = &dto.Usage{}
 	hasUsageMetadata := false
-	var imageCount int
+	var inlineOutput geminiInlineOutput
 	responseText := strings.Builder{}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
@@ -51,17 +52,16 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			return
 		}
 		info.ObserveResponseModel(gjson.Get(data, "modelVersion").Str)
+		info.ObserveGeminiSearch(&geminiResponse)
 
 		if len(geminiResponse.Candidates) == 0 && geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
 			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, fmt.Sprintf("gemini_block_reason=%s", *geminiResponse.PromptFeedback.BlockReason))
 		}
 
-		// 统计图片数量
+		// 统计图片与音频输出（只在完全没有 usageMetadata 时用于估算）
+		inlineOutput.observe(&geminiResponse)
 		for _, candidate := range geminiResponse.Candidates {
 			for _, part := range candidate.Content.Parts {
-				if part.InlineData != nil && part.InlineData.MimeType != "" {
-					imageCount++
-				}
 				if part.Text != "" {
 					responseText.WriteString(part.Text)
 				}
@@ -84,11 +84,18 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		if !callback(data, &geminiResponse) {
 			sr.Stop(fmt.Errorf("gemini callback stopped"))
 		}
-	})
+	}, helper.WithFirstResponsePredicate(helper.HasGeminiStreamOutput))
 
-	if !hasUsageMetadata && imageCount != 0 {
-		if usage.CompletionTokens == 0 {
-			usage.CompletionTokens = imageCount * 1400
+	// eflow: 只要收到过 usageMetadata（即使全 0）就以上游为准，不估算；完全没有时才按
+	// 内联媒体估算：图片每张 1400，PCM 音频按时长 25 token/秒记为音频输出，其它媒体不计
+	// （移植上游 3333fc676，不跟上游对只有 prompt 的 usage 的补齐）。
+	if !hasUsageMetadata {
+		if inlineOutput.fillZeroCompletion(usage) {
+			// eflow 自加：按内联媒体估出输出时，输入也按本地估算补上（与 ResponseText2Usage
+			// 同一来源 info.GetEstimatePromptTokens()，并同样标记本地计数），不再记 0。
+			common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+			usage.PromptTokens = info.GetEstimatePromptTokens()
+			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 		}
 	}
 
@@ -200,6 +207,7 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	info.ObserveResponseModel(gjson.GetBytes(responseBody, "modelVersion").Str)
+	info.ObserveGeminiSearch(&geminiResponse)
 	if len(geminiResponse.Candidates) == 0 {
 		usage, usageErr := service.UsageFromGeminiMetadata(geminiResponse.GetUsageMetadata(), info.GetEstimatePromptTokens())
 		if usageErr != nil {
@@ -343,13 +351,27 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		Data:    make([]dto.ImageData, 0, len(geminiResponse.Predictions)),
 	}
 
+	filteredReason := ""
 	for _, prediction := range geminiResponse.Predictions {
 		if prediction.RaiFilteredReason != "" {
+			filteredReason = prediction.RaiFilteredReason
 			continue // skip filtered image
+		}
+		if strings.TrimSpace(prediction.BytesBase64Encoded) == "" {
+			continue // eflow: 没有图片内容的条目不返回，也不计费
 		}
 		openAIResponse.Data = append(openAIResponse.Data, dto.ImageData{
 			B64Json: prediction.BytesBase64Encoded,
 		})
+	}
+
+	// eflow: 按次定价按实际张数结算（参考上游 b373c5fee）。全部被过滤时返回空的 data，不收费。
+	generatedImages := len(openAIResponse.Data)
+	if info.RelayMode == relayconstant.RelayModeImagesGenerations || info.RelayMode == relayconstant.RelayModeImagesEdits {
+		info.ReconcileImageCount(generatedImages, c.Request.Context().Err() == nil)
+	}
+	if generatedImages == 0 && filteredReason != "" {
+		common.SetContextKey(c, constant.ContextKeyAdminRejectReason, "gemini_image_filtered="+filteredReason)
 	}
 
 	jsonResponse, jsonErr := json.Marshal(openAIResponse)
@@ -364,7 +386,6 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	// https://github.com/google-gemini/cookbook/blob/719a27d752aac33f39de18a8d3cb42a70874917e/quickstarts/Counting_Tokens.ipynb
 	// each image has fixed 258 tokens
 	const imageTokens = 258
-	generatedImages := len(openAIResponse.Data)
 
 	usage := &dto.Usage{
 		PromptTokens:     imageTokens * generatedImages, // each generated image has fixed 258 tokens
@@ -383,7 +404,7 @@ type GeminiModelsResponse struct {
 func FetchGeminiModels(baseURL, apiKey, proxyURL string) ([]string, error) {
 	client, err := service.GetHttpClientWithProxy(proxyURL)
 	if err != nil {
-		return nil, fmt.Errorf("创建HTTP客户端失败: %v", err)
+		return nil, fmt.Errorf("failed to create HTTP client: %v", err)
 	}
 	// net/http keeps x-goog-api-key on cross-host redirects; do not follow them.
 	client = service.NewRedirectlessHTTPClient(client)
@@ -402,7 +423,7 @@ func FetchGeminiModels(baseURL, apiKey, proxyURL string) ([]string, error) {
 		request, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 		if err != nil {
 			cancel()
-			return nil, fmt.Errorf("创建请求失败: %v", err)
+			return nil, fmt.Errorf("failed to create request: %v", err)
 		}
 
 		request.Header.Set("x-goog-api-key", apiKey)
@@ -410,26 +431,26 @@ func FetchGeminiModels(baseURL, apiKey, proxyURL string) ([]string, error) {
 		response, err := client.Do(request)
 		if err != nil {
 			cancel()
-			return nil, fmt.Errorf("请求失败: %v", err)
+			return nil, fmt.Errorf("request failed: %v", err)
 		}
 
 		if response.StatusCode != http.StatusOK {
 			body, _ := io.ReadAll(response.Body)
 			response.Body.Close()
 			cancel()
-			return nil, fmt.Errorf("服务器返回错误 %d: %s", response.StatusCode, string(body))
+			return nil, fmt.Errorf("server returned error %d: %s", response.StatusCode, string(body))
 		}
 
 		body, err := io.ReadAll(response.Body)
 		response.Body.Close()
 		cancel()
 		if err != nil {
-			return nil, fmt.Errorf("读取响应失败: %v", err)
+			return nil, fmt.Errorf("failed to read response: %v", err)
 		}
 
 		var modelsResponse GeminiModelsResponse
 		if err = common.Unmarshal(body, &modelsResponse); err != nil {
-			return nil, fmt.Errorf("解析响应失败: %v", err)
+			return nil, fmt.Errorf("failed to parse response: %v", err)
 		}
 
 		for _, model := range modelsResponse.Models {

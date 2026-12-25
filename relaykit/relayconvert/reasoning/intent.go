@@ -133,32 +133,63 @@ func ParseEffort(value string) (Effort, error) {
 	}
 }
 
-func normalizeIntent(intent Intent) (Intent, error) {
+// Adjustment codes record a best-effort resolution between reasoning controls
+// (upstream 8a11b4305 reports them as ConversionDiagnostic). eflow has no
+// conversion-diagnostics collector: callers hand the codes to
+// convmeta.AddReasoningAdjustments, and the host writes them to the consume
+// log's admin_info.reasoning_adjustments.
+const (
+	AdjustmentBudgetAdjusted         = "reasoning_budget_adjusted"
+	AdjustmentExplicitFieldsConflict = "explicit_fields_conflict"
+	AdjustmentSuffixOverrodeRequest  = "suffix_overrode_request"
+	AdjustmentNativeOverrodeStandard = "native_overrode_standard"
+)
+
+func appendAdjustment(adjustments []string, code string) []string {
+	for _, existing := range adjustments {
+		if existing == code {
+			return adjustments
+		}
+	}
+	return append(adjustments, code)
+}
+
+// normalizeIntent canonicalizes one intent. Only unknown effort or mode values
+// are errors; contradictions between mode, effort, and budget are resolved in
+// favor of the more specific control (a numeric budget beats a mode or effort,
+// effort none beats an enabling mode) and reported as adjustments
+// (upstream 8a11b4305).
+func normalizeIntent(intent Intent) (Intent, []string, error) {
 	effort, err := ParseEffort(string(intent.Effort))
 	if err != nil {
-		return Intent{}, err
+		return Intent{}, nil, err
 	}
 	intent.Effort = effort
 
 	switch intent.Mode {
 	case ModeUnset, ModeEnabled, ModeAdaptive, ModeDisabled:
 	default:
-		return Intent{}, fmt.Errorf("unsupported reasoning mode %q", intent.Mode)
+		return Intent{}, nil, fmt.Errorf("unsupported reasoning mode %q", intent.Mode)
 	}
 
+	var adjustments []string
 	if intent.BudgetTokens != nil {
 		budget := *intent.BudgetTokens
 		if budget < -1 {
-			return Intent{}, fmt.Errorf("thinking budget must be -1 or non-negative, got %d", budget)
+			adjustments = appendAdjustment(adjustments, AdjustmentBudgetAdjusted)
+			budget = -1
+			intent.BudgetTokens = &budget
 		}
 		if budget == 0 {
 			if intent.Mode == ModeEnabled || intent.Mode == ModeAdaptive || (intent.Effort != "" && intent.Effort != EffortNone) {
-				return Intent{}, fmt.Errorf("%w: zero budget disables thinking", ErrEffortConflict)
+				adjustments = appendAdjustment(adjustments, AdjustmentExplicitFieldsConflict)
 			}
 			intent.Mode = ModeDisabled
 			intent.Effort = EffortNone
 		} else if intent.Mode == ModeDisabled || intent.Effort == EffortNone {
-			return Intent{}, fmt.Errorf("%w: a non-zero budget enables thinking", ErrEffortConflict)
+			adjustments = appendAdjustment(adjustments, AdjustmentExplicitFieldsConflict)
+			intent.Mode = ModeEnabled
+			intent.Effort = ""
 		} else if intent.Mode == ModeUnset {
 			intent.Mode = ModeEnabled
 		}
@@ -166,108 +197,118 @@ func normalizeIntent(intent Intent) (Intent, error) {
 
 	if intent.Effort == EffortNone {
 		if intent.Mode == ModeEnabled || intent.Mode == ModeAdaptive {
-			return Intent{}, fmt.Errorf("%w: effort none disables thinking", ErrEffortConflict)
+			adjustments = appendAdjustment(adjustments, AdjustmentExplicitFieldsConflict)
 		}
 		intent.Mode = ModeDisabled
 	}
 
-	return intent, nil
+	return intent, adjustments, nil
 }
 
 // MergeExplicitAndSuffix combines structured request fields with a model-name
-// alias. Contradictions are rejected because the alias may carry a distinct
-// billing identity; silently choosing either side would make request semantics
-// and accounting disagree.
-func MergeExplicitAndSuffix(explicit Intent, suffix Intent, model string) (Intent, error) {
-	var err error
-	explicit, err = normalizeIntent(explicit)
+// alias or @ modifier. The model name wins wherever the two disagree: it is
+// also the billing identity, so upstream behavior and accounting must follow
+// it. The alias only overrides what it states explicitly; a bare enable such
+// as -thinking keeps the strength supplied by request fields. Every override
+// is reported as a suffix_overrode_request adjustment (upstream 8a11b4305).
+func MergeExplicitAndSuffix(explicit Intent, suffix Intent, model string) (Intent, []string, error) {
+	explicit, adjustments, err := normalizeIntent(explicit)
 	if err != nil {
-		return Intent{}, err
+		return Intent{}, nil, err
 	}
-	suffix, err = normalizeIntent(suffix)
+	suffix, suffixAdjustments, err := normalizeIntent(suffix)
 	if err != nil {
-		return Intent{}, err
+		return Intent{}, nil, err
+	}
+	for _, code := range suffixAdjustments {
+		adjustments = appendAdjustment(adjustments, code)
 	}
 
 	if !explicit.HasStrength() {
 		if explicit.IncludeThoughts != nil {
 			suffix.IncludeThoughts = explicit.IncludeThoughts
 		}
-		return suffix, nil
+		return suffix, adjustments, nil
 	}
 	if !suffix.HasStrength() {
 		if explicit.IncludeThoughts == nil {
 			explicit.IncludeThoughts = suffix.IncludeThoughts
 		}
-		return explicit, nil
-	}
-
-	explicitDisabled := explicit.Mode == ModeDisabled || explicit.Effort == EffortNone
-	suffixDisabled := suffix.Mode == ModeDisabled || suffix.Effort == EffortNone
-	if explicitDisabled != suffixDisabled {
-		return Intent{}, fmt.Errorf("%w for model %q: explicit fields and model suffix disagree about whether thinking is enabled", ErrEffortConflict, model)
-	}
-	if !explicitDisabled && explicit.Effort != "" && suffix.Effort != "" && explicit.Effort != suffix.Effort {
-		return Intent{}, fmt.Errorf("%w for model %q: explicit effort %q differs from suffix effort %q", ErrEffortConflict, model, explicit.Effort, suffix.Effort)
-	}
-	if explicit.BudgetTokens != nil && suffix.BudgetTokens != nil && *explicit.BudgetTokens != *suffix.BudgetTokens {
-		return Intent{}, fmt.Errorf("%w for model %q: explicit budget %d differs from suffix budget %d", ErrEffortConflict, model, *explicit.BudgetTokens, *suffix.BudgetTokens)
-	}
-	if (explicit.Effort != "" && explicit.Effort != EffortNone && suffix.BudgetTokens != nil) ||
-		(explicit.BudgetTokens != nil && suffix.Effort != "" && suffix.Effort != EffortNone) {
-		return Intent{}, fmt.Errorf("%w for model %q: effort and an exact suffix budget cannot both select reasoning strength", ErrEffortConflict, model)
+		return explicit, adjustments, nil
 	}
 
 	merged := suffix
-	if explicit.Mode != ModeUnset {
-		merged.Mode = explicit.Mode
-	}
-	if explicit.Effort != "" {
-		merged.Effort = explicit.Effort
-	}
-	if explicit.BudgetTokens != nil {
-		merged.BudgetTokens = explicit.BudgetTokens
-		merged.BudgetSource = explicit.BudgetSource
-	}
 	if explicit.IncludeThoughts != nil {
 		merged.IncludeThoughts = explicit.IncludeThoughts
 	}
-	return normalizeIntent(merged)
+	explicitDisabled := explicit.Mode == ModeDisabled || explicit.Effort == EffortNone
+	suffixDisabled := suffix.Mode == ModeDisabled || suffix.Effort == EffortNone
+	if explicitDisabled != suffixDisabled {
+		return merged, appendAdjustment(adjustments, AdjustmentSuffixOverrodeRequest), nil
+	}
+	if suffixDisabled {
+		return merged, adjustments, nil
+	}
+
+	if merged.Mode == ModeEnabled && explicit.Mode == ModeAdaptive {
+		merged.Mode = ModeAdaptive
+	}
+	if suffix.Effort == "" && suffix.BudgetTokens == nil {
+		// A bare enable says nothing about strength; request fields supply it.
+		merged.Effort = explicit.Effort
+		merged.BudgetTokens = explicit.BudgetTokens
+		merged.BudgetSource = explicit.BudgetSource
+		return merged, adjustments, nil
+	}
+	if explicit.Effort != "" && explicit.Effort != suffix.Effort {
+		adjustments = appendAdjustment(adjustments, AdjustmentSuffixOverrodeRequest)
+	}
+	if explicit.BudgetTokens != nil && (suffix.BudgetTokens == nil || *explicit.BudgetTokens != *suffix.BudgetTokens) {
+		adjustments = appendAdjustment(adjustments, AdjustmentSuffixOverrodeRequest)
+	}
+	return merged, adjustments, nil
 }
 
 // MergeExplicit combines two structured representations of the same request.
-// A numeric budget and an effort may coexist: Claude and OpenRouter expose both
-// controls, and keeping both is what lets an in-memory OpenAI pivot preserve an
-// exact budget for budget-based targets while retaining an effort for
-// level-based targets.
-func MergeExplicit(primary Intent, secondary Intent, model string) (Intent, error) {
-	var err error
-	primary, err = normalizeIntent(primary)
+// primary wins wherever they disagree; callers pass the more specific
+// representation first. A numeric budget and an effort may coexist: Claude and
+// OpenRouter expose both controls, and keeping both is what lets an in-memory
+// OpenAI pivot preserve an exact budget for budget-based targets while
+// retaining an effort for level-based targets. Disagreements are reported as
+// explicit_fields_conflict adjustments (upstream 8a11b4305).
+func MergeExplicit(primary Intent, secondary Intent, model string) (Intent, []string, error) {
+	primary, adjustments, err := normalizeIntent(primary)
 	if err != nil {
-		return Intent{}, err
+		return Intent{}, nil, err
 	}
-	secondary, err = normalizeIntent(secondary)
+	secondary, secondaryAdjustments, err := normalizeIntent(secondary)
 	if err != nil {
-		return Intent{}, err
+		return Intent{}, nil, err
+	}
+	for _, code := range secondaryAdjustments {
+		adjustments = appendAdjustment(adjustments, code)
 	}
 
 	if primary.IsEmpty() {
-		return secondary, nil
+		return secondary, adjustments, nil
 	}
 	if secondary.IsEmpty() {
-		return primary, nil
+		return primary, adjustments, nil
 	}
 
 	primaryDisabled := primary.Mode == ModeDisabled || primary.Effort == EffortNone
 	secondaryDisabled := secondary.Mode == ModeDisabled || secondary.Effort == EffortNone
 	if primary.HasStrength() && secondary.HasStrength() && primaryDisabled != secondaryDisabled {
-		return Intent{}, fmt.Errorf("%w for model %q: explicit fields disagree about whether thinking is enabled", ErrEffortConflict, model)
+		if primary.IncludeThoughts == nil {
+			primary.IncludeThoughts = secondary.IncludeThoughts
+		}
+		return primary, appendAdjustment(adjustments, AdjustmentExplicitFieldsConflict), nil
 	}
 	if primary.Effort != "" && secondary.Effort != "" && primary.Effort != secondary.Effort {
-		return Intent{}, fmt.Errorf("%w for model %q: explicit efforts %q and %q differ", ErrEffortConflict, model, primary.Effort, secondary.Effort)
+		adjustments = appendAdjustment(adjustments, AdjustmentExplicitFieldsConflict)
 	}
 	if primary.BudgetTokens != nil && secondary.BudgetTokens != nil && *primary.BudgetTokens != *secondary.BudgetTokens {
-		return Intent{}, fmt.Errorf("%w for model %q: explicit budgets %d and %d differ", ErrEffortConflict, model, *primary.BudgetTokens, *secondary.BudgetTokens)
+		adjustments = appendAdjustment(adjustments, AdjustmentExplicitFieldsConflict)
 	}
 
 	merged := secondary
@@ -284,7 +325,14 @@ func MergeExplicit(primary Intent, secondary Intent, model string) (Intent, erro
 	if primary.IncludeThoughts != nil {
 		merged.IncludeThoughts = primary.IncludeThoughts
 	}
-	return normalizeIntent(merged)
+	merged, mergedAdjustments, err := normalizeIntent(merged)
+	if err != nil {
+		return Intent{}, nil, err
+	}
+	for _, code := range mergedAdjustments {
+		adjustments = appendAdjustment(adjustments, code)
+	}
+	return merged, adjustments, nil
 }
 
 type openRouterReasoning struct {
@@ -294,9 +342,9 @@ type openRouterReasoning struct {
 	Exclude   *bool  `json:"exclude,omitempty"`
 }
 
-func FromOpenAIChat(req *dto.GeneralOpenAIRequest) (Intent, error) {
+func FromOpenAIChat(req *dto.GeneralOpenAIRequest) (Intent, []string, error) {
 	if req == nil {
-		return Intent{}, nil
+		return Intent{}, nil, nil
 	}
 
 	var intent Intent
@@ -304,7 +352,7 @@ func FromOpenAIChat(req *dto.GeneralOpenAIRequest) (Intent, error) {
 	if req.ReasoningEffort != "" {
 		effort, err := ParseEffort(req.ReasoningEffort)
 		if err != nil {
-			return Intent{}, err
+			return Intent{}, nil, err
 		}
 		intent.Effort = effort
 		if effort == EffortNone {
@@ -314,10 +362,11 @@ func FromOpenAIChat(req *dto.GeneralOpenAIRequest) (Intent, error) {
 		}
 	}
 
+	var adjustments []string
 	if len(req.Reasoning) > 0 {
 		var raw openRouterReasoning
 		if err := kitutil.Unmarshal(req.Reasoning, &raw); err != nil {
-			return Intent{}, fmt.Errorf("invalid reasoning config: %w", err)
+			return Intent{}, nil, fmt.Errorf("invalid reasoning config: %w", err)
 		}
 		nested := Intent{BudgetTokens: raw.MaxTokens, Source: SourceExplicit, BudgetSource: SourceExplicit}
 		if raw.Enabled != nil {
@@ -331,7 +380,7 @@ func FromOpenAIChat(req *dto.GeneralOpenAIRequest) (Intent, error) {
 		if raw.Effort != "" {
 			effort, err := ParseEffort(raw.Effort)
 			if err != nil {
-				return Intent{}, err
+				return Intent{}, nil, err
 			}
 			nested.Effort = effort
 			if effort == EffortNone {
@@ -344,15 +393,20 @@ func FromOpenAIChat(req *dto.GeneralOpenAIRequest) (Intent, error) {
 			include := !*raw.Exclude
 			nested.IncludeThoughts = &include
 		}
-		var err error
-		intent, err = MergeExplicit(intent, nested, req.Model)
+		merged, nestedAdjustments, err := MergeExplicit(intent, nested, req.Model)
 		if err != nil {
-			return Intent{}, err
+			return Intent{}, nil, err
 		}
+		intent = merged
+		adjustments = nestedAdjustments
 	}
 
 	if req.ReasoningConversion == nil {
-		return normalizeIntent(intent)
+		normalized, normalizeAdjustments, err := normalizeIntent(intent)
+		if err != nil {
+			return Intent{}, nil, err
+		}
+		return normalized, mergeAdjustments(adjustments, normalizeAdjustments), nil
 	}
 	pivot := Intent{
 		Mode:            Mode(req.ReasoningConversion.Mode),
@@ -369,7 +423,18 @@ func FromOpenAIChat(req *dto.GeneralOpenAIRequest) (Intent, error) {
 			intent.Mode = ModeUnset
 		}
 	}
-	return MergeExplicit(intent, pivot, req.Model)
+	merged, pivotAdjustments, err := MergeExplicit(intent, pivot, req.Model)
+	if err != nil {
+		return Intent{}, nil, err
+	}
+	return merged, mergeAdjustments(adjustments, pivotAdjustments), nil
+}
+
+func mergeAdjustments(adjustments []string, more []string) []string {
+	for _, code := range more {
+		adjustments = appendAdjustment(adjustments, code)
+	}
+	return adjustments
 }
 
 // ApplyToOpenAIChat writes the portable portion of an intent to the OpenAI
@@ -379,7 +444,7 @@ func ApplyToOpenAIChat(req *dto.GeneralOpenAIRequest, intent Intent) error {
 	if req == nil {
 		return nil
 	}
-	intent, err := normalizeIntent(intent)
+	intent, _, err := normalizeIntent(intent)
 	if err != nil {
 		return err
 	}
@@ -407,7 +472,7 @@ func ApplyToOpenAIResponses(req *dto.OpenAIResponsesRequest, intent Intent) erro
 	if req == nil {
 		return nil
 	}
-	intent, err := normalizeIntent(intent)
+	intent, _, err := normalizeIntent(intent)
 	if err != nil {
 		return err
 	}
@@ -436,9 +501,9 @@ func ApplyToOpenAIResponses(req *dto.OpenAIResponsesRequest, intent Intent) erro
 	return nil
 }
 
-func FromOpenAIResponses(req *dto.OpenAIResponsesRequest) (Intent, error) {
+func FromOpenAIResponses(req *dto.OpenAIResponsesRequest) (Intent, []string, error) {
 	if req == nil {
-		return Intent{}, nil
+		return Intent{}, nil, nil
 	}
 	var intent Intent
 	if req.Reasoning != nil {
@@ -446,7 +511,7 @@ func FromOpenAIResponses(req *dto.OpenAIResponsesRequest) (Intent, error) {
 		if req.Reasoning.Effort != "" {
 			effort, err := ParseEffort(req.Reasoning.Effort)
 			if err != nil {
-				return Intent{}, err
+				return Intent{}, nil, err
 			}
 			intent.Effort = effort
 			intent.Mode = ModeEnabled
@@ -480,9 +545,13 @@ func FromOpenAIResponses(req *dto.OpenAIResponsesRequest) (Intent, error) {
 	return MergeExplicit(intent, pivot, req.Model)
 }
 
-func FromClaude(req *dto.ClaudeRequest) (Intent, error) {
+// FromClaude reads Claude's native thinking and output_config controls.
+// eflow keeps the local budget_tokens bounds and the unknown-type rejection:
+// upstream 8a11b4305 dropped them because its RenderClaude renderer clamps
+// budgets, and eflow does not carry that renderer (036ba376d, not followed).
+func FromClaude(req *dto.ClaudeRequest) (Intent, []string, error) {
 	if req == nil {
-		return Intent{}, nil
+		return Intent{}, nil, nil
 	}
 	var intent Intent
 	intent.Source = SourceNative
@@ -496,16 +565,16 @@ func FromClaude(req *dto.ClaudeRequest) (Intent, error) {
 			intent.Mode = ModeDisabled
 			intent.Effort = EffortNone
 		default:
-			return Intent{}, fmt.Errorf("unsupported Claude thinking type %q", req.Thinking.Type)
+			return Intent{}, nil, fmt.Errorf("unsupported Claude thinking type %q", req.Thinking.Type)
 		}
 		intent.BudgetTokens = req.Thinking.BudgetTokens
 		if req.Thinking.BudgetTokens != nil {
 			budget := *req.Thinking.BudgetTokens
 			if budget < 1024 {
-				return Intent{}, fmt.Errorf("Claude thinking budget_tokens must be at least 1024, got %d", budget)
+				return Intent{}, nil, fmt.Errorf("Claude thinking budget_tokens must be at least 1024, got %d", budget)
 			}
 			if req.MaxTokens != nil && uint(budget) >= *req.MaxTokens {
-				return Intent{}, fmt.Errorf("Claude thinking budget_tokens must be less than max_tokens")
+				return Intent{}, nil, fmt.Errorf("Claude thinking budget_tokens must be less than max_tokens")
 			}
 			intent.BudgetSource = SourceNative
 		}
@@ -521,29 +590,33 @@ func FromClaude(req *dto.ClaudeRequest) (Intent, error) {
 	if len(req.OutputConfig) > 0 {
 		var output dto.OutputConfigForEffort
 		if err := kitutil.Unmarshal(req.OutputConfig, &output); err != nil {
-			return Intent{}, fmt.Errorf("invalid Claude output_config: %w", err)
+			return Intent{}, nil, fmt.Errorf("invalid Claude output_config: %w", err)
 		}
 		if output.Effort != "" {
 			effort, err := ParseEffort(output.Effort)
 			if err != nil {
-				return Intent{}, err
+				return Intent{}, nil, err
 			}
 			intent.Effort = effort
 		}
 	}
 	if intent.Mode == ModeDisabled && intent.Effort != "" && intent.Effort != EffortNone {
-		return intent, nil
+		return intent, nil, nil
 	}
 	return normalizeIntent(intent)
 }
 
-func FromGemini(req *dto.GeminiChatRequest) (Intent, error) {
+// FromGemini reads a native thinkingConfig. A config carrying both a budget
+// and a level is rejected here because the intent alone cannot tell which one
+// the target model accepts; NormalizeGeminiThinkingConfig resolves that pair
+// first whenever the model's dialect is known.
+func FromGemini(req *dto.GeminiChatRequest) (Intent, []string, error) {
 	if req == nil || req.GenerationConfig.ThinkingConfig == nil {
-		return Intent{}, nil
+		return Intent{}, nil, nil
 	}
 	config := req.GenerationConfig.ThinkingConfig
 	if config.ThinkingBudget != nil && config.ThinkingLevel != "" {
-		return Intent{}, fmt.Errorf("%w: Gemini thinkingBudget and thinkingLevel cannot both be set", ErrEffortConflict)
+		return Intent{}, nil, fmt.Errorf("%w: Gemini thinkingBudget and thinkingLevel cannot both be set", ErrEffortConflict)
 	}
 	intent := Intent{
 		BudgetTokens:    config.ThinkingBudget,
@@ -554,16 +627,19 @@ func FromGemini(req *dto.GeminiChatRequest) (Intent, error) {
 	if config.ThinkingLevel != "" {
 		effort, err := ParseEffort(config.ThinkingLevel)
 		if err != nil {
-			return Intent{}, err
+			return Intent{}, nil, err
 		}
 		intent.Effort = effort
 		intent.Mode = ModeEnabled
+		if effort == EffortNone {
+			intent.Mode = ModeDisabled
+		}
 	}
 	return normalizeIntent(intent)
 }
 
 func EffectiveEffort(intent Intent) Effort {
-	intent, err := normalizeIntent(intent)
+	intent, _, err := normalizeIntent(intent)
 	if err != nil {
 		return ""
 	}

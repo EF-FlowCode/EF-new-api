@@ -2,7 +2,6 @@ package controller
 
 import (
 	"errors"
-	"net/http"
 
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/model"
@@ -25,16 +24,17 @@ func GetChannelPriorityOrder(c *gin.Context) {
 func ReorderChannelPriority(c *gin.Context) {
 	var move model.ChannelPriorityMove
 	if err := common.DecodeJson(c.Request.Body, &move); err != nil {
-		common.ApiErrorMsg(c, model.ErrChannelPriorityInvalid.Error())
+		common.ApiErrorT(c, model.ErrChannelPriorityInvalid.Error())
 		return
 	}
 	order, err := model.ReorderChannelPriority(move)
 	if err != nil {
+		// 三个哨兵错误的英文原文就是控制台语言文件的 key（登记在 static-keys.ts）。
 		if errors.Is(err, model.ErrChannelPriorityConflict) || errors.Is(err, model.ErrChannelPriorityInvalid) || errors.Is(err, model.ErrChannelPriorityRange) {
-			common.ApiErrorMsg(c, err.Error())
+			common.ApiErrorT(c, err.Error())
 		} else {
 			common.SysError("failed to reorder channel priority: " + err.Error())
-			c.JSON(http.StatusOK, gin.H{"success": false, "message": "调整渠道优先级失败，请稍后重试"})
+			common.ApiErrorT(c, "Failed to adjust channel priority. Please try again later")
 		}
 		return
 	}

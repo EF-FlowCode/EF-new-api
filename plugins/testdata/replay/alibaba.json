@@ -1,0 +1,29 @@
+{
+  "cases": [
+    {
+      "name": "Wan 2.5 i2v 720P 5s request usage",
+      "model": "wan2.5-i2v-preview",
+      "input": {"requestBody": {"model": "wan2.5-i2v-preview", "prompt": "a cat", "images": ["https://cdn.example/first.png"], "duration": 5, "size": "720P"}}
+    },
+    {
+      "name": "Wan 3.0 smart duration reserves the declared maximum",
+      "model": "wan3.0-video",
+      "input": {"requestBody": {"model": "wan3.0-video", "prompt": "a cat", "auto_duration": true}}
+    },
+    {
+      "name": "Wan 3.0 completion combines input and output seconds",
+      "model": "wan3.0-video",
+      "task": {"output": {"task_status": "SUCCEEDED", "video_url": "https://result.example/w.mp4"}, "usage": {"input_video_duration": 4.25, "output_video_duration": 6.5, "SR": 720}}
+    },
+    {
+      "name": "Wan 3.0 rejects duration above the model limit",
+      "model": "wan3.0-video",
+      "input": {"requestBody": {"model": "wan3.0-video", "prompt": "a cat", "duration": 31}}
+    },
+    {
+      "name": "Unknown task state is never success",
+      "model": "wan3.0-video",
+      "task": {"output": {"task_status": "NEW_STATUS"}}
+    }
+  ]
+}

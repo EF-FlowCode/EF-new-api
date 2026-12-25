@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { useSearch, useNavigate } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { getRequestErrorMessage } from '@/lib/api'
@@ -17,7 +17,7 @@ import {
 } from './enforcement-action-dialog'
 import { useEnforcementCountersColumns } from './enforcement-counters-columns'
 
-const route = getRouteApi('/_authenticated/risk-center/')
+// eflow: 宽松读取 search，兼容 /risk-center 与 /admin/security/enforcement。
 
 type EnforcementCountersTableProps = {
   /** 所在视图不可见时不请求 */
@@ -52,8 +52,8 @@ export function EnforcementCountersTable({
         signal
       ),
     columns,
-    search: route.useSearch(),
-    navigate: route.useNavigate(),
+    search: useSearch({ strict: false }),
+    navigate: useNavigate() as never,
     paramPrefix: 'enforcementCounters',
     defaultPageSize: 10,
     getRowId: (counter) => String(counter.id),

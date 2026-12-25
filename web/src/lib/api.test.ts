@@ -13,6 +13,10 @@ import {
   unwrapApiResult,
 } from './api'
 
+// i18next.removeResourceBundle deletes `translation` from the imported module
+// object itself, so keep a reference before any test runs.
+const zhTranslation = zh.translation
+
 test('GET requests with AbortSignal are never deduplicated', async () => {
   let adapterCalls = 0
   const adapter: AxiosAdapter = async (config) => {
@@ -103,6 +107,51 @@ test('default business failure is notified once', async () => {
 
   assert.equal(response.data.success, false)
   assert.deepEqual(notifications, ['Business failed'])
+})
+
+// eflow: 后端控制台消息带 message_key 时，message 换成界面语言的译文（含参数）；
+// 支付接口 {message: "error", data} 的 data 同样换成译文。
+test('message_key responses show the interface language', async () => {
+  const language = i18next.language
+  const locale = 'zh'
+  await i18next.init({
+    lng: locale,
+    resources: { [locale]: { translation: { ...zhTranslation } } },
+  })
+  try {
+    const notifications: string[] = []
+    const client = axios.create()
+    installApiErrorInterceptor(client, {
+      notifyError: (message) => notifications.push(message),
+      resetAuth: () => undefined,
+    })
+    const key = 'Top-up amount cannot be less than {{min}}'
+    const failure = await client.get('/message-key-failure', {
+      adapter: resultAdapter({
+        success: false,
+        message: 'Top-up amount cannot be less than 5',
+        message_key: key,
+        message_params: { min: 5 },
+      }),
+    })
+    const expected = zhTranslation[key].replace('{{min}}', '5')
+    assert.equal(failure.data.message, expected)
+    assert.deepEqual(notifications, [expected])
+
+    const payment = await client.get('/payment-failure', {
+      adapter: resultAdapter({
+        message: 'error',
+        data: 'Top-up amount cannot be less than 5',
+        message_key: key,
+        message_params: { min: 5 },
+      }),
+    })
+    assert.equal(payment.data.message, 'error')
+    assert.equal(payment.data.data, expected)
+  } finally {
+    i18next.removeResourceBundle(locale, 'translation')
+    await i18next.changeLanguage(language || 'en')
+  }
 })
 
 test('default HTTP failure is notified once and remains rejected', async () => {

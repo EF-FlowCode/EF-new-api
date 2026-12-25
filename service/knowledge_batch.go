@@ -359,9 +359,12 @@ func finishKnowledgeBatch(ctx context.Context, t *model.Task, remote KnowledgeBa
 		remote.RequestCounts.Total = s.RequestCount
 	}
 	t.SetData(publicBatch(t, remote))
-	won, err := FinalizeTaskWithBilling(ctx, t, previous, quota, "Batch File 按成功请求输入 Token 结算")
+	won, err := FinalizeTaskWithBilling(ctx, t, previous, quota, "Batch File 按成功请求输入 Token 结算",
+		common.NewMessage("Batch File settled by the input tokens of successful requests"))
 	if err == nil && won {
-		model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{UserId: t.UserId, LogType: model.LogTypeSystem, Content: fmt.Sprintf("Batch File: %d input tokens; final quota %d", tokens, quota), ModelName: t.Properties.OriginModelName, TokenId: t.PrivateData.TokenId, Group: t.Group, ChannelId: t.ChannelId, Other: map[string]any{"task_id": t.TaskID, "billing_mode": "batch_file", "input_tokens": tokens, "input_price": s.InputPrice, "group_ratio": s.GroupRatio, "actual_quota": quota}})
+		model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{UserId: t.UserId, LogType: model.LogTypeSystem, Content: fmt.Sprintf("Batch File: %d input tokens; final quota %d", tokens, quota),
+			ContentParts: []*common.Message{common.NewMessage("Batch File: {{tokens}} input tokens; final quota {{quota}}", map[string]any{"tokens": tokens, "quota": quota})},
+			ModelName:    t.Properties.OriginModelName, TokenId: t.PrivateData.TokenId, Group: t.Group, ChannelId: t.ChannelId, Other: map[string]any{"task_id": t.TaskID, "billing_mode": "batch_file", "input_tokens": tokens, "input_price": s.InputPrice, "group_ratio": s.GroupRatio, "actual_quota": quota}})
 	}
 	return err
 }

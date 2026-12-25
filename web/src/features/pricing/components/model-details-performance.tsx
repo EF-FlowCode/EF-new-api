@@ -36,8 +36,10 @@ import {
   formatThroughput,
   formatUptimePct,
 } from '@/features/performance-metrics/lib/format'
+import { outcomeRateColumns } from '@/features/performance-metrics/lib/outcome-rates'
 import type { PerformanceGroup } from '@/features/performance-metrics/types'
 import { type UptimeDayPoint } from '../lib/mock-stats'
+import { toUptimeSeries } from '../lib/performance-series'
 import type { PricingModel } from '../types'
 import { LatencyTrendChart, UptimeTrendChart } from './model-details-charts'
 import { UptimeSparkline } from './model-details-uptime-sparkline'
@@ -75,14 +77,6 @@ function StatCard(props: {
   )
 }
 
-type PerformanceRow = {
-  group: string
-  avg_ttft_ms: number
-  avg_latency_ms: number
-  success_rate: number
-  avg_tps: number
-}
-
 function toLatencySeries(groups: PerformanceGroup[]) {
   const byTs = new Map<number, number[]>()
   for (const group of groups) {
@@ -105,35 +99,6 @@ function toLatencySeries(groups: PerformanceGroup[]) {
     }))
 }
 
-function toUptimeSeries(groups: PerformanceGroup[]): UptimeDayPoint[] {
-  const byTs = new Map<number, { rates: number[]; incidents: number }>()
-  for (const group of groups) {
-    for (const point of group.series) {
-      const current = byTs.get(point.ts) ?? { rates: [], incidents: 0 }
-      if (Number.isFinite(point.success_rate)) {
-        current.rates.push(point.success_rate)
-        if (point.success_rate < 100) current.incidents += 1
-      }
-      byTs.set(point.ts, current)
-    }
-  }
-  return Array.from(byTs.entries())
-    .sort(([a], [b]) => a - b)
-    .map(([ts, value]) => {
-      const uptime =
-        value.rates.length > 0
-          ? value.rates.reduce((sum, rate) => sum + rate, 0) /
-            value.rates.length
-          : 0
-      return {
-        date: new Date(ts * 1000).toISOString(),
-        uptime_pct: Math.round(uptime * 100) / 100,
-        incidents: value.incidents,
-        outage_minutes: 0,
-      }
-    })
-}
-
 function toGroupUptimeSeries(group: PerformanceGroup): UptimeDayPoint[] {
   return group.series.map((point) => ({
     date: new Date(point.ts * 1000).toISOString(),
@@ -144,7 +109,7 @@ function toGroupUptimeSeries(group: PerformanceGroup): UptimeDayPoint[] {
 }
 
 function average(
-  rows: PerformanceRow[],
+  rows: PerformanceGroup[],
   field: 'avg_ttft_ms' | 'avg_latency_ms'
 ) {
   const values = rows.map((row) => row[field]).filter((value) => value > 0)
@@ -165,17 +130,8 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
     () => metricsQuery.data?.data.groups ?? [],
     [metricsQuery.data]
   )
-  const performances = useMemo<PerformanceRow[]>(
-    () =>
-      groups.map((group) => ({
-        group: group.group,
-        avg_ttft_ms: group.avg_ttft_ms,
-        avg_latency_ms: group.avg_latency_ms,
-        success_rate: group.success_rate,
-        avg_tps: group.avg_tps,
-      })),
-    [groups]
-  )
+  const performances = groups
+  const outcomeColumns = outcomeRateColumns(t)
   const latencySeries = useMemo(() => toLatencySeries(groups), [groups])
   const uptimeSeries = useMemo(() => toUptimeSeries(groups), [groups])
   const uptimeByGroup = useMemo<Record<string, UptimeDayPoint[]>>(() => {
@@ -241,10 +197,10 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
           value={formatUptimePct(successRate)}
           hint={
             incidentCount > 0
-              ? t('{{count}} incidents in the last 24 hours', {
+              ? t('Periods with failed requests: {{count}}', {
                   count: incidentCount,
                 })
-              : t('No incidents in the last 24 hours')
+              : t('No failed requests in the sampled periods')
           }
           intent={intent}
         />
@@ -270,10 +226,21 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
                 <TableHead className={`${headerCellClass} text-right`}>
                   {t('Average latency')}
                 </TableHead>
+                <TableHead className={`${headerCellClass} text-right`}>
+                  {t('Availability')}
+                </TableHead>
+                {outcomeColumns.map(({ key, label }) => (
+                  <TableHead
+                    key={key}
+                    className={`${headerCellClass} text-right`}
+                  >
+                    {label}
+                  </TableHead>
+                ))}
                 <TableHead
                   className={`${headerCellClass} min-w-[180px] text-left`}
                 >
-                  {t('Success rate')}
+                  {t('Trend')}
                 </TableHead>
               </TableRow>
             </TableHeader>
@@ -292,6 +259,17 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
                   <TableCell className='text-muted-foreground py-2.5 text-right font-mono'>
                     {formatLatency(perf.avg_latency_ms)}
                   </TableCell>
+                  <TableCell className='py-2.5 text-right font-mono'>
+                    {formatUptimePct(perf.success_rate)}
+                  </TableCell>
+                  {outcomeColumns.map(({ key }) => (
+                    <TableCell
+                      key={key}
+                      className='py-2.5 text-right font-mono'
+                    >
+                      {formatUptimePct(perf[key])}
+                    </TableCell>
+                  ))}
                   <TableCell className='py-2.5'>
                     <UptimeSparkline
                       size='sm'
@@ -318,21 +296,12 @@ export function ModelDetailsPerformance(props: { model: PricingModel }) {
         <SectionHeader
           icon={HeartPulse}
           title={t('Availability (last 24h)')}
-          description={
-            incidentCount > 0
-              ? t(
-                  'Request success rate; {{incidents}} incident buckets in the last 24 hours',
-                  {
-                    incidents: incidentCount,
-                  }
-                )
-              : t('Request success rate sampled over the last 24 hours')
-          }
+          description={t('Request success rate sampled over the last 24 hours')}
           accent={
             incidentCount > 0 ? (
               <span className='inline-flex items-center gap-1 text-amber-600 dark:text-amber-400'>
                 <AlertTriangle className='size-3.5' />
-                {t('{{count}} incidents', {
+                {t('Periods with failed requests: {{count}}', {
                   count: incidentCount,
                 })}
               </span>

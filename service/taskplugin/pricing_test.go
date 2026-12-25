@@ -13,7 +13,7 @@ func TestBillingUsageInfosUsesFixedBindingAndRejectsAmbiguity(t *testing.T) {
 	require.NoError(t, err)
 	store := &memoryStore{state: model.TaskPluginSnapshot{Revision: 1, Enabled: true, FactoryEnabled: true}}
 	m := NewManager(store, map[string]string{"happyhorse": source})
-	require.NoError(t, m.BindProduction(t.Context(), 58, ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 58, ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Enabled: true}))
 	raw := `{"alias":"middle","middle":"HAPPYHORSE-1.0-T2V"}`
 	channel := model.Channel{Id: 58, Type: model.TaskPluginChannelType("happyhorse"), Models: "alias", ModelMapping: &raw}
 	infos, err := m.BillingUsageInfos(t.Context(), []model.Channel{channel})
@@ -35,7 +35,7 @@ func TestBillingUsageInfosUsesFixedBindingAndRejectsAmbiguity(t *testing.T) {
 	infos, err = m.BillingUsageInfos(t.Context(), []model.Channel{channel})
 	require.NoError(t, err)
 	require.Equal(t, "1.0.0", infos["alias"].Sources[0].Version, "active version must not replace production binding")
-	require.NoError(t, m.BindProduction(t.Context(), 60, ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 60, ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Enabled: true}))
 	second := channel
 	second.Id = 60
 	infos, err = m.BillingUsageInfos(t.Context(), []model.Channel{channel, second})
@@ -54,7 +54,7 @@ func TestBillingUsageInfosUsesModelProfile(t *testing.T) {
 	store := &memoryStore{state: model.TaskPluginSnapshot{Revision: 1, Enabled: true, FactoryEnabled: true}}
 	m := NewManager(store, map[string]string{"alibaba": source})
 	for _, id := range []int{17, 18} {
-		require.NoError(t, m.BindProduction(t.Context(), id, ProductionBindingRequest{Key: "alibaba", Version: "1.3.0", Factory: true, Enabled: true}))
+		require.NoError(t, m.BindProduction(t.Context(), id, ProductionBindingRequest{Key: "alibaba", Version: "1.3.0", Enabled: true}))
 	}
 	videoMap, imageMap := `{"alias":"wan3.0-video"}`, `{"alias":"wan2.6-image"}`
 	video := model.Channel{Id: 17, Type: model.TaskPluginChannelType("alibaba"), Models: "alias", ModelMapping: &videoMap}
@@ -86,8 +86,8 @@ func TestBillingUsageInfosIsolatesPluginProfiles(t *testing.T) {
 	}
 	store := &memoryStore{state: model.TaskPluginSnapshot{Revision: 1, Enabled: true, FactoryEnabled: true}}
 	m := NewManager(store, factories)
-	require.NoError(t, m.BindProduction(t.Context(), 17, ProductionBindingRequest{Key: "alibaba", Version: "1.3.0", Factory: true, Enabled: true}))
-	require.NoError(t, m.BindProduction(t.Context(), 58, ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 17, ProductionBindingRequest{Key: "alibaba", Version: "1.3.0", Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 58, ProductionBindingRequest{Key: "happyhorse", Version: "1.0.0", Enabled: true}))
 	aliMap, horseMap := `{"alias":"wan3.0-video"}`, `{"alias":"happyhorse-1.0-t2v"}`
 	channels := []model.Channel{{Id: 17, Type: 17, Models: "alias", ModelMapping: &aliMap}, {Id: 58, Type: model.TaskPluginChannelType("happyhorse"), Models: "alias", ModelMapping: &horseMap}}
 	infos, err := m.BillingUsageInfos(t.Context(), channels)
@@ -96,7 +96,7 @@ func TestBillingUsageInfosIsolatesPluginProfiles(t *testing.T) {
 	for _, key := range []string{"alibaba", "happyhorse"} {
 		require.Equal(t, "ready", infos["alias"].Plugins[key].Status)
 	}
-	require.NoError(t, m.BindProduction(t.Context(), 18, ProductionBindingRequest{Key: "alibaba", Version: "1.3.0", Factory: true, Enabled: true}))
+	require.NoError(t, m.BindProduction(t.Context(), 18, ProductionBindingRequest{Key: "alibaba", Version: "1.3.0", Enabled: true}))
 	textMap := `{"chat":"ordinary-text-model"}`
 	ordinary := model.Channel{Id: 18, Type: 17, Models: "chat", ModelMapping: &textMap}
 	textInfos, err := m.BillingUsageInfos(t.Context(), append(channels, ordinary))

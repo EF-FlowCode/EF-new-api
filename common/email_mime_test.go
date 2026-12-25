@@ -108,6 +108,30 @@ func decodeMIMEBase64(t *testing.T, encoding string, body io.Reader) []byte {
 	return decoded
 }
 
+func TestSendInvoiceImages(t *testing.T) {
+	images := []EmailAttachment{{FileName: "one.png", ContentType: "image/png", Data: []byte("first")}, {FileName: "two.jpg", ContentType: "image/jpeg", Data: []byte("second")}}
+	raw, _ := captureMIMEEmail(t, func() error { return SendInvoiceImages("user@example.com", images) })
+	msg, err := mail.ReadMessage(bytes.NewReader(raw))
+	require.NoError(t, err)
+	kind, params, err := mime.ParseMediaType(msg.Header.Get("Content-Type"))
+	require.NoError(t, err)
+	require.Equal(t, "multipart/related", kind)
+	reader := multipart.NewReader(msg.Body, params["boundary"])
+	html, err := reader.NextPart()
+	require.NoError(t, err)
+	body := string(decodeMIMEBase64(t, html.Header.Get("Content-Transfer-Encoding"), html))
+	for i, image := range images {
+		part, err := reader.NextPart()
+		require.NoError(t, err)
+		id := fmt.Sprintf("invoice-%d@ticket", i+1)
+		require.Contains(t, body, "cid:"+id)
+		require.Equal(t, "<"+id+">", part.Header.Get("Content-ID"))
+		require.Equal(t, image.Data, decodeMIMEBase64(t, part.Header.Get("Content-Transfer-Encoding"), part))
+	}
+	_, err = reader.NextPart()
+	require.ErrorIs(t, err, io.EOF)
+}
+
 func TestSendEmailMIME(t *testing.T) {
 	for _, withAttachments := range []bool{false, true} {
 		t.Run("attachments="+strconv.FormatBool(withAttachments), func(t *testing.T) {

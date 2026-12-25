@@ -6,6 +6,8 @@ import { cn } from '@/lib/utils'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { getPaymentMethodLabel } from '@/features/topup-history/constants'
+import { formatPaymentAmount } from '@/features/topup-history/lib'
 import { updateInvoiceStatus } from '../api'
 import { formatTicketTimestamp } from '../lib/ticket-utils'
 import {
@@ -96,8 +98,8 @@ export function InvoiceDetailCard({
   }
 
   return (
-    <div className='bg-card rounded-2xl border p-4 sm:p-5'>
-      <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
+    <div className='rounded-lg border p-4 sm:p-5'>
+      <div className='flex flex-wrap items-center justify-between gap-3'>
         <div className='flex items-center gap-2'>
           <h3 className='text-base font-semibold'>{t('Invoice details')}</h3>
           {statusMeta && (
@@ -139,21 +141,25 @@ export function InvoiceDetailCard({
         </p>
       )}
 
-      <div className='mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2'>
+      <div className='mt-4 grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-3'>
         <div>
           <div className='text-muted-foreground text-xs'>
-            {t('Company name')}
+            {t('Invoice title')}
           </div>
           <div className='mt-0.5 text-sm'>
             <CopyableText value={invoice.company_name} />
           </div>
         </div>
-        <div>
-          <div className='text-muted-foreground text-xs'>{t('Tax number')}</div>
-          <div className='mt-0.5 text-sm'>
-            <CopyableText value={invoice.tax_number} />
+        {invoice.tax_number && (
+          <div>
+            <div className='text-muted-foreground text-xs'>
+              {t('Tax number')}
+            </div>
+            <div className='mt-0.5 text-sm'>
+              <CopyableText value={invoice.tax_number} />
+            </div>
           </div>
-        </div>
+        )}
         {invoice.bank_name && (
           <div>
             <div className='text-muted-foreground text-xs'>
@@ -194,7 +200,7 @@ export function InvoiceDetailCard({
             </div>
           </div>
         )}
-        <div className='sm:col-span-2'>
+        <div className='col-span-full'>
           <div className='text-muted-foreground text-xs'>
             {t('Email for invoice delivery')}
           </div>
@@ -206,8 +212,8 @@ export function InvoiceDetailCard({
 
       <div className='mt-4'>
         <div className='text-muted-foreground text-xs'>{t('Total amount')}</div>
-        <div className='text-primary mt-1 text-xl font-semibold'>
-          ¥{(invoice.total_money ?? 0).toFixed(2)}
+        <div className='mt-1 text-xl font-semibold tabular-nums'>
+          {formatPaymentAmount(invoice.total_money)}
         </div>
       </div>
 
@@ -216,36 +222,29 @@ export function InvoiceDetailCard({
           <div className='text-muted-foreground mb-1 text-xs'>
             {t('Included topup orders')}
           </div>
-          <div className='overflow-x-auto rounded-md border'>
-            <table className='w-full text-sm'>
-              <thead className='bg-muted/40 text-muted-foreground text-xs'>
-                <tr>
-                  <th className='px-3 py-2 text-left'>{t('Trade no.')}</th>
-                  <th className='px-3 py-2 text-left'>{t('Payment')}</th>
-                  <th className='px-3 py-2 text-right'>{t('Amount')}</th>
-                  <th className='px-3 py-2 text-left'>{t('Created')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {orders.map((o) => (
-                  <tr key={o.id} className='border-t'>
-                    <td className='px-3 py-2 font-mono text-xs'>
-                      {o.trade_no}
-                    </td>
-                    <td className='px-3 py-2 text-xs'>
-                      {o.payment_method || '—'}
-                    </td>
-                    <td className='px-3 py-2 text-right text-rose-600 dark:text-rose-400'>
-                      ¥{(o.money ?? 0).toFixed(2)}
-                    </td>
-                    <td className='text-muted-foreground px-3 py-2 text-xs'>
+          <ul className='divide-y rounded-lg border'>
+            {orders.map((o) => (
+              <li
+                key={o.id}
+                className='flex items-start justify-between gap-3 px-3 py-2'
+              >
+                <div className='min-w-0 space-y-0.5'>
+                  <div className='font-mono text-xs break-all'>
+                    {o.trade_no}
+                  </div>
+                  <div className='text-muted-foreground flex flex-wrap gap-x-2 text-xs'>
+                    <span>{getPaymentMethodLabel(o.payment_method, t)}</span>
+                    <span className='tabular-nums'>
                       {formatTicketTimestamp(o.create_time)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                    </span>
+                  </div>
+                </div>
+                <span className='shrink-0 text-sm font-medium tabular-nums'>
+                  {formatPaymentAmount(o.money)}
+                </span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 

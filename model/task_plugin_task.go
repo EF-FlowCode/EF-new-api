@@ -73,6 +73,14 @@ type TaskPluginTaskRead struct {
 
 // CheckTaskPluginEnabled is shared by transactional insertion and query
 // preparation. Inactivation does not invalidate a pinned historical version.
+//
+// eflow: the source is pinned by hash and always comes from the source store,
+// so provenance no longer selects a source. The gates are the master switch,
+// the per-plugin switch (DisabledFactory, or a disabled active override) and a
+// disabled uploaded row of exactly this source. FactoryEnabled only governs the
+// offline management catalog. An identity recorded with Factory=false still
+// requires its uploaded row, which keeps such tasks readable by older binaries
+// (the other blue-green slot or a rollback target).
 func CheckTaskPluginEnabled(s TaskPluginSnapshot, i TaskPluginIdentity) error {
 	if err := i.Validate(); err != nil {
 		return err
@@ -80,32 +88,35 @@ func CheckTaskPluginEnabled(s TaskPluginSnapshot, i TaskPluginIdentity) error {
 	if !s.Enabled {
 		return ErrTaskPluginDisabled
 	}
-	for _, p := range s.Plugins {
-		if p.Key == i.Key && p.Active && !p.Enabled {
-			return ErrTaskPluginDisabled
-		}
+	if slices.Contains(s.DisabledFactory, i.Key) {
+		return ErrTaskPluginDisabled
 	}
-	if i.Factory {
-		if !s.FactoryEnabled {
-			return ErrTaskPluginDisabled
-		}
-		if slices.Contains(s.DisabledFactory, i.Key) {
-			return ErrTaskPluginDisabled
-		}
-		return nil
-	}
+	uploaded := false
 	for _, p := range s.Plugins {
-		if p.Key == i.Key && p.Version == i.Version {
-			if p.SourceHash != i.SourceHash || p.APIVersion != i.APIVersion {
+		if p.Key != i.Key {
+			continue
+		}
+		if p.Active && !p.Enabled {
+			return ErrTaskPluginDisabled
+		}
+		if p.Version != i.Version {
+			continue
+		}
+		if p.SourceHash != i.SourceHash || p.APIVersion != i.APIVersion {
+			if !i.Factory {
 				return ErrTaskPluginIdentity
 			}
-			if !p.Enabled {
-				return ErrTaskPluginDisabled
-			}
-			return nil
+			continue
 		}
+		if !p.Enabled {
+			return ErrTaskPluginDisabled
+		}
+		uploaded = true
 	}
-	return ErrTaskPluginMissing
+	if !i.Factory && !uploaded {
+		return ErrTaskPluginMissing
+	}
+	return nil
 }
 
 // CreatePluginTask is an internal persistence boundary, not provider submission.

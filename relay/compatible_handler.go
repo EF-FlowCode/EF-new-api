@@ -88,7 +88,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 			return newApiErr
 		}
 
-		if retryErr := service.StreamAbortRetryError(c, info); retryErr != nil {
+		if retryErr := finishRelayStream(c, info); retryErr != nil {
 			return retryErr
 		}
 
@@ -190,7 +190,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		return newApiErr
 	}
 
-	if retryErr := service.StreamAbortRetryError(c, info); retryErr != nil {
+	if retryErr := finishRelayStream(c, info); retryErr != nil {
 		return retryErr
 	}
 

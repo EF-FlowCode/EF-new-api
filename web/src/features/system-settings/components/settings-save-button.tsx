@@ -1,139 +1,61 @@
-import { useState, type ComponentProps } from 'react'
-import { useFormContext, useWatch } from 'react-hook-form'
-import { Loader2 } from 'lucide-react'
-import { useTranslation } from 'react-i18next'
-import { Button } from '@/components/ui/button'
-import {
-  useReportUnsavedChanges,
-  useSavedCount,
-} from '../hooks/use-unsaved-changes'
-import { isDirtyAgainstSaved } from '../utils/unsaved-changes'
-import { UnsavedChangesMark } from './unsaved-changes-mark'
+import { SettingsSaveBar } from '@/features/admin/components/settings-save-bar'
+import type { ComponentProps } from 'react'
+import type { Button } from '@/components/ui/button'
+
+// eflow: 管理后台重设计后，配置的保存入口统一为
+// 吸底的 SettingsSaveBar：只在有改动时出现，写明改了几项，带「放弃更改」「保存」。
+// 这个组件保留原名与参数，供各配置分区原地切换：
+//   - 在 react-hook-form 的 <Form> 里不传 dirty：自动对比、submit 提交；
+//   - 状态不在表单里的传 dirty（与 onClick 保存）。
+// untracked 已废弃：判断不了改动的分区必须自己传 dirty。为了兼容尚未改完的调用点，
+// 传 untracked 时按「始终可保存」处理（保存栏常驻，但不登记离开提醒）。
 
 type ButtonProps = Omit<ComponentProps<typeof Button>, 'children' | 'type'>
 
 type SettingsSaveButtonProps = ButtonProps & {
-  /** 保存请求进行中：显示加载态并禁用。 */
   isSaving?: boolean
-  /** 默认 submit（放在 form 里）；自己绑 onClick 保存的传 button。 */
   type?: 'submit' | 'button'
-  /**
-   * 是否有未保存的修改。不传时从外层 react-hook-form 的 <Form> 里自动算
-   * （当前值对比已保存的默认值）；状态不在表单里的 section 自己传。
-   */
   dirty?: boolean
-  /** 这个 section 判断不了有没有改动：按钮不因「无改动」禁用，也不显示标记。 */
+  /** @deprecated 传 dirty。 */
   untracked?: boolean
-  /** section 自己已经有未保存提示时，不再在按钮旁重复显示。 */
   hideMark?: boolean
+  /** 放弃更改：不传时表单内回到已保存值；表单外不显示该按钮 */
+  onDiscard?: () => void
+  changedCount?: number
 }
 
-type SaveButtonViewProps = ButtonProps & {
-  isSaving: boolean
-  type: 'submit' | 'button'
-  dirty: boolean
-  tracked: boolean
-  hideMark?: boolean
-}
-
-function SaveButtonView({
-  isSaving,
-  dirty,
-  tracked,
-  hideMark,
-  disabled,
-  ...buttonProps
-}: SaveButtonViewProps) {
-  const { t } = useTranslation()
-  useReportUnsavedChanges(tracked && dirty)
-
-  return (
-    <div className='flex flex-wrap items-center gap-3'>
-      <Button
-        {...buttonProps}
-        disabled={disabled || isSaving || (tracked && !dirty)}
-        aria-busy={isSaving}
-      >
-        {isSaving && <Loader2 className='size-4 animate-spin' />}
-        {isSaving ? t('Saving...') : t('Save Changes')}
-      </Button>
-      {tracked && !hideMark && <UnsavedChangesMark dirty={dirty} />}
-    </div>
-  )
-}
-
-function FormSaveButton({
-  isSaving,
-  ...viewProps
-}: Omit<SaveButtonViewProps, 'dirty' | 'tracked'>) {
-  const { control } = useFormContext()
-  // 值变化和 reset（保存成功后默认值更新）都会让 useWatch 重新渲染，届时重新比较。
-  const values = useWatch({ control })
-  const savedCount = useSavedCount()
-
-  // 本次保存期间成功计数涨了，说明保存成功：把此刻的表单值记为已保存。
-  // 密钥类设置项后端不回传，默认值不会随保存更新，只能靠这个判断。
-  const [saveTrack, setSaveTrack] = useState<{
-    wasSaving: boolean
-    countAtStart: number
-    lastSaved: unknown
-  }>({ wasSaving: false, countAtStart: savedCount, lastSaved: undefined })
-  if (isSaving !== saveTrack.wasSaving) {
-    setSaveTrack({
-      wasSaving: isSaving,
-      countAtStart: isSaving ? savedCount : saveTrack.countAtStart,
-      lastSaved:
-        !isSaving && savedCount !== saveTrack.countAtStart
-          ? values
-          : saveTrack.lastSaved,
-    })
-  }
-
-  const dirty = isDirtyAgainstSaved(
-    values,
-    control._defaultValues,
-    saveTrack.lastSaved
-  )
-
-  return (
-    <SaveButtonView {...viewProps} isSaving={isSaving} dirty={dirty} tracked />
-  )
-}
-
-/**
- * 系统设置统一的保存按钮：文案固定为「保存更改」，保存中显示加载态并禁用，
- * 没有改动时禁用；有改动时在旁边显示未保存标记，并登记到离开确认。
- */
 export function SettingsSaveButton({
   isSaving = false,
   type = 'submit',
   dirty,
   untracked = false,
-  ...viewProps
+  onClick,
+  onDiscard,
+  changedCount,
 }: SettingsSaveButtonProps) {
+  const onSave = onClick ? () => onClick(undefined as never) : undefined
   if (untracked) {
     return (
-      <SaveButtonView
-        {...viewProps}
-        type={type}
+      <SettingsSaveBar
+        dirty
         isSaving={isSaving}
-        dirty={false}
-        tracked={false}
+        onSave={onSave}
+        onDiscard={onDiscard}
+        changedCount={changedCount}
+        untracked
       />
     )
   }
-
-  if (dirty !== undefined) {
+  if (dirty !== undefined || type === 'button') {
     return (
-      <SaveButtonView
-        {...viewProps}
-        type={type}
+      <SettingsSaveBar
+        dirty={dirty ?? true}
         isSaving={isSaving}
-        dirty={dirty}
-        tracked
+        onSave={onSave}
+        onDiscard={onDiscard}
+        changedCount={changedCount}
       />
     )
   }
-
-  return <FormSaveButton {...viewProps} type={type} isSaving={isSaving} />
+  return <SettingsSaveBar isSaving={isSaving} onDiscard={onDiscard} />
 }

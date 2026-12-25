@@ -79,7 +79,7 @@ func testPluginProductionPolling(t *testing.T, provider, name string, channelTyp
 			store := model.SQLTaskPluginStore{DB: func() *gorm.DB { return model.DB }}
 			manager := management.NewManager(store, map[string]string{provider: source})
 			require.NoError(t, model.DB.Model(&model.Channel{}).Where("id = 40").Update("type", channelType).Error)
-			require.NoError(t, manager.BindProduction(t.Context(), 40, management.ProductionBindingRequest{Key: provider, Version: h.Identity().Version, Factory: true, Enabled: true}))
+			require.NoError(t, manager.BindProduction(t.Context(), 40, management.ProductionBindingRequest{Key: provider, Version: h.Identity().Version, Enabled: true}))
 			task := makeTask(40, 40, 400, 40)
 			task.Platform = constant.TaskPlatform(strconv.Itoa(channelType))
 			task.PrivateData.UpstreamTaskID = "provider-id"

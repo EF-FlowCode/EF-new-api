@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"eflow.local/new-api/common"
+	"eflow.local/new-api/constant"
 	"eflow.local/new-api/model"
 	relaychannel "eflow.local/new-api/relay/channel"
 	"eflow.local/new-api/relaykit/dto"
@@ -28,9 +29,10 @@ func fetchAdvancedCustomManagementBody(channel *model.Channel, managementPath st
 	if channel == nil {
 		return nil, errors.New("channel is nil")
 	}
-	config := channel.GetOtherSettings().AdvancedCustom
+	// eflow: management routes come from the routing table's proxy routes.
+	config := model.ChannelProxyConfig(channel)
 	if config == nil {
-		return nil, errors.New("advanced_custom is not configured")
+		return nil, errors.New("channel routing has no proxy routes")
 	}
 	if err := config.Validate(); err != nil {
 		return nil, err
@@ -41,7 +43,12 @@ func fetchAdvancedCustomManagementBody(channel *model.Channel, managementPath st
 	case dto.AdvancedCustomModelListPath:
 		route, ok = config.ModelListRoute()
 	case dto.AdvancedCustomBalancePath:
-		route, ok = config.BalanceRoute()
+		if channel.Type == constant.ChannelTypeSub2API {
+			route = dto.AdvancedCustomRoute{UpstreamPath: "/v1/usage", Auth: &dto.AdvancedCustomRouteAuth{Type: "header", Name: "Authorization", Value: "Bearer {api_key}"}}
+			ok = true
+		} else {
+			route, ok = config.BalanceRoute()
+		}
 	default:
 		return nil, fmt.Errorf("unsupported advanced custom management path: %s", managementPath)
 	}
@@ -61,8 +68,10 @@ func fetchAdvancedCustomManagementBody(channel *model.Channel, managementPath st
 	if err != nil {
 		return nil, err
 	}
-	if err := applyAdvancedCustomManagementHeaderOverrides(channel, key, headers); err != nil {
-		return nil, err
+	if channel.Type != constant.ChannelTypeSub2API {
+		if err := applyAdvancedCustomManagementHeaderOverrides(channel, key, headers); err != nil {
+			return nil, err
+		}
 	}
 	request, err := http.NewRequest(http.MethodGet, requestURL, nil)
 	if err != nil {

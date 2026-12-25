@@ -570,7 +570,7 @@ export function ChannelAffinitySection(props: Props) {
         {/* Rules Table or JSON Editor */}
         {editMode === 'visual' ? (
           <div className='overflow-x-auto rounded-md border'>
-            <Table>
+            <Table pinActions>
               <TableHeader>
                 <TableRow>
                   <TableHead>{t('Name')}</TableHead>

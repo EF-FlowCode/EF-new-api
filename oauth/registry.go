@@ -106,7 +106,7 @@ func LoadCustomProviders() error {
 	// Load all custom providers from database
 	customProviders, err := model.GetAllCustomOAuthProviders()
 	if err != nil {
-		common.SysError("Failed to load custom OAuth providers: " + err.Error())
+		common.SysError(common.LogText("Failed to load custom OAuth providers: %s", err.Error()))
 		return err
 	}
 

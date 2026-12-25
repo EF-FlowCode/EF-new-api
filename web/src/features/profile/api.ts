@@ -198,7 +198,10 @@ export async function unbindCustomOAuth(
 export async function getCheckinStatus(
   month: string
 ): Promise<ApiResponse<CheckinStatusResponse>> {
-  const res = await api.get(`/api/user/checkin?month=${month}`)
+  const res = await api.get(
+    `/api/user/checkin?month=${month}`,
+    CALLER_HANDLED_REQUEST_CONFIG
+  )
   return res.data
 }
 

@@ -57,28 +57,27 @@ func (m *Manager) OfflineTaskPricingUsage(ctx context.Context, channels []model.
 
 // Fixed source identity, not the active registry or channel type, proves a task
 // target. This resolver is also usable while a channel or plugin is paused.
+// eflow: the source is looked up by the bound hash only: the stored rows the
+// caller read, this node's stored-source cache, then the same bytes held
+// locally (embedded or uploaded). It never reads storage itself.
 func (m *Manager) fixedPricingHandles(ctx context.Context, state model.TaskPluginSnapshot, sources []model.TaskPluginSourceSnapshot) (map[int]*host.Handle, map[int]string, error) {
 	handles, failures := map[int]*host.Handle{}, map[int]string{}
 	for _, b := range state.Production {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		source := m.factories[b.Key]
-		if !b.Factory {
-			source = ""
-			for _, p := range state.Plugins {
-				if p.Key == b.Key && p.Version == b.Version {
-					source = p.Source
-					break
-				}
+		source := ""
+		for _, saved := range sources {
+			if saved.SourceHash == b.SourceHash {
+				source = saved.Source
+				break
 			}
 		}
-		if source == "" || sourceHash(source) != b.SourceHash {
-			for _, saved := range sources {
-				if saved.Key == b.Key && saved.Version == b.Version && saved.SourceHash == b.SourceHash {
-					source = saved.Source
-					break
-				}
+		if source == "" {
+			if row, ok := m.cachedSource(b.SourceHash); ok {
+				source = row.Source
+			} else if row, ok := m.localSource(state, b.SourceHash); ok {
+				source = row.Source
 			}
 		}
 		if source == "" || sourceHash(source) != b.SourceHash {

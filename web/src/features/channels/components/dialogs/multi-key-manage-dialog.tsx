@@ -330,8 +330,8 @@ export function MultiKeyManageDialog({
                   {t('No keys found')}
                 </div>
               ) : (
-                <div className='min-w-[800px]'>
-                  <Table>
+                <div>
+                  <Table pinActions className='min-w-[800px]'>
                     <TableHeader>
                       <TableRow>
                         <TableHead className='w-20'>{t('Index')}</TableHead>

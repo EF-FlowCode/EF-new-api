@@ -164,15 +164,20 @@ func settlePluginCompletion(ctx context.Context, task *model.Task) error {
 	pc.BillingPendingReason, pc.BillingRetryAfter = "", 0
 	task.Status, task.Progress = model.TaskStatusSuccess, "100%"
 	reasonText := "插件完成用量结算（提交价格快照）"
+	reasonPart := common.NewMessage("Plugin completion usage settled (submit-time price snapshot)")
 	if pc.Billing == nil && pc.CompletionTokens != nil {
 		reasonText += fmt.Sprintf("：tokens=%d", *pc.CompletionTokens)
+		reasonPart = common.NewMessage("Plugin completion usage settled (submit-time price snapshot): tokens={{tokens}}", map[string]any{"tokens": *pc.CompletionTokens})
 	}
-	_, err := FinalizeTaskWithBilling(ctx, task, model.TaskStatusBillingPending, quota, reasonText)
+	won, err := FinalizeTaskWithBilling(ctx, task, model.TaskStatusBillingPending, quota, reasonText, reasonPart)
 	if err != nil {
 		task.Status, task.Progress = model.TaskStatusBillingPending, "99%"
 		pc.BillingPendingReason = "settlement_pending"
 		pc.BillingRetryAfter = retryAfter
 		return fmt.Errorf("plugin completion settlement pending: %w", err)
+	}
+	if won {
+		PrefetchTaskContent(task) // eflow: 成功即后台缓存成片
 	}
 	return nil
 }

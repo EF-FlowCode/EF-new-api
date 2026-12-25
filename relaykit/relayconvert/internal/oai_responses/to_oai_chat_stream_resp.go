@@ -35,6 +35,7 @@ type ResponsesToChatStreamState struct {
 }
 
 type responsesStreamTool struct {
+	Custom     bool
 	Key        string
 	CallID     string
 	ItemID     string
@@ -253,6 +254,12 @@ func (s *ResponsesToChatStreamState) flushPendingTool(event *dto.ResponsesStream
 	if tool == nil {
 		return nil
 	}
+	if event.Type == responsesEventCustomToolInputDone {
+		tool.Custom = true
+		if event.Input != nil {
+			tool.Arguments = *event.Input
+		}
+	}
 	return s.toolDelta(tool, "")
 }
 
@@ -313,6 +320,7 @@ func (s *ResponsesToChatStreamState) ensureToolForEvent(event *dto.ResponsesStre
 	} else if tool.CallID == "" {
 		tool.CallID = strings.TrimSpace(event.Item.ID)
 	}
+	tool.Custom = event.Item.Type == responsesOutputTypeCustomToolCall
 	if name := strings.TrimSpace(event.Item.Name); name != "" {
 		tool.Name = name
 	}
@@ -422,6 +430,11 @@ func (s *ResponsesToChatStreamState) toolDelta(tool *responsesStreamTool, explic
 	}
 	if responseTool.Function.Name != "" {
 		s.usageText.WriteString(responseTool.Function.Name)
+	}
+	if tool.Custom {
+		responseTool.Type = dto.CustomType
+		responseTool.Custom = &dto.CustomToolCallResponse{Name: responseTool.Function.Name, Input: argsDelta}
+		responseTool.Function = dto.FunctionResponse{}
 	}
 
 	chunks = append(chunks, s.makeChunk(dto.ChatCompletionsStreamResponseChoiceDelta{
@@ -564,6 +577,7 @@ type ResponsesBufferedAccumulator struct {
 }
 
 type responsesBufferedTool struct {
+	Custom    bool
 	CallID    string
 	ItemID    string
 	Name      string
@@ -591,10 +605,18 @@ func (a *ResponsesBufferedAccumulator) ProcessEvent(event *dto.ResponsesStreamRe
 	case responsesEventOutputItemAdded, responsesEventOutputItemDone:
 		if event.Item != nil && isResponsesToolOutputType(event.Item.Type) {
 			tool := a.ensureTool(event)
+			tool.Custom = event.Item.Type == responsesOutputTypeCustomToolCall
 			if args := event.Item.ArgumentsString(); args != "" {
 				tool.Arguments.Reset()
 				tool.Arguments.WriteString(args)
 			}
+		}
+	case responsesEventCustomToolInputDone:
+		if event.Input != nil {
+			tool := a.ensureTool(event)
+			tool.Custom = true
+			tool.Arguments.Reset()
+			tool.Arguments.WriteString(*event.Input)
 		}
 	case responsesEventFunctionArgsDelta, responsesEventCustomToolInputDelta:
 		if idx, ok := a.findToolIndex(event); ok {
@@ -643,6 +665,10 @@ func (a *ResponsesBufferedAccumulator) BuildOutput() []dto.ResponsesOutput {
 			continue
 		}
 		argsRaw, _ := kitutil.Marshal(tool.Arguments.String())
+		if tool.Custom {
+			out = append(out, dto.ResponsesOutput{Type: responsesOutputTypeCustomToolCall, ID: tool.ItemID, CallId: tool.CallID, Name: tool.Name, Input: argsRaw})
+			continue
+		}
 		out = append(out, dto.ResponsesOutput{
 			Type:      responsesOutputTypeFunctionCall,
 			ID:        tool.ItemID,

@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"mime"
+	"net"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"slices"
 	"strings"
 	"time"
@@ -49,25 +52,31 @@ func smtpTLSConfig(settings SMTPSettings) *tls.Config {
 	}
 }
 
-func newSMTPClient(addr string, settings SMTPSettings) (*smtp.Client, error) {
-	if settings.SSLEnabled || (settings.Port == 465 && !settings.StartTLSEnabled) {
-		conn, err := tls.Dial("tcp", addr, smtpTLSConfig(settings))
-		if err != nil {
-			return nil, err
-		}
-		client, err := smtp.NewClient(conn, settings.Server)
-		if err != nil {
-			_ = conn.Close()
-			return nil, err
-		}
-		return client, nil
+func newSMTPClient(addr string, settings SMTPSettings, deadline time.Time) (*smtp.Client, error) {
+	dialer := &net.Dialer{Deadline: deadline}
+	implicitTLS := settings.SSLEnabled || (settings.Port == 465 && !settings.StartTLSEnabled)
+	var conn net.Conn
+	var err error
+	if implicitTLS {
+		conn, err = tls.DialWithDialer(dialer, "tcp", addr, smtpTLSConfig(settings))
+	} else {
+		conn, err = dialer.Dial("tcp", addr)
 	}
-
-	client, err := smtp.Dial(addr)
 	if err != nil {
 		return nil, err
 	}
-	if settings.StartTLSEnabled {
+	if !deadline.IsZero() {
+		if err := conn.SetDeadline(deadline); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+	}
+	client, err := smtp.NewClient(conn, settings.Server)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if !implicitTLS && settings.StartTLSEnabled {
 		startTLSSupported, _ := client.Extension("STARTTLS")
 		if !startTLSSupported {
 			_ = client.Close()
@@ -135,6 +144,25 @@ func SendEmail(subject string, receiver string, content string) error {
 // SendEmailWithAttachments 发送 HTML 邮件，并可选携带 N 个附件（multipart/mixed 编码）。
 // HTML 正文和附件均使用按 76 列折行的 Base64；无附件时使用单段 text/html。
 func SendEmailWithAttachments(subject string, receiver string, content string, attachments []EmailAttachment) error {
+	return sendMIMEEmail(subject, receiver, content, attachments, false)
+}
+
+var ErrSMTPReceiptUnknown = errors.New("SMTP acceptance unknown")
+
+// SendInvoiceImages 只内嵌本次确认的图片，不触发工单通用通知或纯文本重发。
+func SendInvoiceImages(receiver string, images []EmailAttachment) error {
+	if len(images) == 0 {
+		return errors.New("missing invoice images")
+	}
+	var body strings.Builder
+	body.WriteString("<p>您好，您申请的电子发票已开具，请扫描下方二维码下载发票。</p>")
+	for i := range images {
+		fmt.Fprintf(&body, `<p><img src="cid:invoice-%d@ticket" alt="发票二维码 %d"></p>`, i+1, i+1)
+	}
+	return sendMIMEEmail("您的电子发票已开具", receiver, body.String(), images, true)
+}
+
+func sendMIMEEmail(subject string, receiver string, content string, attachments []EmailAttachment, inline bool) error {
 	settings := GetSMTPSettings()
 	branding := GetBrandingSettings()
 	if settings.From == "" { // for compatibility
@@ -145,7 +173,7 @@ func SendEmailWithAttachments(subject string, receiver string, content string, a
 		return err2
 	}
 	if settings.Server == "" && settings.Account == "" {
-		return fmt.Errorf("SMTP 服务器未配置")
+		return NewMessage("SMTP server is not configured")
 	}
 	encodedSubject := mime.BEncoding.Encode("UTF-8", subject)
 	from := (&mail.Address{Name: branding.SystemName, Address: settings.From}).String()
@@ -165,14 +193,18 @@ func SendEmailWithAttachments(subject string, receiver string, content string, a
 		writeEmailBase64(&buf, []byte(content))
 	} else {
 		boundary := fmt.Sprintf("=_eflow_%d", time.Now().UnixNano())
-		fmt.Fprintf(&buf, "Content-Type: multipart/mixed; boundary=\"%s\"\r\n\r\n", boundary)
+		subtype := "mixed"
+		if inline {
+			subtype = "related"
+		}
+		fmt.Fprintf(&buf, "Content-Type: multipart/%s; boundary=\"%s\"\r\n\r\n", subtype, boundary)
 		// 第一段：HTML 正文
 		fmt.Fprintf(&buf, "--%s\r\n", boundary)
 		buf.WriteString("Content-Type: text/html; charset=UTF-8\r\n")
 		buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
 		writeEmailBase64(&buf, []byte(content))
 		// 后续 N 段：附件（base64 + RFC 2047 文件名）
-		for _, a := range attachments {
+		for i, a := range attachments {
 			ct := strings.TrimSpace(a.ContentType)
 			if ct == "" {
 				ct = "application/octet-stream"
@@ -180,7 +212,12 @@ func SendEmailWithAttachments(subject string, receiver string, content string, a
 			encodedName := mime.BEncoding.Encode("UTF-8", a.FileName)
 			fmt.Fprintf(&buf, "--%s\r\n", boundary)
 			fmt.Fprintf(&buf, "Content-Type: %s; name=\"%s\"\r\n", ct, encodedName)
-			fmt.Fprintf(&buf, "Content-Disposition: attachment; filename=\"%s\"\r\n", encodedName)
+			disposition := "attachment"
+			if inline {
+				disposition = "inline"
+				fmt.Fprintf(&buf, "Content-ID: <invoice-%d@ticket>\r\n", i+1)
+			}
+			fmt.Fprintf(&buf, "Content-Disposition: %s; filename=\"%s\"\r\n", disposition, encodedName)
 			buf.WriteString("Content-Transfer-Encoding: base64\r\n\r\n")
 			writeEmailBase64(&buf, a.Data)
 		}
@@ -193,7 +230,11 @@ func SendEmailWithAttachments(subject string, receiver string, content string, a
 	// 且 best-effort —— 归档投递失败绝不影响真实收件人那一份。
 	to := splitAddrs(receiver)
 	archive := archiveBccList(to, settings.ArchiveBcc)
-	client, err := newSMTPClient(addr, settings)
+	var deadline time.Time
+	if inline {
+		deadline = time.Now().Add(30 * time.Second)
+	}
+	client, err := newSMTPClient(addr, settings, deadline)
 	if err != nil {
 		return err
 	}
@@ -225,9 +266,17 @@ func SendEmailWithAttachments(subject string, receiver string, content string, a
 		return err
 	}
 	if err = w.Close(); err != nil {
+		var rejection *textproto.Error
+		if inline && !errors.As(err, &rejection) {
+			return fmt.Errorf("%w: %v", ErrSMTPReceiptUnknown, err)
+		}
 		return err
 	}
 	err = client.Quit()
+	if inline {
+		// DATA 已获成功回执，QUIT 断线不能导致重复交付。
+		return nil
+	}
 	if err != nil {
 		SysError(fmt.Sprintf("failed to send email to %s: %v", receiver, err))
 	}

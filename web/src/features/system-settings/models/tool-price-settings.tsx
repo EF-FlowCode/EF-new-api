@@ -245,7 +245,7 @@ export const ToolPriceSettings = memo(function ToolPriceSettings({
 
       {editMode === 'visual' ? (
         <div className='overflow-hidden rounded-md border'>
-          <Table>
+          <Table pinActions>
             <TableHeader>
               <TableRow>
                 <TableHead>{t('Tool identifier')}</TableHead>

@@ -1,4 +1,4 @@
-import { hasAdvancedCustomModelListRoute } from './lib/advanced-custom'
+import { hasModelListRoute } from './lib/advanced-custom'
 
 // Remembers that the priority drag guide was shown (same key as upstream's table view).
 export const CHANNEL_PRIORITY_GUIDE_KEY = 'channels:priority-drag-guide:v1'
@@ -63,6 +63,7 @@ export const CHANNEL_TYPES = {
   55: 'Sora',
   56: 'Replicate',
   57: 'Codex',
+  59: 'Sub2API',
   // Upstream numbers; relayed through fixed Advanced Custom route presets.
   62: 'vLLM',
   63: 'SGLang',
@@ -80,9 +81,129 @@ export const CHANNEL_TYPE_SGLANG = 63
 
 // Self-hosted inference servers have no built-in address.
 export const BASE_URL_REQUIRED_TYPES = new Set([
+  59,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
 ])
+
+// eflow private Ali media types (constant.EflowChannelTypes).
+export const EFLOW_MEDIA_CHANNEL_TYPES = new Set([1001, 1002, 1003, 1004])
+
+// Placeholder types upstream has dropped from its list (the backend relays
+// most of them as OpenAI); kept so existing channels still show their type.
+export const LEGACY_CHANNEL_TYPES = new Set([6, 9, 10, 11, 12, 13, 21])
+
+export type ChannelProviderPresentation = {
+  descriptionKey: string
+  detailKey?: string
+  badge?: { labelKey: string; tone: 'warning' | 'primary' }
+}
+
+const LEGACY_CHANNEL_TYPE_PRESENTATION: ChannelProviderPresentation = {
+  descriptionKey: 'Legacy channel type kept for existing channels',
+  badge: { labelKey: 'Deprecated', tone: 'warning' },
+}
+
+// Provider picker copy (upstream CHANNEL_PROVIDER_PRESENTATION, eflow types).
+// Display only; routing, availability and ordering remain independent.
+export const CHANNEL_PROVIDER_PRESENTATION: Partial<
+  Record<number, ChannelProviderPresentation>
+> = {
+  1: { descriptionKey: 'Connect to the OpenAI API or compatible services' },
+  2: { descriptionKey: 'Generate Midjourney images through MjProxy' },
+  3: { descriptionKey: 'Connect to OpenAI models deployed on Azure' },
+  4: { descriptionKey: 'Connect to local or self-hosted Ollama models' },
+  5: { descriptionKey: 'Generate Midjourney images through MjProxyPlus' },
+  6: LEGACY_CHANNEL_TYPE_PRESENTATION,
+  7: { descriptionKey: 'Access model services through the OhMyGPT gateway' },
+  // Advanced Custom stays on type 8 in eflow (upstream moved it to 58).
+  8: {
+    descriptionKey:
+      'Custom upstream address; Advanced Custom routes add per-endpoint routing, authentication and protocol conversion',
+    badge: { labelKey: 'Flexible integration', tone: 'primary' },
+  },
+  9: LEGACY_CHANNEL_TYPE_PRESENTATION,
+  10: LEGACY_CHANNEL_TYPE_PRESENTATION,
+  11: LEGACY_CHANNEL_TYPE_PRESENTATION,
+  12: LEGACY_CHANNEL_TYPE_PRESENTATION,
+  13: LEGACY_CHANNEL_TYPE_PRESENTATION,
+  14: { descriptionKey: 'Connect to the Anthropic API or compatible services' },
+  15: { descriptionKey: 'Access Baidu Qianfan models through the legacy API' },
+  16: { descriptionKey: 'Access Zhipu models through the legacy API' },
+  17: { descriptionKey: 'Connect to Alibaba Cloud Bailian model services' },
+  18: { descriptionKey: 'Connect to iFlytek Spark model services' },
+  19: { descriptionKey: 'Connect to 360 model services' },
+  20: {
+    descriptionKey: 'Access models from multiple providers through OpenRouter',
+  },
+  21: LEGACY_CHANNEL_TYPE_PRESENTATION,
+  22: { descriptionKey: 'Connect to FastGPT applications' },
+  23: { descriptionKey: 'Connect to Tencent Hunyuan model services' },
+  24: { descriptionKey: 'Connect to models through the Google Gemini API' },
+  25: { descriptionKey: 'Connect to Moonshot AI model services' },
+  26: { descriptionKey: 'Access Zhipu models through the V4 API' },
+  27: { descriptionKey: 'Connect to Perplexity model services' },
+  31: { descriptionKey: 'Connect to LingYiWanWu model services' },
+  33: { descriptionKey: 'Access models through Amazon Bedrock' },
+  34: { descriptionKey: 'Connect to Cohere model services' },
+  35: { descriptionKey: 'Connect to MiniMax model services' },
+  36: { descriptionKey: 'Generate music and lyrics through SunoAPI' },
+  37: { descriptionKey: 'Connect to Dify applications and workflows' },
+  38: { descriptionKey: 'Connect to Jina embedding and reranking services' },
+  39: { descriptionKey: 'Access models through Cloudflare Workers AI' },
+  40: { descriptionKey: 'Connect to SiliconFlow model inference services' },
+  41: { descriptionKey: 'Access models through Google Cloud Vertex AI' },
+  42: { descriptionKey: 'Connect to Mistral AI model services' },
+  43: { descriptionKey: 'Connect to DeepSeek model services' },
+  44: { descriptionKey: 'Access model services through MokaAI' },
+  45: { descriptionKey: 'Connect to Volcengine Ark model services' },
+  46: { descriptionKey: 'Access Baidu Qianfan models through the V2 API' },
+  47: { descriptionKey: 'Connect to self-hosted models served by Xinference' },
+  48: { descriptionKey: 'Connect to xAI Grok model services' },
+  49: { descriptionKey: 'Connect to Coze bots' },
+  50: { descriptionKey: 'Connect to Kling video generation services' },
+  51: {
+    descriptionKey: 'Connect to Jimeng image and video generation services',
+  },
+  52: { descriptionKey: 'Connect to Vidu video generation services' },
+  53: { descriptionKey: 'Connect to Submodel model services' },
+  54: {
+    descriptionKey:
+      'Connect to Doubao Seedance video and Seedream image generation through Volcengine Ark',
+  },
+  55: { descriptionKey: 'Connect to OpenAI Sora video generation services' },
+  56: { descriptionKey: 'Access hosted model predictions through Replicate' },
+  59: { descriptionKey: 'Connect to Sub2API using the channel API key' },
+  57: { descriptionKey: 'Access Codex using ChatGPT subscription credentials' },
+  62: {
+    descriptionKey: 'Connect to self-hosted models served by vLLM',
+    detailKey:
+      'Relayed through a fixed Advanced Custom route preset; the Base URL is required',
+  },
+  63: {
+    descriptionKey: 'Connect to self-hosted models served by SGLang',
+    detailKey:
+      'Relayed through a fixed Advanced Custom route preset; the Base URL is required',
+  },
+  1001: {
+    descriptionKey: 'Generate Happyhorse videos through Alibaba Cloud Bailian',
+  },
+  1002: {
+    descriptionKey:
+      'Qwen-TTS speech synthesis through Alibaba Cloud Bailian, served as /v1/audio/speech',
+  },
+  1003: {
+    descriptionKey:
+      'Speech recognition through Alibaba Cloud Bailian, served as /v1/audio/transcriptions',
+  },
+  1004: {
+    descriptionKey:
+      'Realtime speech recognition through Alibaba Cloud Bailian over the Realtime WebSocket',
+  },
+} satisfies Record<
+  Exclude<keyof typeof CHANNEL_TYPES, 0>,
+  ChannelProviderPresentation
+>
 
 const CHANNEL_TYPE_DISPLAY_ORDER: number[] = [
   1, 14, 33, 24, 43, 3, 41, 48, 42, 34, 20, 4, 62, 63, 40, 27, 25, 17, 26, 15,
@@ -450,21 +571,37 @@ export const MODEL_FETCHABLE_TYPES = new Set([
   40,
   42,
   43,
+  45,
   47,
   48,
+  57,
+  59,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
 ])
 
 // Advanced Custom is persisted in the legacy Custom (type 8) slot in this
-// fork. Only a configured /v1/models management route enables model discovery
+// fork. Only a /v1/models management route in the channel's routing table
+// (channel_routing, or a settings object holding it) enables model discovery
 // controls for that type; ordinary Custom channels remain unchanged.
 export function isModelFetchableChannel(
   type: number,
-  advancedCustomOrSettings?: unknown
+  routingOrSettings?: unknown
 ): boolean {
   if (MODEL_FETCHABLE_TYPES.has(type)) return true
-  return type === 8 && hasAdvancedCustomModelListRoute(advancedCustomOrSettings)
+  return type === 8 && hasModelListRoute(routingOrSettings)
+}
+
+// Channel types that may fetch upstream models on demand but do not expose
+// the automatic upstream model update settings (e.g. DoubaoVideo resellers
+// that serve a /v1/models list).
+export const MANUAL_MODEL_FETCH_TYPES = new Set([54])
+
+export function canManuallyFetchModels(type: number, routing?: unknown) {
+  return (
+    MANUAL_MODEL_FETCH_TYPES.has(type) ||
+    isModelFetchableChannel(type, routing)
+  )
 }
 
 // Request fields that are safe and meaningful for each gateway family.

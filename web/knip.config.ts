@@ -4,6 +4,7 @@ const config: KnipConfig = {
   entry: [
     'src/main.tsx',
     'src/**/*.test.{ts,tsx}',
+    'src/test-setup.ts',
     'postcss.config.mjs',
     'public/sw.js',
   ],

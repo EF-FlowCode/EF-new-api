@@ -23,6 +23,9 @@
 /* 朱印：所有主题共用的签名印泥红（夜阑另调亮一档，见下） */
 :root {
   --seal: #bb3b2e;
+  /* 状态文字色：浅色纸底上对比度够用的深绿 / 深琥珀，夜阑另调亮 */
+  --success: #2f7a4d;
+  --warning: #946200;
 }
 
 /* ---------- 4 浅色档：共享墨字 / 界栏（纸色与印泥各异） ---------- */
@@ -198,6 +201,8 @@
   --skeleton-base: oklch(0.31 0.014 265);
   --skeleton-highlight: oklch(0.39 0.018 265);
   --seal: #e0604c;
+  --success: oklch(0.76 0.14 155);
+  --warning: oklch(0.8 0.14 80);
 }
 
 @theme inline {
@@ -226,6 +231,8 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);

@@ -503,7 +503,11 @@ test('model, vendor, sync, and prefill commands are caller-owned', async () => {
   await deleteVendor(1)
   await syncUpstream()
   await previewUpstreamDiff()
-  await applyUpstreamOverwrite({ overwrite: [] })
+  await applyUpstreamOverwrite({
+    confirmed: true,
+    preview_hash: 'preview',
+    overwrite: [],
+  })
   await createPrefillGroup({} as never)
   await updatePrefillGroup({ id: 1 })
   await deletePrefillGroup(1)

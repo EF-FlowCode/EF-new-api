@@ -112,7 +112,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		if newApiErr != nil {
 			return newApiErr
 		}
-		if retryErr := service.StreamAbortRetryError(c, info); retryErr != nil {
+		if retryErr := finishRelayStream(c, info); retryErr != nil {
 			return retryErr
 		}
 		usageDto := usage
@@ -204,6 +204,9 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		return newAPIError
 	}
 
+	if retryErr := finishRelayStream(c, info); retryErr != nil {
+		return retryErr
+	}
 	usageDto := usage.(*dto.Usage)
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact {
 		originModelName := info.OriginModelName

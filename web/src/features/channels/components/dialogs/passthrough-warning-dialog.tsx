@@ -2,27 +2,60 @@ import { AlertTriangle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 
+export type PassthroughKind = 'body' | 'headers'
+
 type PassthroughWarningDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   handleConfirm: () => void
+  /** Which passthrough option is about to be enabled (default: body). */
+  kind?: PassthroughKind | null
 }
 
 /**
- * Shown before request body passthrough is switched on, either for the whole
- * channel or for one Advanced Custom route. Passthrough bypasses most of the
+ * Shown before request body passthrough (for the whole channel or for one
+ * Advanced Custom route) or request header passthrough (the "*" rule of
+ * Request Header Override) is switched on. Passthrough bypasses part of the
  * gateway's request processing, so the operator must acknowledge which
  * features stop working first. Switching passthrough off needs no warning.
  */
 export function PassthroughWarningDialog(props: PassthroughWarningDialogProps) {
   const { t } = useTranslation()
-  const effects = [
-    t('Model redirect is unavailable'),
-    t('Parameter override and system prompt are unavailable'),
-    t(
-      'Format conversion is unavailable; the client must use a format the upstream supports'
-    ),
-  ]
+  const isBody = props.kind !== 'headers'
+  const title = isBody
+    ? t('Enable request body passthrough?')
+    : t('Enable request header passthrough?')
+  const useCase = isBody
+    ? t(
+        'Enable when the client and upstream use the same API format and you need to preserve upstream-specific or new fields the gateway does not yet support. Usually leave this off.'
+      )
+    : t(
+        'Enable when the upstream needs information from clients such as Codex or Claude Code, including User-Agent, client version or session headers. Usually leave this off.'
+      )
+  const intro = isBody
+    ? t(
+        'After enabling, the original request body is forwarded to the upstream without gateway rewriting:'
+      )
+    : t(
+        'After enabling, client request headers are forwarded to the upstream, excluding standard authentication headers, cookies and transport headers:'
+      )
+  const effects = isBody
+    ? [
+        t('Model redirect is unavailable'),
+        t('Parameter override and system prompt are unavailable'),
+        t(
+          'Format conversion is unavailable; the client must use a format the upstream supports'
+        ),
+      ]
+    : [
+        t(
+          'Client information such as User-Agent and IP is exposed to the upstream'
+        ),
+        t(
+          'Client headers override the gateway defaults and may cause upstream errors'
+        ),
+        t('Entries configured in Request Header Override still take priority'),
+      ]
 
   return (
     <ConfirmDialog
@@ -31,21 +64,13 @@ export function PassthroughWarningDialog(props: PassthroughWarningDialogProps) {
       title={
         <span className='text-destructive flex items-center gap-2'>
           <AlertTriangle className='size-5 shrink-0' aria-hidden='true' />
-          {t('Enable request body passthrough?')}
+          {title}
         </span>
       }
       desc={
         <div className='space-y-3 text-sm'>
-          <p>
-            {t(
-              'Enable when the client and upstream use the same API format and you need to preserve upstream-specific or new fields the gateway does not yet support. Usually leave this off.'
-            )}
-          </p>
-          <p>
-            {t(
-              'After enabling, the original request body is forwarded to the upstream without gateway rewriting:'
-            )}
-          </p>
+          <p>{useCase}</p>
+          <p>{intro}</p>
           <ul className='list-disc space-y-1 pl-5'>
             {effects.map((item) => (
               <li key={item}>{item}</li>

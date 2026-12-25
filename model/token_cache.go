@@ -69,6 +69,7 @@ if redis.call('EXISTS', KEYS[2]) == 1 then
 end
 local sameToken = tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') == tonumber(ARGV[1])
 if sameToken and ARGV[17] ~= 'true'
+  and redis.call('HEXISTS', KEYS[1], 'AllowUserQuotaQuery') == 1
   and redis.call('HEXISTS', KEYS[1], 'DeletedAt') == 0
   and redis.call('HEXISTS', KEYS[1], 'RemainQuota') == 1
   and redis.call('HEXISTS', KEYS[1], 'UsedQuota') == 1 then
@@ -83,7 +84,8 @@ redis.call('HSET', KEYS[1],
   'Id', ARGV[1], 'UserId', ARGV[2], 'Status', ARGV[3], 'Name', ARGV[4],
   'CreatedTime', ARGV[5], 'ExpiredTime', ARGV[7],
   'UnlimitedQuota', ARGV[8], 'ModelLimitsEnabled', ARGV[9], 'ModelLimits', ARGV[10],
-  'AllowIps', ARGV[11], 'Group', ARGV[12], 'CrossGroupRetry', ARGV[13])
+  'AllowIps', ARGV[11], 'Group', ARGV[12], 'CrossGroupRetry', ARGV[13],
+  'AllowUserQuotaQuery', ARGV[18])
 for _, counter in ipairs({{'AccessedTime', ARGV[6]}, {'RemainQuota', ARGV[14]}, {'UsedQuota', ARGV[15]}}) do
   if not string.match(redis.call('HGET', KEYS[1], counter[1]) or '', '^-?%d+$') then
     redis.call('HSET', KEYS[1], counter[1], counter[2])
@@ -101,7 +103,7 @@ return 1`
 		token.AccessedTime, token.ExpiredTime, strconv.FormatBool(token.UnlimitedQuota),
 		strconv.FormatBool(token.ModelLimitsEnabled), token.ModelLimits, allowIps,
 		token.Group, strconv.FormatBool(token.CrossGroupRetry), token.RemainQuota,
-		token.UsedQuota, tokenCacheTTLSeconds(), strconv.FormatBool(repair)).Int()
+		token.UsedQuota, tokenCacheTTLSeconds(), strconv.FormatBool(repair), strconv.FormatBool(token.AllowUserQuotaQuery)).Int()
 }
 
 // CacheGetTokenByKey 从缓存中获取 token，如果缓存中不存在，则从数据库中获取

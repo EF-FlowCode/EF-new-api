@@ -9,6 +9,7 @@ import (
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/logger"
 	"eflow.local/new-api/model"
+	"eflow.local/new-api/pkg/billingbreakdown"
 	relaycommon "eflow.local/new-api/relay/common"
 	"eflow.local/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -19,9 +20,11 @@ import (
 func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 	tokenName := c.GetString("token_name")
 	logContent := fmt.Sprintf("操作 %s", info.Action)
+	logParts := []*common.Message{common.NewMessage("Action {{action}}", map[string]any{"action": info.Action})}
 	// 支持任务仅按次计费
 	if common.StringsContains(constant.TaskPricePatches, info.OriginModelName) {
 		logContent = fmt.Sprintf("%s，按次计费", logContent)
+		logParts = append(logParts, common.NewMessage("Billed per request"))
 	} else {
 		if len(info.PriceData.OtherRatios) > 0 {
 			var contents []string
@@ -32,6 +35,7 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 			}
 			if len(contents) > 0 {
 				logContent = fmt.Sprintf("%s, 计算参数：%s", logContent, strings.Join(contents, ", "))
+				logParts = append(logParts, common.NewMessage("Billing parameters: {{params}}", map[string]any{"params": strings.Join(contents, ", ")}))
 			}
 		}
 	}
@@ -59,15 +63,22 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 			other["billing_mode"] = "duration_seconds"
 		}
 	}
+	// eflow: 计费明细，数据就是上面扣费额度 info.PriceData.Quota 的计算输入。
+	taskBreakdown := taskSubmitBreakdown(info, info.PriceData.Quota)
+	if taskBreakdown != nil {
+		taskBreakdown.Session = channelAffinitySession(c)
+	}
+	billingbreakdown.Attach(other, taskBreakdown)
 	model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
-		ChannelId: info.ChannelId,
-		ModelName: info.OriginModelName,
-		TokenName: tokenName,
-		Quota:     info.PriceData.Quota,
-		Content:   logContent,
-		TokenId:   info.TokenId,
-		Group:     info.UsingGroup,
-		Other:     other,
+		ChannelId:    info.ChannelId,
+		ModelName:    info.OriginModelName,
+		TokenName:    tokenName,
+		Quota:        info.PriceData.Quota,
+		Content:      logContent,
+		ContentParts: logParts,
+		TokenId:      info.TokenId,
+		Group:        info.UsingGroup,
+		Other:        other,
 	})
 	model.UpdateUserUsedQuotaAndRequestCount(info.UserId, info.PriceData.Quota)
 	model.UpdateChannelUsedQuota(info.ChannelId, info.PriceData.Quota)
@@ -127,7 +138,9 @@ func taskModelName(task *model.Task) string {
 }
 
 // FinalizeTaskWithBilling 将任务终态 CAS、差额扣费/退款和任务 Quota 持久化放在同一事务中。
-func FinalizeTaskWithBilling(ctx context.Context, task *model.Task, fromStatus model.TaskStatus, finalQuota int, reason string) (bool, error) {
+// reason 写进差额日志的 content；reasonParts 是网关自己写的原因的结构化版本（存进
+// other.content_parts，控制台按查看者语言显示），上游原文等没有结构化版本时不传。
+func FinalizeTaskWithBilling(ctx context.Context, task *model.Task, fromStatus model.TaskStatus, finalQuota int, reason string, reasonParts ...*common.Message) (bool, error) {
 	if task == nil {
 		return false, fmt.Errorf("task is nil")
 	}
@@ -172,16 +185,22 @@ func FinalizeTaskWithBilling(ctx context.Context, task *model.Task, fromStatus m
 	other["pre_consumed_quota"] = oldQuota
 	other["actual_quota"] = finalQuota
 	other["reason"] = reason
+	groupRatio := 1.0
+	if bc := task.PrivateData.BillingContext; bc != nil {
+		groupRatio = bc.GroupRatio
+	}
+	billingbreakdown.Attach(other, billingbreakdown.NewTaskSettle(oldQuota, finalQuota, logQuota, groupRatio, common.GetQuotaPerUnit()))
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-		UserId:    task.UserId,
-		LogType:   logType,
-		Content:   reason,
-		ChannelId: task.ChannelId,
-		ModelName: taskModelName(task),
-		Quota:     logQuota,
-		TokenId:   task.PrivateData.TokenId,
-		Group:     task.Group,
-		Other:     other,
+		UserId:       task.UserId,
+		LogType:      logType,
+		Content:      reason,
+		ContentParts: reasonParts,
+		ChannelId:    task.ChannelId,
+		ModelName:    taskModelName(task),
+		Quota:        logQuota,
+		TokenId:      task.PrivateData.TokenId,
+		Group:        task.Group,
+		Other:        other,
 	})
 	return true, nil
 }

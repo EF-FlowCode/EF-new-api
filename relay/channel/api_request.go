@@ -36,10 +36,12 @@ func ApplyUpstreamBodyMetadata(req *http.Request, body io.Reader) {
 		return
 	}
 
-	// A BodyStorage also implements io.Closer. Hide that closer from the
-	// transport so it cannot release shared storage before GetBody is called.
-	if _, rawStorage := body.(common2.BodyStorage); rawStorage {
-		req.Body = io.NopCloser(body)
+	// A BodyStorage also satisfies ReplayableBody, but its Read uses the shared
+	// storage cursor and its Close closes the storage. Send it through a body
+	// with its own cursor so the replay source stays open for GetBody.
+	if storage, rawStorage := body.(common2.BodyStorage); rawStorage {
+		replayable = common2.NewReplayableBodyReader(storage)
+		req.Body = replayable.(io.ReadCloser)
 	}
 
 	req.ContentLength = replayable.Size()
@@ -583,7 +585,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		c.Set(common2.UpstreamRequestIdKey, upID)
 	}
 
-	_ = req.Body.Close()
+	// The transport closes req.Body once it has written it. Closing it here
+	// would abort a body still being written after an early response and
+	// make the transport drop the connection that carries the response.
 	_ = c.Request.Body.Close()
 	return resp, nil
 }

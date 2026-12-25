@@ -1,6 +1,6 @@
 import { formatCurrencyFromUSD, formatQuotaWithCurrency } from '@/lib/currency'
-import dayjs from '@/lib/dayjs'
 import { formatTimestampToDate } from '@/lib/format'
+import { formatRelativeTimestamp, toIntlLocale } from '@/lib/relative-time'
 import {
   CHANNEL_STATUS_CONFIG,
   CHANNEL_TYPES,
@@ -345,17 +345,17 @@ export function getResponseTimeConfig(timeMs: number) {
 // ============================================================================
 
 /**
- * Format Unix timestamp to relative time
- * e.g., "2 hours ago", "3 days ago"
+ * Format a channel test time (Unix seconds) as relative time in the interface
+ * language, e.g. "2 hours ago"
  */
-export function formatRelativeTime(timestamp: number): string {
-  if (!timestamp || timestamp === 0) return 'Never'
-
-  try {
-    return dayjs(timestamp * 1000).fromNow()
-  } catch {
-    return 'Unknown'
-  }
+export function formatRelativeTime(
+  timestamp: number,
+  t: TFunction,
+  language?: string
+): string {
+  if (!timestamp) return t('Not tested')
+  if (!Number.isFinite(timestamp) || timestamp < 0) return t('Unknown')
+  return formatRelativeTimestamp(timestamp * 1000, toIntlLocale(language))
 }
 
 /**

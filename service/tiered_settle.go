@@ -6,6 +6,7 @@ import (
 
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/dto"
+	"eflow.local/new-api/pkg/billingbreakdown"
 	"eflow.local/new-api/pkg/billingexpr"
 	relaycommon "eflow.local/new-api/relay/common"
 	"eflow.local/new-api/setting/billing_setting"
@@ -26,8 +27,27 @@ type TieredResultWrapper = billingexpr.TieredResult
 // report them as text-only. This function normalizes to text-only when
 // sub-categories are separately priced.
 func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVars map[string]bool) billingexpr.TokenParams {
+	params, _ := BuildTieredTokenParamsWithNormalization(usage, isClaudeUsageSemantic, usedVars)
+	return params
+}
+
+// BuildTieredTokenParamsWithNormalization 与 BuildTieredTokenParams 相同，另外返回 p / c 由原始
+// prompt / completion 调整到计价数量的过程（扣除单独计价的子类别；Claude 语义下未单独计价的缓存
+// 并入输入时记为负的扣除），供计费明细 billing_breakdown 展示。
+func BuildTieredTokenParamsWithNormalization(usage *dto.Usage, isClaudeUsageSemantic bool, usedVars map[string]bool) (billingexpr.TokenParams, []billingbreakdown.TokenNormalization) {
 	if usage == nil {
-		return billingexpr.TokenParams{}
+		return billingexpr.TokenParams{}, nil
+	}
+	var promptAdj, completionAdj []billingbreakdown.TokenDeduction
+	adjustPrompt := func(key string, tokens float64) {
+		if tokens != 0 {
+			promptAdj = append(promptAdj, billingbreakdown.TokenDeduction{VarName: key, Tokens: tokens})
+		}
+	}
+	adjustCompletion := func(key string, tokens float64) {
+		if tokens != 0 {
+			completionAdj = append(completionAdj, billingbreakdown.TokenDeduction{VarName: key, Tokens: tokens})
+		}
 	}
 	p := float64(usage.PromptTokens)
 	c := float64(usage.CompletionTokens)
@@ -69,6 +89,7 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 	if !isClaudeUsageSemantic {
 		if usedVars["cr"] {
 			p -= cr
+			adjustPrompt("cr", cr)
 		}
 		// OpenAI 12h cache writes are a subset of the cache-write total. They
 		// leave cc only when the expression prices cc12h; otherwise they stay
@@ -77,27 +98,35 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 			cc12h = float64(usage.PromptTokensDetails.CacheWrite12hTokens())
 			cc5m -= cc12h
 			p -= cc12h
+			adjustPrompt("cc12h", cc12h)
 		}
 		if usedVars["cc"] {
 			p -= cc5m
+			adjustPrompt("cc", cc5m)
 		}
 		if usedVars["cc1h"] {
 			p -= cc1h
+			adjustPrompt("cc1h", cc1h)
 		}
 		if usedVars["img"] {
 			p -= img
+			adjustPrompt("img", img)
 		}
 		if usedVars["img_cr"] {
 			p -= imgCR
+			adjustPrompt("img_cr", imgCR)
 		}
 		if usedVars["ai"] {
 			p -= ai
+			adjustPrompt("ai", ai)
 		}
 		if usedVars["img_o"] {
 			c -= imgO
+			adjustCompletion("img_o", imgO)
 		}
 		if usedVars["ao"] {
 			c -= ao
+			adjustCompletion("ao", ao)
 		}
 	} else {
 		// Anthropic input excludes cache reads and writes. When they have no
@@ -108,6 +137,7 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 		// writes at zero.
 		if !usedVars["cr"] {
 			p += cr
+			adjustPrompt("cr", -cr)
 		}
 		if !usedVars["cc1h"] {
 			cc5m += cc1h * types.ClaudeCacheCreation1hMultiplier
@@ -115,6 +145,7 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 		}
 		if !usedVars["cc"] {
 			p += cc5m
+			adjustPrompt("cc", -cc5m)
 			cc5m = 0
 		}
 	}
@@ -126,6 +157,14 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 	}
 	if c < 0 {
 		c = 0
+	}
+
+	var normalizations []billingbreakdown.TokenNormalization
+	if len(promptAdj) > 0 {
+		normalizations = append(normalizations, billingbreakdown.TokenNormalization{VarName: "p", RawTokens: float64(usage.PromptTokens), Deductions: promptAdj, NormalizedTokens: p})
+	}
+	if len(completionAdj) > 0 {
+		normalizations = append(normalizations, billingbreakdown.TokenNormalization{VarName: "c", RawTokens: float64(usage.CompletionTokens), Deductions: completionAdj, NormalizedTokens: c})
 	}
 
 	return billingexpr.TokenParams{
@@ -141,7 +180,7 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 		ImgO:  imgO,
 		AI:    ai,
 		AO:    ao,
-	}
+	}, normalizations
 }
 
 // imageCacheReadTokens returns the cached image tokens an expression pricing

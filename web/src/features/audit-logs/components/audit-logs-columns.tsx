@@ -3,11 +3,13 @@ import { useTranslation } from 'react-i18next'
 import { formatTimestampToDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
-import type { AuditLog } from '../api'
+import type { AuditLog, AuditScope } from '../api'
 import {
   auditActionLabel,
   auditAuthMethodLabel,
   auditCategoryLabel,
+  auditSelfActionLabel,
+  describeDevice,
 } from '../lib/audit-labels'
 
 const RESULT_BADGE_CLASS = {
@@ -16,9 +18,10 @@ const RESULT_BADGE_CLASS = {
   failed: 'border-rose-500/40 bg-rose-500/10 text-rose-600 dark:text-rose-400',
 }
 
-/** showUser：管理员看全站记录时才有「用户」列，只看自己时不显示 */
-export function useAuditLogsColumns(showUser: boolean): ColumnDef<AuditLog>[] {
+/** all：管理员看全站，带「用户」「认证方式」；self：只看自己，改为显示设备 */
+export function useAuditLogsColumns(scope: AuditScope): ColumnDef<AuditLog>[] {
   const { t } = useTranslation()
+  const self = scope === 'self'
 
   const userColumn: ColumnDef<AuditLog> = {
     id: 'username',
@@ -28,6 +31,29 @@ export function useAuditLogsColumns(showUser: boolean): ColumnDef<AuditLog>[] {
     cell: ({ row }) => (
       <span className='font-mono text-xs'>
         {row.original.username || `#${row.original.user_id}`}
+      </span>
+    ),
+  }
+
+  const authColumn: ColumnDef<AuditLog> = {
+    accessorKey: 'auth_method',
+    header: t('Authentication'),
+    meta: { label: t('Authentication'), className: 'w-32' },
+    cell: ({ row }) => (
+      <span className='text-muted-foreground text-xs'>
+        {auditAuthMethodLabel(row.original.auth_method, t)}
+      </span>
+    ),
+  }
+
+  const deviceColumn: ColumnDef<AuditLog> = {
+    id: 'device',
+    accessorFn: (log) => describeDevice(log.user_agent),
+    header: t('Device'),
+    meta: { label: t('Device'), className: 'w-44' },
+    cell: ({ row }) => (
+      <span className='text-muted-foreground text-xs wrap-anywhere whitespace-normal'>
+        {describeDevice(row.original.user_agent)}
       </span>
     ),
   }
@@ -43,7 +69,7 @@ export function useAuditLogsColumns(showUser: boolean): ColumnDef<AuditLog>[] {
         </span>
       ),
     },
-    ...(showUser ? [userColumn] : []),
+    ...(self ? [] : [userColumn]),
     {
       accessorKey: 'category',
       header: t('Category'),
@@ -60,7 +86,11 @@ export function useAuditLogsColumns(showUser: boolean): ColumnDef<AuditLog>[] {
       header: t('Event'),
       meta: { label: t('Event'), mobileTitle: true },
       cell: ({ row }) => (
-        <span className='text-sm'>{auditActionLabel(row.original, t)}</span>
+        <span className='text-sm wrap-anywhere whitespace-normal'>
+          {self
+            ? auditSelfActionLabel(row.original, t)
+            : auditActionLabel(row.original, t)}
+        </span>
       ),
       enableHiding: false,
     },
@@ -83,23 +113,17 @@ export function useAuditLogsColumns(showUser: boolean): ColumnDef<AuditLog>[] {
         </Badge>
       ),
     },
-    {
-      accessorKey: 'auth_method',
-      header: t('Authentication'),
-      meta: { label: t('Authentication'), className: 'w-32' },
-      cell: ({ row }) => (
-        <span className='text-muted-foreground text-xs'>
-          {auditAuthMethodLabel(row.original.auth_method, t)}
-        </span>
-      ),
-    },
+    ...(self ? [] : [authColumn]),
     {
       accessorKey: 'ip',
       header: 'IP',
       meta: { label: 'IP', className: 'w-36' },
       cell: ({ row }) => (
-        <span className='font-mono text-xs'>{row.original.ip || '—'}</span>
+        <span className='font-mono text-xs wrap-anywhere whitespace-normal'>
+          {row.original.ip || '—'}
+        </span>
       ),
     },
+    ...(self ? [deviceColumn] : []),
   ]
 }

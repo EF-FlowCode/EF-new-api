@@ -29,10 +29,11 @@ export function getMessageActionState(message: Message): MessageActionState {
   }
 }
 
+// 悬停才显示的操作按钮，用 Tab 键聚焦到消息内时也要显示，否则键盘用户看不到焦点在哪
 export function getMessageActionsVisibilityClass(
   alwaysVisible: boolean
 ): string {
   return alwaysVisible
     ? 'opacity-100'
-    : 'opacity-0 group-hover:opacity-100 max-md:opacity-100'
+    : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 max-md:opacity-100'
 }

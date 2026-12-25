@@ -2,6 +2,7 @@ import { useState, useCallback } from 'react'
 import i18next from 'i18next'
 import { toast } from 'sonner'
 import { requestCreemPayment, isApiSuccess } from '../api'
+import { getPaymentErrorTranslation } from '../lib'
 
 /**
  * Hook for handling Creem payment processing
@@ -23,7 +24,11 @@ export function useCreemPayment() {
         return true
       }
 
-      toast.error(response.message || i18next.t('Payment request failed'))
+      toast.error(
+        getPaymentErrorTranslation(response) ||
+          response.message ||
+          i18next.t('Payment request failed')
+      )
       return false
     } catch (_error) {
       toast.error(i18next.t('Payment request failed'))

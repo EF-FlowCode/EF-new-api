@@ -11,6 +11,7 @@ import (
 	"eflow.local/new-api/dto"
 	"eflow.local/new-api/logger"
 	"eflow.local/new-api/model"
+	"eflow.local/new-api/pkg/billingbreakdown"
 	"eflow.local/new-api/pkg/billingexpr"
 	perfmetrics "eflow.local/new-api/pkg/perf_metrics"
 	relaycommon "eflow.local/new-api/relay/common"
@@ -67,6 +68,9 @@ type textQuotaSummary struct {
 	AudioInputPrice          float64
 	ImageGenerationCallPrice float64
 	ToolCallSurchargeQuota   decimal.Decimal
+	// eflow: 工具调用费的逐项明细（金额未乘分组倍率）与本次计费明细，写进 other.billing_breakdown。
+	ToolCallItems []billingbreakdown.Item
+	Breakdown     *billingbreakdown.Breakdown
 }
 
 // billableTokens 返回参与"能否扣费"判断的 token 数。Claude 语义下 input_tokens
@@ -134,6 +138,7 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 		if exists && webSearchTool != nil && webSearchTool.CallCount > 0 {
 			summary.WebSearchCallCount = webSearchTool.CallCount
 			summary.WebSearchPrice = operation_setting.GetToolPriceForModel(webSearchName, summary.ModelName)
+			summary.ToolCallItems = append(summary.ToolCallItems, billingbreakdown.CountItem("web_search", "Web Search", billingbreakdown.UnitCalls, float64(webSearchTool.CallCount), summary.WebSearchPrice, 1000))
 			surcharge = surcharge.Add(decimal.NewFromFloat(summary.WebSearchPrice).
 				Mul(decimal.NewFromInt(int64(webSearchTool.CallCount))).
 				Div(decimal.NewFromInt(1000)).
@@ -143,6 +148,7 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 	} else if strings.HasSuffix(summary.ModelName, "search-preview") {
 		summary.WebSearchCallCount = 1
 		summary.WebSearchPrice = operation_setting.GetToolPriceForModel("web_search_preview", summary.ModelName)
+		summary.ToolCallItems = append(summary.ToolCallItems, billingbreakdown.CountItem("web_search", "Web Search", billingbreakdown.UnitCalls, 1, summary.WebSearchPrice, 1000))
 		surcharge = surcharge.Add(decimal.NewFromFloat(summary.WebSearchPrice).
 			Div(decimal.NewFromInt(1000)).
 			Mul(dGroupRatio).
@@ -152,6 +158,7 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 	summary.ClaudeWebSearchCallCount = ctx.GetInt("claude_web_search_requests")
 	if summary.ClaudeWebSearchCallCount > 0 {
 		summary.ClaudeWebSearchPrice = operation_setting.GetToolPrice("web_search")
+		summary.ToolCallItems = append(summary.ToolCallItems, billingbreakdown.CountItem("web_search", "Web Search", billingbreakdown.UnitCalls, float64(summary.ClaudeWebSearchCallCount), summary.ClaudeWebSearchPrice, 1000))
 		surcharge = surcharge.Add(decimal.NewFromFloat(summary.ClaudeWebSearchPrice).
 			Div(decimal.NewFromInt(1000)).
 			Mul(dGroupRatio).
@@ -163,6 +170,7 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 		if fileSearchTool, exists := relayInfo.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolFileSearch]; exists && fileSearchTool.CallCount > 0 {
 			summary.FileSearchCallCount = fileSearchTool.CallCount
 			summary.FileSearchPrice = operation_setting.GetToolPrice("file_search")
+			summary.ToolCallItems = append(summary.ToolCallItems, billingbreakdown.CountItem("file_search", "File Search", billingbreakdown.UnitCalls, float64(fileSearchTool.CallCount), summary.FileSearchPrice, 1000))
 			surcharge = surcharge.Add(decimal.NewFromFloat(summary.FileSearchPrice).
 				Mul(decimal.NewFromInt(int64(fileSearchTool.CallCount))).
 				Div(decimal.NewFromInt(1000)).
@@ -173,6 +181,7 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 
 	if ctx.GetBool("image_generation_call") {
 		summary.ImageGenerationCallPrice = operation_setting.GetGPTImage1PriceOnceCall(ctx.GetString("image_generation_call_quality"), ctx.GetString("image_generation_call_size"))
+		summary.ToolCallItems = append(summary.ToolCallItems, billingbreakdown.CountItem("image_generation", "Image Generation", billingbreakdown.UnitCalls, 1, summary.ImageGenerationCallPrice, 1))
 		surcharge = surcharge.Add(decimal.NewFromFloat(summary.ImageGenerationCallPrice).
 			Mul(dGroupRatio).
 			Mul(dQuotaPerUnit))
@@ -304,15 +313,32 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 	summary.ToolCallSurchargeQuota = calculateTextToolCallSurcharge(ctx, relayInfo, &summary)
 
 	var audioInputQuota decimal.Decimal
+	// eflow: 计费明细与下面的扣费计算用同一批数值逐项填写。
+	breakdown := &billingbreakdown.Breakdown{
+		GroupRatio:     summary.GroupRatio,
+		UserGroupRatio: relayInfo.PriceData.GroupRatioInfo.HasSpecialRatio,
+		Extras:         append([]billingbreakdown.Item(nil), summary.ToolCallItems...),
+		Post:           otherRatioFactors(relayInfo.PriceData.OtherRatios, "Price parameter: "),
+	}
+	quotaPerUnitFloat := summary.QuotaPerUnit
 	if !relayInfo.PriceData.UsePrice {
+		breakdown.Mode = billingbreakdown.ModeRatio
+		breakdown.ModelRatio = summary.ModelRatio
+		ratioItem := func(key, label string, tokens decimal.Decimal, subRatio float64) billingbreakdown.Item {
+			return billingbreakdown.RatioTokenItem(key, label, tokens.InexactFloat64(), summary.ModelRatio, subRatio, quotaPerUnitFloat)
+		}
+		var promptDeductions []billingbreakdown.TokenDeduction
+		var cacheItems []billingbreakdown.Item
 		baseTokens := dPromptTokens
 
 		var cachedTokensWithRatio decimal.Decimal
 		if !dCacheTokens.IsZero() {
 			if !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
 				baseTokens = baseTokens.Sub(dCacheTokens)
+				promptDeductions = append(promptDeductions, billingbreakdown.TokenDeduction{VarName: "cr", Tokens: dCacheTokens.InexactFloat64()})
 			}
 			cachedTokensWithRatio = dCacheTokens.Mul(dCacheRatio)
+			cacheItems = append(cacheItems, ratioItem("cr", "Cache Read", dCacheTokens, summary.CacheRatio))
 		}
 
 		var cachedCreationTokensWithRatio decimal.Decimal
@@ -321,18 +347,35 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 			if !summary.IsClaudeUsageSemantic && !legacyClaudeDerived {
 				baseTokens = baseTokens.Sub(dCachedCreationTokens)
 				cachedCreationTokensWithRatio = dCachedCreationTokens.Mul(dCacheCreationRatio)
+				if !dCachedCreationTokens.IsZero() {
+					promptDeductions = append(promptDeductions, billingbreakdown.TokenDeduction{VarName: "cc", Tokens: dCachedCreationTokens.InexactFloat64()})
+					cacheItems = append(cacheItems, ratioItem("cc", "Cache Write", dCachedCreationTokens, summary.CacheCreationRatio))
+				}
 			} else {
 				remaining := max(summary.CacheCreationTokens-summary.CacheCreationTokens5m-summary.CacheCreationTokens1h, 0)
 				cachedCreationTokensWithRatio = decimal.NewFromInt(int64(remaining)).Mul(dCacheCreationRatio)
 				cachedCreationTokensWithRatio = cachedCreationTokensWithRatio.Add(decimal.NewFromInt(int64(summary.CacheCreationTokens5m)).Mul(dCacheCreationRatio5m))
 				cachedCreationTokensWithRatio = cachedCreationTokensWithRatio.Add(decimal.NewFromInt(int64(summary.CacheCreationTokens1h)).Mul(dCacheCreationRatio1h))
+				if remaining > 0 {
+					cacheItems = append(cacheItems, ratioItem("cc", "Cache Write", decimal.NewFromInt(int64(remaining)), summary.CacheCreationRatio))
+				}
+				if summary.CacheCreationTokens5m > 0 {
+					cacheItems = append(cacheItems, ratioItem("cc5m", "Cache Write (5m)", decimal.NewFromInt(int64(summary.CacheCreationTokens5m)), summary.CacheCreationRatio5m))
+				}
+				if summary.CacheCreationTokens1h > 0 {
+					cacheItems = append(cacheItems, ratioItem("cc1h", "Cache Write (1h)", decimal.NewFromInt(int64(summary.CacheCreationTokens1h)), summary.CacheCreationRatio1h))
+				}
 			}
 		}
 
 		var imageTokensWithRatio decimal.Decimal
+		var imageItem *billingbreakdown.Item
 		if !dImageInputTokens.IsZero() {
 			baseTokens = baseTokens.Sub(dImageInputTokens)
 			imageTokensWithRatio = dImageInputTokens.Mul(dImageRatio)
+			promptDeductions = append(promptDeductions, billingbreakdown.TokenDeduction{VarName: "img", Tokens: dImageInputTokens.InexactFloat64()})
+			item := ratioItem("img", "Image In", dImageInputTokens, summary.ImageRatio)
+			imageItem = &item
 		}
 
 		if !dAudioTokens.IsZero() {
@@ -341,6 +384,8 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 				baseTokens = baseTokens.Sub(dAudioTokens)
 				audioInputQuota = decimal.NewFromFloat(summary.AudioInputPrice).
 					Div(decimal.NewFromInt(1000000)).Mul(dAudioTokens).Mul(dGroupRatio).Mul(dQuotaPerUnit)
+				promptDeductions = append(promptDeductions, billingbreakdown.TokenDeduction{VarName: "ai", Tokens: dAudioTokens.InexactFloat64()})
+				breakdown.Extras = append(breakdown.Extras, billingbreakdown.TokenItem("ai", "Audio Input Price", dAudioTokens.InexactFloat64(), summary.AudioInputPrice))
 			}
 		}
 
@@ -350,6 +395,16 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		// a negative base charge.
 		if baseTokens.IsNegative() {
 			baseTokens = decimal.Zero
+		}
+		if len(promptDeductions) > 0 {
+			breakdown.Normalizations = []billingbreakdown.TokenNormalization{{VarName: "p", RawTokens: float64(summary.PromptTokens), Deductions: promptDeductions, NormalizedTokens: baseTokens.InexactFloat64()}}
+		}
+		breakdown.Items = append(breakdown.Items,
+			ratioItem("p", "Input", baseTokens, 1),
+			ratioItem("c", "Output", dCompletionTokens, summary.CompletionRatio))
+		breakdown.Items = append(breakdown.Items, cacheItems...)
+		if imageItem != nil {
+			breakdown.Items = append(breakdown.Items, *imageItem)
 		}
 
 		promptQuota := baseTokens.Add(cachedTokensWithRatio).Add(imageTokensWithRatio).Add(cachedCreationTokensWithRatio)
@@ -366,9 +421,13 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 
 		if !ratio.IsZero() && quotaCalculateDecimal.LessThanOrEqual(decimal.Zero) {
 			quotaCalculateDecimal = decimal.NewFromInt(1)
+			breakdown.Adjust = billingbreakdown.AdjustMinOne
 		}
 		summary.Quota = common.QuotaFromDecimal(quotaCalculateDecimal)
 	} else {
+		breakdown.Mode = billingbreakdown.ModePerCall
+		breakdown.ModelPrice = summary.ModelPrice
+		breakdown.Items = []billingbreakdown.Item{billingbreakdown.CountItem("per_call", "Per-call", billingbreakdown.UnitCalls, 1, summary.ModelPrice, 1)}
 		quotaCalculateDecimal := dModelPrice.Mul(dQuotaPerUnit).Mul(dGroupRatio)
 		quotaCalculateDecimal = quotaCalculateDecimal.Add(summary.ToolCallSurchargeQuota)
 		quotaCalculateDecimal = quotaCalculateDecimal.Add(audioInputQuota)
@@ -380,11 +439,14 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		summary.Quota = common.QuotaFromDecimal(quotaCalculateDecimal)
 	}
 
-	if !summary.hasBillableUsage() {
+	if !summary.hasBillableUsage() || (relayInfo.ImageSettlement != nil && relayInfo.ImageSettlement.Billed == 0) {
 		summary.Quota = 0
+		breakdown.Adjust = billingbreakdown.AdjustNoUsage
 	} else if !ratio.IsZero() && summary.Quota == 0 {
 		summary.Quota = 1
+		breakdown.Adjust = billingbreakdown.AdjustMinOne
 	}
+	summary.Breakdown = breakdown.Finish(summary.Quota, quotaPerUnitFloat)
 
 	return summary
 }
@@ -422,10 +484,12 @@ func classifyBillingAnomaly(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, 
 	return constant.BillingAnomalyNone
 }
 
-func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []string) {
+// extraContent 是调用方附加的日志正文（如图片尺寸），每段同时带中文原文和结构化消息，
+// 见 model.LogContentPart。
+func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []model.LogContentPart) {
 	originUsage := usage
 	if usage == nil {
-		extraContent = append(extraContent, "上游无计费信息")
+		extraContent = append(extraContent, model.LogPart("上游无计费信息", "Upstream returned no usage"))
 	}
 	if originUsage != nil {
 		ObserveChannelAffinityUsageCacheByRelayFormat(ctx, usage, relayInfo.GetFinalRequestRelayFormat())
@@ -446,55 +510,65 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		if snap := relayInfo.TieredBillingSnapshot; snap != nil {
 			tieredUsedVars = billingexpr.UsedVars(snap.ExprString)
 		}
-		tieredParams := BuildTieredTokenParams(usage, summary.IsClaudeUsageSemantic, tieredUsedVars)
+		tieredParams, tieredNormalizations := BuildTieredTokenParamsWithNormalization(usage, summary.IsClaudeUsageSemantic, tieredUsedVars)
 		tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, tieredParams)
 		if tieredOk {
 			tieredBillingApplied = true
 			summary.ImageCacheTokens = int(tieredParams.ImgCR)
 			tieredResult = tieredRes
 			summary.Quota = composeTieredTextQuota(relayInfo, summary, tieredQuota, tieredRes)
+			// eflow: 表达式结算的计费明细；结算失败按预扣收取时没有逐项数据。
+			if b := tieredBreakdown(relayInfo.TieredBillingSnapshot, summary.ModelName, tieredParams, tieredNormalizations, tieredRes, summary.ToolCallItems, time.Now().Unix()); b != nil {
+				summary.Breakdown = b.Finish(summary.Quota, summary.QuotaPerUnit)
+			} else {
+				summary.Breakdown = unitemizedBreakdown(relayInfo.TieredBillingSnapshot.BillingMode, "Charged amount", summary.Quota, summary.GroupRatio)
+			}
 		}
 	}
 
+	toolCallPart := func(name string, count int, cost string) model.LogContentPart {
+		return model.LogPart(fmt.Sprintf("%s 调用 %d 次，调用花费 %s", name, count, cost),
+			"{{name}} called {{count}} times, cost {{quota}}", map[string]any{"name": name, "count": count, "quota": cost})
+	}
 	if summary.WebSearchCallCount > 0 {
-		extraContent = append(extraContent, fmt.Sprintf("Web Search 调用 %d 次，调用花费 %s", summary.WebSearchCallCount, decimal.NewFromFloat(summary.WebSearchPrice).Mul(decimal.NewFromInt(int64(summary.WebSearchCallCount))).Div(decimal.NewFromInt(1000)).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(summary.QuotaPerUnit)).String()))
+		extraContent = append(extraContent, toolCallPart("Web Search", summary.WebSearchCallCount, decimal.NewFromFloat(summary.WebSearchPrice).Mul(decimal.NewFromInt(int64(summary.WebSearchCallCount))).Div(decimal.NewFromInt(1000)).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(summary.QuotaPerUnit)).String()))
 	}
 	if summary.ClaudeWebSearchCallCount > 0 {
-		extraContent = append(extraContent, fmt.Sprintf("Claude Web Search 调用 %d 次，调用花费 %s", summary.ClaudeWebSearchCallCount, decimal.NewFromFloat(summary.ClaudeWebSearchPrice).Div(decimal.NewFromInt(1000)).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(summary.QuotaPerUnit)).Mul(decimal.NewFromInt(int64(summary.ClaudeWebSearchCallCount))).String()))
+		extraContent = append(extraContent, toolCallPart("Claude Web Search", summary.ClaudeWebSearchCallCount, decimal.NewFromFloat(summary.ClaudeWebSearchPrice).Div(decimal.NewFromInt(1000)).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(summary.QuotaPerUnit)).Mul(decimal.NewFromInt(int64(summary.ClaudeWebSearchCallCount))).String()))
 	}
 	if summary.FileSearchCallCount > 0 {
-		extraContent = append(extraContent, fmt.Sprintf("File Search 调用 %d 次，调用花费 %s", summary.FileSearchCallCount, decimal.NewFromFloat(summary.FileSearchPrice).Mul(decimal.NewFromInt(int64(summary.FileSearchCallCount))).Div(decimal.NewFromInt(1000)).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(summary.QuotaPerUnit)).String()))
+		extraContent = append(extraContent, toolCallPart("File Search", summary.FileSearchCallCount, decimal.NewFromFloat(summary.FileSearchPrice).Mul(decimal.NewFromInt(int64(summary.FileSearchCallCount))).Div(decimal.NewFromInt(1000)).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(summary.QuotaPerUnit)).String()))
 	}
 	if summary.AudioInputPrice > 0 && summary.AudioTokens > 0 {
-		extraContent = append(extraContent, fmt.Sprintf("Audio Input 花费 %s", decimal.NewFromFloat(summary.AudioInputPrice).Div(decimal.NewFromInt(1000000)).Mul(decimal.NewFromInt(int64(summary.AudioTokens))).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(summary.QuotaPerUnit)).String()))
+		cost := decimal.NewFromFloat(summary.AudioInputPrice).Div(decimal.NewFromInt(1000000)).Mul(decimal.NewFromInt(int64(summary.AudioTokens))).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(summary.QuotaPerUnit)).String()
+		extraContent = append(extraContent, model.LogPart(fmt.Sprintf("Audio Input 花费 %s", cost), "Audio input cost {{quota}}", map[string]any{"quota": cost}))
 	}
 	if summary.ImageGenerationCallPrice > 0 {
-		extraContent = append(extraContent, fmt.Sprintf("Image Generation Call 花费 %s", decimal.NewFromFloat(summary.ImageGenerationCallPrice).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(summary.QuotaPerUnit)).String()))
+		cost := decimal.NewFromFloat(summary.ImageGenerationCallPrice).Mul(decimal.NewFromFloat(summary.GroupRatio)).Mul(decimal.NewFromFloat(summary.QuotaPerUnit)).String()
+		extraContent = append(extraContent, model.LogPart(fmt.Sprintf("Image Generation Call 花费 %s", cost), "Image generation call cost {{quota}}", map[string]any{"quota": cost}))
 	}
 
-	if !summary.hasBillableUsage() {
-		extraContent = append(extraContent, "上游没有返回计费信息，无法扣费（可能是上游超时）")
+	billable := summary.hasBillableUsage()
+	settlement := settleUsage(ctx, relayInfo, summary.Quota, billable)
+	if settlement.Failed {
+		extraContent = append(extraContent, settlement.logPart())
+	}
+	if !billable && settlement.Charged == 0 {
+		extraContent = append(extraContent, model.LogPart("上游没有返回计费信息，无法扣费（可能是上游超时）", "Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"))
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
-	} else {
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota)
-		model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
-	}
-
-	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
-		logger.LogError(ctx, "error settling billing: "+err.Error())
 	}
 
 	logModel := summary.ModelName
 	if strings.HasPrefix(logModel, "gpt-4-gizmo") {
 		logModel = "gpt-4-gizmo-*"
-		extraContent = append(extraContent, fmt.Sprintf("模型 %s", summary.ModelName))
+		extraContent = append(extraContent, model.LogPart(fmt.Sprintf("模型 %s", summary.ModelName), "Model {{model}}", map[string]any{"model": summary.ModelName}))
 	}
 	if strings.HasPrefix(logModel, "gpt-4o-gizmo") {
 		logModel = "gpt-4o-gizmo-*"
-		extraContent = append(extraContent, fmt.Sprintf("模型 %s", summary.ModelName))
+		extraContent = append(extraContent, model.LogPart(fmt.Sprintf("模型 %s", summary.ModelName), "Model {{model}}", map[string]any{"model": summary.ModelName}))
 	}
 
-	logContent := strings.Join(extraContent, ", ")
+	logContent, logParts := model.JoinLogContent(extraContent, ", ")
 	var other map[string]any
 	if summary.IsClaudeUsageSemantic {
 		other = GenerateClaudeOtherInfo(ctx, relayInfo,
@@ -507,6 +581,11 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other["usage_semantic"] = "anthropic"
 	} else {
 		other = GenerateTextOtherInfo(ctx, relayInfo, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
+	}
+	if images := relayInfo.ImageSettlement; images != nil {
+		other["image_requested_count"] = images.Requested
+		other["image_returned_count"] = images.Returned
+		other["image_billed_count"] = images.Billed
 	}
 	if adminRejectReason != "" {
 		other["reject_reason"] = adminRejectReason
@@ -587,6 +666,11 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other["knowledge_usage_source"] = source
 		other["knowledge_image_usage_known"] = ctx.GetBool("knowledge_image_usage_known")
 	}
+	billingAnomaly := classifyBillingAnomaly(ctx, relayInfo, originUsage, summary.billableTokens())
+	settlement.attachAdminInfo(other)
+	summary.Breakdown = settlement.breakdown(summary.Breakdown, summary.GroupRatio)
+	applyBreakdownContext(ctx, relayInfo, summary.Breakdown, billingAnomaly)
+	billingbreakdown.Attach(other, summary.Breakdown)
 
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
@@ -595,14 +679,15 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		QuotaDataTokens:  summary.QuotaDataTokens,
 		ModelName:        logModel,
 		TokenName:        summary.TokenName,
-		Quota:            summary.Quota,
+		Quota:            settlement.Charged,
 		Content:          logContent,
+		ContentParts:     logParts,
 		TokenId:          relayInfo.TokenId,
 		UseTimeSeconds:   int(summary.UseTimeSeconds),
 		IsStream:         relayInfo.IsStream,
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
-		BillingAnomaly:   classifyBillingAnomaly(ctx, relayInfo, originUsage, summary.billableTokens()),
+		BillingAnomaly:   billingAnomaly,
 	})
 	gopool.Go(func() {
 		perfmetrics.RecordRelaySample(relayInfo, true, int64(summary.CompletionTokens))

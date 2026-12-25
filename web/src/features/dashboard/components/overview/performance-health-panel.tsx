@@ -21,35 +21,35 @@ import { useQuery } from '@tanstack/react-query'
 import { Gauge, HeartPulse, Timer } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
-import { Skeleton } from '@/components/ui/skeleton'
-import { getPerfMetricsSummary } from '@/features/performance-metrics/api'
+import { StatGroup } from '@/components/stat-group'
+import {
+  getDashboardPerfMetricsSummary,
+  getPerfMetricsSummary,
+} from '@/features/performance-metrics/api'
 import {
   formatLatency,
   formatThroughput,
   formatUptimePct,
 } from '@/features/performance-metrics/lib/format'
+import { outcomeRateColumns } from '@/features/performance-metrics/lib/outcome-rates'
 import type { PerfModelSummary } from '@/features/performance-metrics/types'
 
 const PERFORMANCE_WINDOW_HOURS = 24
 const TOP_MODEL_LIMIT = 5
 
-type WeightedMetric = 'avg_latency_ms' | 'avg_tps' | 'success_rate'
+type AveragedMetric = 'avg_latency_ms' | 'avg_tps' | 'success_rate'
 
 function simpleAverage(
   rows: PerfModelSummary[],
-  metric: WeightedMetric,
+  metric: AveragedMetric,
   isValid: (value: number) => boolean
 ): number {
-  let total = 0
-  let count = 0
-  for (const row of rows) {
-    const value = Number(row[metric])
-    if (!isValid(value)) continue
-    total += value
-    count++
-  }
-  return count > 0 ? total / count : NaN
+  const values = rows.map((row) => Number(row[metric])).filter(isValid)
+  if (values.length === 0) return NaN
+  return values.reduce((sum, value) => sum + value, 0) / values.length
 }
+
+const isPositive = (value: number) => Number.isFinite(value) && value > 0
 
 function rateTextClass(rate: number): string {
   if (!Number.isFinite(rate)) return 'text-muted-foreground'
@@ -58,160 +58,140 @@ function rateTextClass(rate: number): string {
   return 'text-destructive'
 }
 
-function rateDotClass(rate: number): string {
-  if (!Number.isFinite(rate)) return 'bg-muted-foreground'
-  if (rate >= 99.9) return 'bg-success'
-  if (rate >= 99) return 'bg-warning'
-  return 'bg-destructive'
-}
-
-export function PerformanceHealthPanel() {
+/**
+ * 面板对所有登录用户可见：管理端看全站汇总（含私有分组），用户端只看自己可用分组的汇总，
+ * 不能整块改调管理员接口，否则普通用户会 403。
+ */
+export function PerformanceHealthPanel({
+  isAdmin = false,
+}: {
+  isAdmin?: boolean
+}) {
   const { t } = useTranslation()
-  const metricsQuery = useQuery({
-    queryKey: ['perf-metrics-summary', PERFORMANCE_WINDOW_HOURS],
-    queryFn: () => getPerfMetricsSummary(PERFORMANCE_WINDOW_HOURS),
+  const outcomeColumns = outcomeRateColumns(t)
+  const query = useQuery({
+    queryKey: [
+      isAdmin ? 'dashboard-perf-metrics-summary' : 'perf-metrics-summary',
+      PERFORMANCE_WINDOW_HOURS,
+    ],
+    queryFn: async () => {
+      const load = isAdmin
+        ? getDashboardPerfMetricsSummary
+        : getPerfMetricsSummary
+      const result = await load(PERFORMANCE_WINDOW_HOURS, { inlineError: true })
+      if (!result.success) throw new Error('Failed to load')
+      return result
+    },
     staleTime: 60 * 1000,
     retry: false,
+    meta: { handlesServerError: true },
   })
 
-  const models = useMemo(
-    () => metricsQuery.data?.data.models ?? [],
-    [metricsQuery.data]
+  const models = useMemo(() => query.data?.data.models ?? [], [query.data])
+  const summary = useMemo(
+    () => ({
+      latency: Math.round(simpleAverage(models, 'avg_latency_ms', isPositive)),
+      throughput: simpleAverage(models, 'avg_tps', isPositive),
+      successRate: simpleAverage(models, 'success_rate', Number.isFinite),
+    }),
+    [models]
   )
 
-  const summary = useMemo(() => {
-    return {
-      avgLatencyMs: Math.round(
-        simpleAverage(
-          models,
-          'avg_latency_ms',
-          (v) => Number.isFinite(v) && v > 0
-        )
-      ),
-      avgTps: simpleAverage(
-        models,
-        'avg_tps',
-        (v) => Number.isFinite(v) && v > 0
-      ),
-      successRate: simpleAverage(models, 'success_rate', Number.isFinite),
-    }
-  }, [models])
-
-  const topModels = useMemo(() => models.slice(0, TOP_MODEL_LIMIT), [models])
-  const loading = metricsQuery.isLoading
-  const hasData = models.length > 0
-
   return (
-    <section className='bg-card h-full overflow-hidden rounded-2xl border shadow-xs'>
-      <div className='flex items-center gap-2 border-b px-4 py-3 sm:px-5'>
+    <section className='@container h-full overflow-hidden rounded-lg border'>
+      <div className='flex min-h-11 flex-wrap items-center gap-x-2 gap-y-0.5 border-b px-4 py-2 sm:px-5'>
         <HeartPulse
           className='text-muted-foreground/60 size-4 shrink-0'
           aria-hidden='true'
         />
-        <h3 className='text-sm font-semibold'>{t('Performance health')}</h3>
-        <span className='text-muted-foreground ml-auto text-xs'>
+        <h2 className='text-sm font-semibold'>{t('Performance health')}</h2>
+        <span className='text-muted-foreground text-xs'>
           {t('Performance metrics for the last 24 hours')}
         </span>
       </div>
 
-      <div className='space-y-3 p-4 sm:p-5'>
-        <div className='grid grid-cols-3 gap-2'>
-          <MetricCell
-            icon={HeartPulse}
-            label={t('Success rate')}
-            value={formatUptimePct(summary.successRate)}
-            loading={loading}
-            valueClassName={rateTextClass(summary.successRate)}
-          />
-          <MetricCell
-            icon={Timer}
-            label={t('Average latency')}
-            value={formatLatency(summary.avgLatencyMs)}
-            loading={loading}
-          />
-          <MetricCell
-            icon={Gauge}
-            label={t('Throughput')}
-            value={formatThroughput(summary.avgTps)}
-            loading={loading}
-          />
-        </div>
+      <div className='space-y-4 p-3 sm:p-5'>
+        <StatGroup
+          aria-label={t('Performance health')}
+          loading={query.isPending}
+          error={query.isError}
+          onRetry={() => void query.refetch()}
+          retrying={query.isFetching}
+          items={[
+            {
+              key: 'availability',
+              label: t('Availability'),
+              icon: HeartPulse,
+              value: { text: formatUptimePct(summary.successRate) },
+              valueClassName: rateTextClass(summary.successRate),
+            },
+            {
+              key: 'latency',
+              label: t('Average latency'),
+              icon: Timer,
+              value: { text: formatLatency(summary.latency) },
+            },
+            {
+              key: 'throughput',
+              label: t('Throughput'),
+              icon: Gauge,
+              value: { text: formatThroughput(summary.throughput) },
+            },
+          ]}
+        />
 
-        {loading ? (
-          <div className='space-y-1'>
-            {Array.from({ length: 3 }).map((_, i) => (
-              <Skeleton key={i} className='h-5 w-full rounded' />
-            ))}
-          </div>
-        ) : (
-          hasData && (
-            <div>
-              <span className='text-muted-foreground mb-1 block text-[11px] font-medium'>
-                {t('Top models by traffic')}
-              </span>
-              <div className='grid grid-cols-1 gap-x-4 sm:grid-cols-2'>
-                {topModels.map((model) => (
-                  <div
-                    key={model.model_name}
-                    className='flex items-center justify-between gap-2 rounded px-1.5 py-1'
-                  >
-                    <span className='min-w-0 flex-1 truncate font-mono text-[11px]'>
+        {!query.isError && models.length > 0 && (
+          <div>
+            <h3 className='text-muted-foreground mb-2 text-xs font-medium'>
+              {t('Top models by traffic')}
+            </h3>
+            {/* 面板窄时只留模型名和可用率，分项比例等面板够宽再显示 */}
+            <table className='w-full table-fixed text-xs'>
+              <thead className='text-muted-foreground'>
+                <tr>
+                  <th className='py-1 text-start font-medium'>{t('Model')}</th>
+                  <th className='w-24 py-1 text-end font-medium'>
+                    {t('Availability')}
+                  </th>
+                  {outcomeColumns.map(({ key, label }) => (
+                    <th
+                      key={key}
+                      className='hidden w-24 py-1 text-end font-medium @xl:table-cell'
+                    >
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {models.slice(0, TOP_MODEL_LIMIT).map((model) => (
+                  <tr key={model.model_name} className='border-t'>
+                    <td className='py-1.5 pe-3 font-mono break-words'>
                       {model.model_name}
-                    </span>
-                    <span className='inline-flex shrink-0 items-center gap-1'>
-                      <span
-                        className={cn(
-                          'size-1.5 rounded-full',
-                          rateDotClass(model.success_rate)
-                        )}
-                        aria-hidden='true'
-                      />
-                      <span
-                        className={cn(
-                          'font-mono text-[11px] font-semibold tabular-nums',
-                          rateTextClass(model.success_rate)
-                        )}
+                    </td>
+                    <td
+                      className={cn(
+                        'py-1.5 text-end font-semibold tabular-nums',
+                        rateTextClass(model.success_rate)
+                      )}
+                    >
+                      {formatUptimePct(model.success_rate)}
+                    </td>
+                    {outcomeColumns.map(({ key }) => (
+                      <td
+                        key={key}
+                        className='hidden py-1.5 text-end tabular-nums @xl:table-cell'
                       >
-                        {formatUptimePct(model.success_rate)}
-                      </span>
-                    </span>
-                  </div>
+                        {formatUptimePct(model[key])}
+                      </td>
+                    ))}
+                  </tr>
                 ))}
-              </div>
-            </div>
-          )
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </section>
-  )
-}
-
-function MetricCell(props: {
-  icon: React.ComponentType<{ className?: string }>
-  label: string
-  value: string
-  loading: boolean
-  valueClassName?: string
-}) {
-  const Icon = props.icon
-  return (
-    <div className='bg-muted/40 rounded-xl px-3 py-2.5'>
-      <div className='text-muted-foreground flex items-center gap-1.5 text-[11px] font-medium'>
-        <Icon className='size-3 shrink-0' aria-hidden='true' />
-        <span className='truncate'>{props.label}</span>
-      </div>
-      {props.loading ? (
-        <Skeleton className='mt-1.5 h-5 w-16' />
-      ) : (
-        <div
-          className={cn(
-            'mt-1.5 font-mono text-sm font-semibold tabular-nums',
-            props.valueClassName
-          )}
-        >
-          {props.value}
-        </div>
-      )}
-    </div>
   )
 }

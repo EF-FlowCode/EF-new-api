@@ -47,12 +47,19 @@ var channelFetchClients sync.Map
 // is accepted outside fetch_setting.allowed_ports, e.g. an Ark reseller on
 // :8090. Private-network, IP and domain rules still apply to it, and every
 // other host — provider download links included — keeps the full policy.
-func NewTaskPluginHTTPExecutorForChannel(proxy, baseURL string) (host.Executor, error) {
-	origin := channelOriginHostPort(baseURL)
-	if origin == "" {
+// extraOrigins (eflow) are further administrator-set origins with the same
+// port exemption, e.g. the channel's content_host for artifact downloads.
+func NewTaskPluginHTTPExecutorForChannel(proxy, baseURL string, extraOrigins ...string) (host.Executor, error) {
+	origins := []string{}
+	for _, raw := range append([]string{baseURL}, extraOrigins...) {
+		if origin := channelOriginHostPort(raw); origin != "" {
+			origins = append(origins, origin)
+		}
+	}
+	if len(origins) == 0 {
 		return NewTaskPluginHTTPExecutorForProxy(proxy)
 	}
-	getProtection := channelFetchProtection(origin)
+	getProtection := channelFetchProtection(origins...)
 	validate := func(rawURL string) error { return validateProtectedFetchURL(getProtection, rawURL) }
 	if proxy != "" {
 		u, err := parseTaskPluginProxy(proxy)
@@ -61,9 +68,10 @@ func NewTaskPluginHTTPExecutorForChannel(proxy, baseURL string) (host.Executor, 
 		}
 		return host.Executor{Client: newProtectedFetchHTTPClientWithProxy(nil, nil, getProtection, http.ProxyURL(u)), ValidateURL: validate}, nil
 	}
-	client, ok := channelFetchClients.Load(origin)
+	key := strings.Join(origins, ",")
+	client, ok := channelFetchClients.Load(key)
 	if !ok {
-		client, _ = channelFetchClients.LoadOrStore(origin, newProtectedFetchHTTPClientWithDialer(nil, nil, getProtection))
+		client, _ = channelFetchClients.LoadOrStore(key, newProtectedFetchHTTPClientWithDialer(nil, nil, getProtection))
 	}
 	return host.Executor{Client: client.(*http.Client), ValidateURL: validate}, nil
 }
@@ -87,13 +95,13 @@ func channelOriginHostPort(baseURL string) string {
 	return common.SSRFHostPort(u.Hostname(), n)
 }
 
-func channelFetchProtection(origin string) func() (*common.SSRFProtection, bool, error) {
+func channelFetchProtection(origins ...string) func() (*common.SSRFProtection, bool, error) {
 	return func() (*common.SSRFProtection, bool, error) {
 		protection, enabled, err := currentFetchProtection()
 		if err != nil || !enabled || protection == nil {
 			return protection, enabled, err
 		}
-		protection.AllowedHostPorts = append(protection.AllowedHostPorts, origin)
+		protection.AllowedHostPorts = append(protection.AllowedHostPorts, origins...)
 		return protection, enabled, nil
 	}
 }

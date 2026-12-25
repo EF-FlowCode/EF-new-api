@@ -334,7 +334,7 @@ export function AnnouncementsSection({
         </div>
 
         <div className='rounded-md border'>
-          <Table>
+          <Table pinActions>
             <TableHeader>
               <TableRow>
                 <TableHead className='w-12'>

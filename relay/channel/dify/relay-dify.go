@@ -220,6 +220,20 @@ func streamResponseDify2OpenAI(difyResponse DifyChunkChatCompletionResponse) *dt
 	return &response
 }
 
+// difyStreamHasOutput: 首字按第一个 answer 非空的 message / agent_message 事件记录；
+// workflow_* / node_* 只是过程事件（调试模式下转成的提示文字也不是上游输出），不算
+// （eflow 自加，参照上游 b69778632）。
+func difyStreamHasOutput(data string) bool {
+	var chunk struct {
+		Event  string `json:"event"`
+		Answer string `json:"answer"`
+	}
+	if err := common.UnmarshalJsonStr(data, &chunk); err != nil {
+		return false
+	}
+	return (chunk.Event == "message" || chunk.Event == "agent_message") && chunk.Answer != ""
+}
+
 func difyStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	var responseText string
 	usage := &dto.Usage{}
@@ -251,7 +265,7 @@ func difyStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 			common.SysLog(err.Error())
 			sr.Error(err)
 		}
-	})
+	}, helper.WithFirstResponsePredicate(difyStreamHasOutput))
 	helper.Done(c)
 	if usage.TotalTokens == 0 {
 		usage = service.ResponseText2Usage(c, responseText, info.UpstreamModelName, info.GetEstimatePromptTokens())

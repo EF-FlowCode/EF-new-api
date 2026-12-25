@@ -92,4 +92,4 @@ go test ./service/taskplugin -run '^TestTaskPluginQueryStorageUnavailable$' -cou
 
 临时 `new-api-taskplugin-identity-20260915` 使用 MySQL 8.4.8，1 CPU/1 GiB、仅 loopback；测试后确认随机数据库无残留，容器与独立匿名卷已删除。没有业务库迁移、应用启动、全量构建/测试、真实供应商请求或部署。重建 Manager 的验证不等同真实多进程切换验证；10 个代表查询不证明所有模型和计费等价。
 
-整体迁移仍为 `partial`。统一宿主已接全部 11 provider 提交与轮询、既有本地补偿与终态 CAS，并增加实际提交 source hash 校验；最新本地测试证据和未闭合项见 生产生命周期。渠道 62、SSE、完整公共协议、Artifact 与市场仍未接入。
+整体迁移仍为 `partial`。统一宿主已接全部 11 provider 提交与轮询、既有本地补偿与终态 CAS，并增加实际提交 source hash 校验；最新本地测试证据和未闭合项见 生产生命周期。部分渠道、SSE、完整公共协议、Artifact 与市场仍未接入。

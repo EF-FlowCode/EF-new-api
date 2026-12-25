@@ -157,9 +157,11 @@ func TestTaskPluginQueriesVersionSwitchesAndCandidatesMySQL(t *testing.T) {
 	require.NoError(t, m.Configure(t.Context(), Settings{Enabled: flag(false)}))
 	_, err = plan.Queries[0].Parse(t.Context(), response)
 	require.ErrorIs(t, err, model.ErrTaskPluginDisabled)
+	// eflow: tasks and bindings run stored source by hash; the embedded-catalog
+	// switch no longer pauses them (the per-plugin switch above still does).
 	require.NoError(t, m.Configure(t.Context(), Settings{Enabled: flag(true), FactoryEnabled: flag(false)}))
 	_, err = m.PrepareTaskQueries(t.Context(), []int64{old.ID}, queryEnvironment())
-	require.ErrorIs(t, err, model.ErrTaskPluginDisabled)
+	require.NoError(t, err)
 	_, err = m.PrepareTaskQueries(t.Context(), []int64{saved.ID}, queryEnvironment())
 	require.NoError(t, err, "factory switch must not disable overrides")
 	require.NoError(t, m.Configure(t.Context(), Settings{FactoryEnabled: flag(true)}))

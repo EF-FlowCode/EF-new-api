@@ -78,8 +78,8 @@ func TestOfflineExportRejectsInvalidRecipientMySQL(t *testing.T) {
 	// 一个参数里塞多个收件人：任何角色都拒绝。
 	multiple := request(user.Id, common.RoleCommonUser, "a@example.com;b@example.com")
 	require.Contains(t, multiple, `"success":false`)
-	require.Contains(t, multiple, "只能填写一个邮箱地址")
-	require.Contains(t, request(user.Id, common.RoleRootUser, `"a@example.com;b"@example.com`), "只能填写一个邮箱地址")
+	require.Contains(t, multiple, "Enter a single email address")
+	require.Contains(t, request(user.Id, common.RoleRootUser, `"a@example.com;b"@example.com`), "Enter a single email address")
 	// 没绑定邮箱又没填收件邮箱：无处可发。
-	require.Contains(t, request(unbound.Id, common.RoleCommonUser, ""), "尚未绑定邮箱")
+	require.Contains(t, request(unbound.Id, common.RoleCommonUser, ""), "You have not bound an email address")
 }

@@ -66,17 +66,17 @@ export function AnnouncementsPanel() {
                 <div className='flex items-start gap-2.5'>
                   <AnnouncementStatusDot type={item.type} />
                   <div className='min-w-0 flex-1 space-y-1'>
-                    <p className='line-clamp-1 text-sm font-medium'>
+                    <p className='line-clamp-2 text-sm font-medium'>
                       {getPreviewText(item.content)}
                     </p>
-                    <div className='flex items-center justify-between'>
+                    <div className='text-muted-foreground flex flex-wrap items-center justify-between gap-x-3 text-xs'>
                       {item.publishDate && (
-                        <time className='text-muted-foreground/60 text-xs'>
+                        <time>
                           {formatDateTimeObject(new Date(item.publishDate))}
                         </time>
                       )}
-                      <span className='text-muted-foreground/40 text-xs opacity-0 transition-opacity group-hover:opacity-100'>
-                        {t('Click for details')}
+                      <span className='group-hover:text-foreground transition-colors'>
+                        {t('View details')}
                       </span>
                     </div>
                   </div>

@@ -382,7 +382,7 @@ func TestGitHubLegacyUsernameBindingCannotSignIn(t *testing.T) {
 	response := decodeOAuthContractResponse(t, recorder)
 	assert.False(t, response.Success, recorder.Body.String())
 	assert.Contains(t, response.Message, "GitHub")
-	assert.NotEqual(t, i18n.MsgOAuthLegacyBindingRebind, response.Message, "the message key must be translated")
+	assert.NotEqual(t, "oauth.legacy_binding_rebind", response.Message, "the message must be readable text")
 	assert.Nil(t, response.Data, "no login may be issued")
 
 	var users []model.User

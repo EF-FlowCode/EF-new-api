@@ -26,7 +26,6 @@ import type {
   SearchChannelsParams,
   SearchChannelsResponse,
   TagOperationParams,
-  UpstreamProtocol,
   UpstreamProtocolProbeResult,
 } from './types'
 
@@ -243,7 +242,8 @@ export async function testChannel(
 
 /**
  * Probe which upstream protocols the channel natively supports. The result is
- * stored for review only; it does not change routing.
+ * stored for review and recommends a routing preset; it does not change
+ * routing.
  */
 export async function probeChannelProtocols(
   id: number,
@@ -262,34 +262,21 @@ export async function probeChannelProtocols(
 }
 
 /**
- * Save the administrator-confirmed protocol states: native protocols and the
- * ones set to "not served". An empty native list restores the legacy behavior.
- */
-export async function confirmChannelProtocols(
-  id: number,
-  selection: {
-    native: readonly UpstreamProtocol[]
-    rejected: readonly UpstreamProtocol[]
-  }
-): Promise<{
-  success: boolean
-  message?: string
-  data?: {
-    protocols: UpstreamProtocol[]
-    rejected_protocols?: UpstreamProtocol[]
-  }
-}> {
-  const res = await api.put(
-    `/api/channel/${id}/protocols`,
-    { protocols: selection.native, rejected_protocols: selection.rejected },
-    CALLER_HANDLED_REQUEST_CONFIG
-  )
-  return res.data
-}
-
-/**
  * Update channel balance
  */
+export async function sub2Channel<T>(
+  id: number,
+  body: Record<string, unknown>
+): Promise<T> {
+  const res = await api.post(
+    `/api/channel/${id}/sub2api`,
+    body,
+    CALLER_HANDLED_REQUEST_CONFIG
+  )
+  if (!res.data.success) throw new Error(res.data.message)
+  return res.data.data
+}
+
 export async function updateChannelBalance(
   id: number
 ): Promise<ChannelBalanceResponse> {
@@ -304,9 +291,10 @@ export async function updateChannelBalance(
  * Fetch available models from upstream provider
  */
 export async function fetchUpstreamModels(
-  id: number
+  id: number,
+  config?: ApiRequestConfig
 ): Promise<FetchModelsResponse> {
-  const res = await api.get(`/api/channel/fetch_models/${id}`)
+  const res = await api.get(`/api/channel/fetch_models/${id}`, config)
   return res.data
 }
 

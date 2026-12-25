@@ -50,7 +50,10 @@ interface ExportLogsDialogProps {
 }
 
 // 留空合法；填了必须是正整数。
-function parseOptionalId(raw: string): { valid: boolean; value: number | null } {
+function parseOptionalId(raw: string): {
+  valid: boolean
+  value: number | null
+} {
   const trimmed = raw.trim()
   if (!trimmed) return { valid: true, value: null }
   if (!/^\d+$/.test(trimmed) || Number(trimmed) <= 0) {
@@ -143,6 +146,9 @@ export function ExportLogsDialog({
           <DialogDescription>
             {t(
               'Select a time range and group to export. Model, token and type filters in the bar still apply.'
+            )}{' '}
+            {t(
+              'The export includes the billing process, top-up details and session fingerprints for verification.'
             )}
           </DialogDescription>
         </DialogHeader>
@@ -242,7 +248,7 @@ export function ExportLogsDialog({
               <div className='text-muted-foreground flex items-center gap-1.5 text-xs'>
                 <Mail className='size-3.5' />
                 {t(
-                  'Offline export sends a ZIP to your email in the background'
+                  'Offline export runs in the background and emails you a download link valid for 24 hours'
                 )}
               </div>
               <Input

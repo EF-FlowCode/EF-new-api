@@ -11,6 +11,7 @@ import (
 	"eflow.local/new-api/common"
 	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
+	"eflow.local/new-api/internal/routingfixture"
 	"eflow.local/new-api/model"
 	"eflow.local/new-api/pkg/billingexpr"
 	relaycommon "eflow.local/new-api/relay/common"
@@ -212,10 +213,10 @@ func TestResolveChannelTestUserIDUsesRequestUser(t *testing.T) {
 func TestValidateChannelRequiresAdvancedCustomModelListRouteForModelSync(t *testing.T) {
 	settings, err := common.Marshal(dto.ChannelOtherSettings{
 		UpstreamModelUpdateCheckEnabled: true,
-		AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+		ChannelRouting: routingfixture.ProxyTable(dto.AdvancedCustomRoute{
 			IncomingPath: "/v1/chat/completions",
 			UpstreamPath: "/chat",
-		}}},
+		}),
 	})
 	require.NoError(t, err)
 	channel := &model.Channel{
@@ -232,13 +233,13 @@ func TestValidateChannelRequiresAdvancedCustomModelListRouteForModelSync(t *test
 
 	settings, err = common.Marshal(dto.ChannelOtherSettings{
 		UpstreamModelUpdateCheckEnabled: true,
-		AdvancedCustom: &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+		ChannelRouting: routingfixture.ProxyTable(dto.AdvancedCustomRoute{
 			IncomingPath: dto.AdvancedCustomModelListPath,
 			UpstreamPath: "/models",
-		}, {
+		}, dto.AdvancedCustomRoute{
 			IncomingPath: "/v1/chat/completions",
 			UpstreamPath: "/chat",
-		}}},
+		}),
 	})
 	require.NoError(t, err)
 	channel.OtherSettings = string(settings)
@@ -253,7 +254,7 @@ func TestValidateChannelAcceptsLongAggregateGroupList(t *testing.T) {
 
 func TestValidateChannelRejectsOverlongIndividualGroupName(t *testing.T) {
 	err := validateChannel(&model.Channel{Group: strings.Repeat("a", 65)}, false)
-	require.ErrorContains(t, err, "分组名称不能超过 64 个字符")
+	require.ErrorContains(t, err, "Group name cannot exceed 64 characters")
 }
 
 func TestValidateChannelAppliesDefaultGroupOnAdd(t *testing.T) {

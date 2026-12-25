@@ -113,6 +113,7 @@ func refreshChannelCache() error {
 	}
 	channelsIDM = newChannelId2channel
 	channelSyncLock.Unlock()
+	pruneChannelRoutingCache(newChannelId2channel)
 	// Channel settings include Advanced Custom route capabilities. Invalidate
 	// the derived pricing/endpoint cache only after releasing the channel lock;
 	// pricing refresh may take a read lock on this cache.
@@ -185,7 +186,7 @@ func GetRandomSatisfiedChannelForRequestExcluding(group string, model string, re
 	for _, channelId := range channels {
 		channel, ok := channelsIDM[channelId]
 		if !ok {
-			return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelId)
+			return nil, fmt.Errorf("database inconsistency: channel #%d does not exist, contact the administrator to repair it", channelId)
 		}
 		candidates = append(candidates, supportedChannel{channel: channel, support: orderingSupport(channel, requestPath, model)})
 	}
@@ -266,7 +267,7 @@ func CacheGetChannel(id int) (*Channel, error) {
 
 	c, ok := channelsIDM[id]
 	if !ok {
-		return nil, fmt.Errorf("渠道# %d，已不存在", id)
+		return nil, fmt.Errorf("channel #%d no longer exists", id)
 	}
 	return c, nil
 }
@@ -306,7 +307,7 @@ func CacheGetChannelInfo(id int) (*ChannelInfo, error) {
 
 	c, ok := channelsIDM[id]
 	if !ok {
-		return nil, fmt.Errorf("渠道# %d，已不存在", id)
+		return nil, fmt.Errorf("channel #%d no longer exists", id)
 	}
 	return &c.ChannelInfo, nil
 }

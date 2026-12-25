@@ -55,7 +55,7 @@ func ProbeChannelProtocols(ctx context.Context, channel *model.Channel, requeste
 		return nil, fmt.Errorf("channel is nil")
 	}
 	if !constant.SupportsProtocolRouting(channel.Type) {
-		return nil, fmt.Errorf("渠道类型 %d 不支持协议探测", channel.Type)
+		return nil, common.NewMessage("Channel type {{type}} does not support protocol probing", map[string]any{"type": channel.Type})
 	}
 	target, err := newProtocolProbeTarget(channel, requestedModel)
 	if err != nil {
@@ -100,7 +100,7 @@ func newProtocolProbeTarget(channel *model.Channel, requestedModel string) (*pro
 		}
 	}
 	if modelName == "" {
-		return nil, fmt.Errorf("渠道没有可用于探测的模型")
+		return nil, common.NewMessage("The channel has no model to probe with")
 	}
 	if mapping := channel.GetModelMapping(); mapping != "" && mapping != "{}" {
 		var modelMap map[string]string
@@ -116,7 +116,7 @@ func newProtocolProbeTarget(channel *model.Channel, requestedModel string) (*pro
 		baseURL = strings.TrimRight(constant.GetChannelBaseURL(channel.Type), "/")
 	}
 	if baseURL == "" {
-		return nil, fmt.Errorf("渠道没有 Base URL")
+		return nil, common.NewMessage("The channel has no Base URL")
 	}
 	apiKey, _, keyErr := channel.GetNextEnabledKey()
 	if keyErr != nil {

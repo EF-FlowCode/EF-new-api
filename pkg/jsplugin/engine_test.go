@@ -74,7 +74,7 @@ export function invalid(kind) {
     case "bigint": value=1n; break;
     case "date": value=new Date(); break;
     case "sparse": value=[,1]; break;
-    case "size": value="<".repeat(200000); break;
+    case "size": value="<".repeat(800000); break;
     case "nodes": value=new Array(32768).fill(0); break;
   }
   return utils.json.clone(value);
@@ -251,7 +251,7 @@ func TestJSONStateUTF8Normalization(t *testing.T) {
 
 		encoded, err := common.Marshal(normalized)
 		require.NoError(t, err)
-		padding := strings.Repeat("x", MaxJSONToolBytes-len(encoded))
+		padding := strings.Repeat("x", maxJSONCloneBytes-len(encoded))
 		value, err = engine.Call(t.Context(), "clone", raw+padding)
 		require.NoError(t, err, "normalized clone must fit exactly")
 		assert.Equal(t, normalized, strings.TrimSuffix(value.(string), padding))

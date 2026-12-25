@@ -1,12 +1,14 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
 	"time"
 
 	"eflow.local/new-api/common"
+	"eflow.local/new-api/i18n"
 	"eflow.local/new-api/logger"
 	"eflow.local/new-api/model"
 	relaycommon "eflow.local/new-api/relay/common"
@@ -27,7 +29,10 @@ type BillingSession struct {
 	// bestEffortTarget is the highest reservation target already attempted
 	// above the required amount, so that a retry does not attempt it again.
 	bestEffortTarget int
-	mu               sync.Mutex
+	// lang is the language the request stated ("" when none), for errors
+	// built outside the request handler such as Reserve.
+	lang string
+	mu   sync.Mutex
 }
 
 func (s *BillingSession) Settle(actualQuota int) error {
@@ -146,7 +151,7 @@ func (s *BillingSession) Reserve(targetQuota int) error {
 		}
 		if err == nil {
 			return types.NewErrorWithStatusCode(
-				fmt.Errorf("用户额度不足, 需要追加预扣费额度: %s", logger.FormatQuota(delta)),
+				errors.New(i18n.Translate(s.lang, i18n.MsgQuotaReserveInsufficient, map[string]any{"Required": logger.FormatQuota(delta)})),
 				types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
 				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 		}
@@ -212,7 +217,7 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int, floor int) *types
 					userQuota = 0
 				}
 				return types.NewErrorWithStatusCode(
-					fmt.Errorf("用户额度不足, 剩余额度: %s", logger.FormatQuota(userQuota)),
+					errors.New(i18n.T(c, i18n.MsgQuotaUserInsufficient, map[string]any{"Remaining": logger.FormatQuota(userQuota)})),
 					types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
 					types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 			}
@@ -359,12 +364,12 @@ func NewBillingSessionWithFloor(c *gin.Context, relayInfo *relaycommon.RelayInfo
 	}
 	if userQuota <= 0 || userQuota < floorQuota {
 		return nil, types.NewErrorWithStatusCode(
-			fmt.Errorf("用户额度不足, 剩余额度: %s, 需要预扣费额度: %s", logger.FormatQuota(userQuota), logger.FormatQuota(floorQuota)),
+			errors.New(i18n.T(c, i18n.MsgQuotaPreConsumeInsufficient, map[string]any{"Remaining": logger.FormatQuota(userQuota), "Required": logger.FormatQuota(floorQuota)})),
 			types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
 			types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 	}
 	relayInfo.UserQuota = userQuota
-	session := &BillingSession{relayInfo: relayInfo}
+	session := &BillingSession{relayInfo: relayInfo, lang: i18n.StatedLang(c)}
 	if apiErr := session.preConsume(c, preConsumedQuota, floorQuota); apiErr != nil {
 		return nil, apiErr
 	}

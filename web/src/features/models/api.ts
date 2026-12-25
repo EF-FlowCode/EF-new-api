@@ -11,6 +11,7 @@ import type {
   SyncUpstreamResponse,
   PreviewUpstreamDiffResponse,
   MissingModelsResponse,
+  ModelSquareUsageResponse,
   PrefillGroupsResponse,
   SyncLocale,
   SyncSource,
@@ -189,6 +190,8 @@ export async function deleteVendor(
  * Sync upstream models (missing only or with overwrite)
  */
 export async function syncUpstream(params?: {
+  confirmed: true
+  preview_hash: string
   locale?: SyncLocale
   source?: SyncSource
   overwrite?: SyncOverwritePayload[]
@@ -227,6 +230,8 @@ export async function previewUpstreamDiff(params?: {
  * Apply upstream overwrite
  */
 export async function applyUpstreamOverwrite(params: {
+  confirmed: true
+  preview_hash: string
   overwrite: SyncOverwritePayload[]
   locale?: SyncLocale
   source?: SyncSource
@@ -243,6 +248,17 @@ export async function applyUpstreamOverwrite(params: {
  */
 export async function getMissingModels(): Promise<MissingModelsResponse> {
   const res = await api.get('/api/models/missing')
+  return res.data
+}
+
+/**
+ * Get every model square model with its usage over the last days, for the
+ * model square order (Root only)
+ */
+export async function getModelSquareUsage(
+  days: number
+): Promise<ModelSquareUsageResponse> {
+  const res = await api.get('/api/models/square_usage', { params: { days } })
   return res.data
 }
 

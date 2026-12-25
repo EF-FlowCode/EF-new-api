@@ -14,6 +14,7 @@ export { Main } from './components/main'
 export { PageFooterPortal } from './components/page-footer'
 export { NavGroup } from './components/nav-group'
 export { SectionPageLayout } from './components/section-page-layout'
+export { AdminPageEmbedProvider } from './components/section-page-layout'
 export { WorkspaceSwitcher } from './components/workspace-switcher'
 export { MobileDrawer } from './components/mobile-drawer'
 

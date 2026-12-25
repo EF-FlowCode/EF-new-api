@@ -362,7 +362,7 @@ export function PrefillGroupManagementDialog({
                   ) : (
                     <div className='rounded-md border'>
                       <div className='w-full overflow-x-auto'>
-                        <Table className='min-w-[720px]'>
+                        <Table pinActions className='min-w-[720px]'>
                           <TableHeader>
                             <TableRow>
                               <TableHead>{t('Group')}</TableHead>

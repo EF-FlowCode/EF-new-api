@@ -153,8 +153,8 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
   const { t } = useTranslation()
   const upstream = props.upstream
   const [activeTab, setActiveTab] = useState(upstream.preferredTab)
-  // New upstream models are preselected; removals must be selected explicitly.
-  const [selectedAdd, setSelectedAdd] = useState(upstream.addModels)
+  // Additions and removals both require explicit approval.
+  const [selectedAdd, setSelectedAdd] = useState<string[]>([])
   const [selectedRemove, setSelectedRemove] = useState<string[]>([])
   const [confirmOpen, setConfirmOpen] = useState(false)
   const result = upstream.result
@@ -182,6 +182,13 @@ function UpstreamUpdateSession(props: UpstreamUpdateDialogProps) {
             </DialogTitle>
             <DialogDescription className='break-all'>
               {channelLabel}
+              {isPreview && (
+                <span className='mt-1 block'>
+                  {t(
+                    'New models require approval. Missing models keep their routes until removal is confirmed.'
+                  )}
+                </span>
+              )}
             </DialogDescription>
           </DialogHeader>
 

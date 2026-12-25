@@ -113,7 +113,12 @@ func tencentStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 
 		response := streamResponseTencent2OpenAI(&tencentResponse)
 		if len(response.Choices) != 0 {
-			responseText.WriteString(response.Choices[0].Delta.GetContentString())
+			content := response.Choices[0].Delta.GetContentString()
+			responseText.WriteString(content)
+			// eflow: 首字按第一个内容非空的块记录（参照上游 b69778632）；原来不记首字。
+			if content != "" && info.IsFirstResponsePending() {
+				info.SetFirstResponseTime()
+			}
 		}
 
 		err = helper.ObjectData(c, response)

@@ -76,7 +76,6 @@ func legacyGetUserLogsForExportWithLimit(f UserLogExportFilter, rowLimit int, qu
 		}
 	}
 
-	formatUserLogs(logs, 0)
 	return logs, truncated, nil
 }
 
@@ -146,7 +145,7 @@ func setupLogExportBatchTest(t *testing.T, n int) {
 }
 
 // requireSameExportRows 核对分批读到的行与旧实现逐行相同。旧实现读的是全字段，
-// 这里先把导出用不到、新实现不再读的列清掉再比。
+// 这里先把导出用不到、新实现不读的列清掉再比（other 与上游请求 ID 现在要读，用来出计费明细）。
 func requireSameExportRows(t *testing.T, want []*Log, got []*Log, msg string) {
 	t.Helper()
 	require.Len(t, got, len(want), msg)
@@ -156,8 +155,7 @@ func requireSameExportRows(t *testing.T, want []*Log, got []*Log, msg string) {
 		expected.Username = ""
 		expected.TokenId = 0
 		expected.Ip = ""
-		expected.UpstreamRequestId = ""
-		expected.Other = ""
+		expected.ChannelId = 0
 		require.Equal(t, expected, *got[i], "%s: row %d", msg, i)
 	}
 }
@@ -254,10 +252,6 @@ func TestUserLogExportBatchBoundaries(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, wantTruncated, truncated)
 			requireSameExportRows(t, want, got, tc.name)
-			// 跨批的序号连续，不重不漏。
-			for i, log := range got {
-				require.Equal(t, i+1, log.Id)
-			}
 		})
 	}
 }
@@ -336,7 +330,7 @@ func TestUserLogExportReadsOnlyExportColumns(t *testing.T) {
 	require.Greater(t, len(got), 100)
 	for _, log := range got {
 		require.Empty(t, log.Content)
-		require.Empty(t, log.Other)
+		require.NotEmpty(t, log.Other, "other is read for the billing breakdown")
 		require.Empty(t, log.Username)
 		require.Zero(t, log.ChannelId)
 		require.Equal(t, logExportTestUser, log.UserId)
@@ -352,7 +346,8 @@ func TestUserLogExportReadsOnlyExportColumns(t *testing.T) {
 		logQueries++
 		require.Contains(t, upper, "FROM LOGS FORCE INDEX (`IDX_LOGS_USER_CREATED_ID`)", statement)
 		require.NotContains(t, upper, "CONTENT", statement)
-		require.NotContains(t, upper, "OTHER", statement)
+		require.NotContains(t, upper, "CHANNEL_ID", statement)
+		require.Contains(t, upper, "LOGS.OTHER", statement)
 		require.NotContains(t, upper, "*", statement)
 		require.NotContains(t, upper, "OFFSET", statement)
 		require.Contains(t, upper, "LIMIT 30", statement)
@@ -375,12 +370,12 @@ func TestUserLogExportSharesOneTimeoutAcrossBatches(t *testing.T) {
 		delivered += len(batch)
 		return nil
 	})
-	require.EqualError(t, err, "导出日志失败")
+	require.EqualError(t, err, "Failed to export logs")
 	require.False(t, truncated)
 	require.LessOrEqual(t, delivered, 10)
 
 	_, _, err = collectUserLogsForExport(f, UserLogExportOptions{RowLimit: 100000, BatchSize: 10})
-	require.EqualError(t, err, "导出日志失败", "a zero timeout is already expired")
+	require.EqualError(t, err, "Failed to export logs", "a zero timeout is already expired")
 }
 
 func TestUserLogExportStopsWhenHandlerFails(t *testing.T) {
@@ -478,8 +473,8 @@ func TestUserLogExportMarksRefundedLogs(t *testing.T) {
 	require.Equal(t, 1, marked)
 }
 
-// 管理员导出：不带用户时跨全部用户，可按渠道筛，日志保留用户名与渠道 ID；
-// 用户自助导出忽略渠道条件、抹掉渠道，且没有用户 ID 时拒绝而不是导出全部。
+// 管理员导出：不带用户时跨全部用户，可按渠道筛，日志保留用户名（不读渠道 ID）；
+// 用户自助导出忽略渠道条件，且没有用户 ID 时拒绝而不是导出全部。
 func TestAdminLogExportSpansUsersAndChannels(t *testing.T) {
 	setupLogExportBatchTest(t, 140)
 
@@ -518,7 +513,7 @@ func TestAdminLogExportSpansUsersAndChannels(t *testing.T) {
 		for _, l := range got {
 			users[l.UserId] = true
 			require.Equal(t, "export-batch-user", l.Username)
-			require.NotZero(t, l.ChannelId)
+			require.Zero(t, l.ChannelId, "the channel is not read: exports never contain it")
 		}
 		require.Len(t, users, 2)
 	})

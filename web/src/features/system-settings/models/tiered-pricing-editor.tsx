@@ -10,7 +10,7 @@ import {
   type InputHTMLAttributes,
   type MouseEvent as ReactMouseEvent,
 } from 'react'
-import { Copy, Plus, Trash2 } from 'lucide-react'
+import { ChevronDown, Copy, Plus, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
@@ -61,9 +61,6 @@ import {
 } from '@/features/pricing/lib/billing-expr'
 import { toAmountExpression } from '@/features/pricing/lib/expression-units'
 import {
-  CACHE_MODE_GENERIC,
-  CACHE_MODE_TIMED,
-  type CacheMode,
   type ExtraTokenValues,
   type TierConditionInput,
   type VisualConfig,
@@ -72,7 +69,6 @@ import {
   evalExprLocally,
   exprUsesExtraVars,
   generateExprFromVisualConfig,
-  getTierCacheMode,
   normalizeVisualConfig,
   normalizeVisualTier,
   tryParseVisualConfig,
@@ -528,8 +524,6 @@ function VisualTierCard({
   onAddCondition,
 }: VisualTierCardProps) {
   const { t } = useTranslation()
-  const cacheMode = getTierCacheMode(tier)
-
   const handleConditionChange = (
     conditionIndex: number,
     next: TierConditionInput
@@ -548,18 +542,6 @@ function VisualTierCard({
 
   const handlePriceChange = (field: keyof VisualTier, value: number) => {
     onChange({ ...tier, [field]: value })
-  }
-
-  const handleCacheModeChange = (mode: CacheMode) => {
-    onChange({
-      ...tier,
-      cache_mode: mode,
-      cache_create_1h_unit_cost:
-        mode === CACHE_MODE_TIMED ? (tier.cache_create_1h_unit_cost ?? 0) : 0,
-      // The 12h write is OpenAI's long-lived cache; Claude timed mode has none.
-      cache_create_12h_unit_cost:
-        mode === CACHE_MODE_TIMED ? 0 : (tier.cache_create_12h_unit_cost ?? 0),
-    })
   }
 
   const inputUnitPrice = unitCostToPrice(tier.input_unit_cost)
@@ -643,51 +625,24 @@ function VisualTierCard({
         />
       </div>
 
-      <div className='space-y-2'>
-        <div className='flex items-center justify-between'>
-          <Label className='text-xs'>{t('Cache mode')}</Label>
-          <Select
-            value={cacheMode}
-            onValueChange={(value) => handleCacheModeChange(value as CacheMode)}
-          >
-            <SelectTrigger className='w-44' size='sm'>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={CACHE_MODE_GENERIC}>
-                {t('Generic cache')}
-              </SelectItem>
-              <SelectItem value={CACHE_MODE_TIMED}>
-                {t('Timed cache (1h)')}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-        <div className='grid grid-cols-1 gap-3 md:grid-cols-2'>
-          {BILLING_EXTRA_VARS.map((variable) => {
-            if (variable.key === 'cc1h' && cacheMode !== CACHE_MODE_TIMED) {
-              return null
-            }
-            if (variable.key === 'cc12h' && cacheMode === CACHE_MODE_TIMED) {
-              return null
-            }
-            const fieldKey = variable.tierField as keyof VisualTier
-            const value = unitCostToPrice(
-              (tier[fieldKey] as number | undefined) ?? 0
-            )
-            return (
-              <PriceField
-                key={variable.key}
-                label={variable.label}
-                hint={`${value} × ${variable.key}`}
-                value={value}
-                onChange={(next) =>
-                  handlePriceChange(fieldKey, priceToUnitCost(next))
-                }
-              />
-            )
-          })}
-        </div>
+      <div className='grid grid-cols-1 gap-3 md:grid-cols-2'>
+        {BILLING_EXTRA_VARS.map((variable) => {
+          const fieldKey = variable.tierField as keyof VisualTier
+          const value = unitCostToPrice(
+            (tier[fieldKey] as number | undefined) ?? 0
+          )
+          return (
+            <PriceField
+              key={variable.key}
+              label={t(variable.label)}
+              hint={`${value} × ${variable.key}`}
+              value={value}
+              onChange={(next) =>
+                handlePriceChange(fieldKey, priceToUnitCost(next))
+              }
+            />
+          )
+        })}
       </div>
     </div>
   )
@@ -821,7 +776,8 @@ function RawExprEditor({ exprString, onChange }: RawExprEditorProps) {
             {t('Functions')}: <code>tier(name, value)</code>, <code>max</code>,{' '}
             <code>min</code>, <code>ceil</code>, <code>floor</code>,{' '}
             <code>abs</code>, <code>header(name)</code>,{' '}
-            <code>param(path)</code>, <code>has(source, text)</code>
+            <code>param(path)</code>, <code>has(source, text)</code>,{' '}
+            <code>{TIME_FUNCS.map((fn) => `${fn}(tz)`).join(', ')}</code>
           </div>
         </AlertDescription>
       </Alert>
@@ -1145,17 +1101,18 @@ function RuleGroupCard({
 
 type PresetSectionProps = {
   applyPreset: (preset: Preset) => void
+  modelName?: string
 }
 
-function PresetSection({ applyPreset }: PresetSectionProps) {
+function PresetSection({ applyPreset, modelName }: PresetSectionProps) {
   const { t } = useTranslation()
   const [expanded, setExpanded] = useState(false)
   const visible = expanded ? PRESET_GROUPS : PRESET_GROUPS.slice(0, 2)
   const hasMore = PRESET_GROUPS.length > 2
 
   return (
-    <div className='space-y-2'>
-      <div className='flex items-center gap-2'>
+    <Collapsible className='flex min-w-0 flex-col gap-2'>
+      <div className='flex flex-wrap items-center gap-x-2 gap-y-1'>
         <span className='text-muted-foreground text-xs'>
           {t('Preset templates')}
         </span>
@@ -1170,8 +1127,22 @@ function PresetSection({ applyPreset }: PresetSectionProps) {
             {expanded ? t('Collapse') : t('More templates...')}
           </Button>
         )}
+        <CollapsibleTrigger asChild>
+          <Button
+            type='button'
+            variant='ghost'
+            size='sm'
+            className='group ms-auto h-auto min-h-7 max-w-full px-2 text-xs whitespace-normal'
+          >
+            {t('LLM prompt helper')}
+            <ChevronDown
+              data-icon='inline-end'
+              className='transition-transform group-data-[state=open]:rotate-180'
+            />
+          </Button>
+        </CollapsibleTrigger>
       </div>
-      <div className='space-y-1'>
+      <div className='flex flex-col gap-1'>
         {visible.map((presetGroup) => (
           <div
             key={presetGroup.group}
@@ -1195,7 +1166,8 @@ function PresetSection({ applyPreset }: PresetSectionProps) {
           </div>
         ))}
       </div>
-    </div>
+      <LlmPromptContent modelName={modelName} />
+    </Collapsible>
   )
 }
 
@@ -1227,7 +1199,6 @@ function CostEstimator({ effectiveExpr }: EstimatorProps) {
     () => exprUsesExtraVars(effectiveExpr),
     [effectiveExpr]
   )
-
   const result = useMemo(
     () =>
       evalExprLocally(effectiveExpr, promptTokens, completionTokens, extras),
@@ -1276,7 +1247,7 @@ function CostEstimator({ effectiveExpr }: EstimatorProps) {
             return (
               <div key={variable.key} className='space-y-1'>
                 <Label className='text-xs'>
-                  {variable.shortLabel} ({variable.key})
+                  {t(variable.shortLabel)} ({variable.key})
                 </Label>
                 <DraftNumberInput
                   min={0}
@@ -1342,9 +1313,9 @@ Input side:
 - p — input token count (for pricing). Automatically excludes sub-categories priced separately (e.g., if cr is used, cache tokens are deducted from p)
 - len — total input context length (for condition checks). Not affected by auto-exclusion; always reflects the full input length. Use in tier conditions
 - cr — cache-hit (read) token count
-- cc — cache-create token count (Claude 5-min TTL, OpenAI 30-min TTL)
-- cc1h — cache-create token count (1-hour TTL, Claude-specific)
-- cc12h — cache-create token count (12-hour TTL, OpenAI-specific). Only split out of cc when the expression prices cc12h
+- cc — standard cache writes (5-minute and 30-minute TTLs share this price)
+- cc1h — separately reported 1-hour cache writes
+- cc12h — 12-hour cache writes. Only split out of cc when the expression prices cc12h
 - img — image input token count
 - img_cr — cached image input token count. Only split out of cr and img when the expression prices img_cr and the upstream reports the cache breakdown
 - ai — audio input token count
@@ -1413,13 +1384,8 @@ All examples above are legacy coefficient bodies. Output a v2 amount expression:
 
 Please generate a v2 amount expression based on the model information and pricing requirements provided.`
 
-type LlmPromptHelperProps = {
-  modelName?: string
-}
-
-function LlmPromptHelper({ modelName }: LlmPromptHelperProps) {
+function LlmPromptContent({ modelName }: { modelName?: string }) {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
 
   const prompt = useMemo(() => {
     if (modelName) {
@@ -1438,47 +1404,33 @@ function LlmPromptHelper({ modelName }: LlmPromptHelperProps) {
   }, [prompt, t])
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen}>
-      <CollapsibleTrigger asChild>
+    <CollapsibleContent className='bg-muted/30 rounded-md border p-3'>
+      <div className='mb-2 flex flex-wrap items-center gap-2'>
+        <p className='text-muted-foreground flex-1 basis-56 text-xs'>
+          {t(
+            'Copy this prompt and send it to an LLM (e.g. ChatGPT / Claude) to help design your billing expression.'
+          )}
+        </p>
         <Button
           type='button'
-          variant='ghost'
+          variant='outline'
           size='sm'
-          className='h-7 px-2 text-xs'
+          className='ms-auto'
+          onClick={handleCopy}
         >
-          <Copy className='mr-1.5 h-3 w-3' />
-          {t('LLM prompt helper')}
+          <Copy data-icon='inline-start' />
+          {t('Copy prompt')}
         </Button>
-      </CollapsibleTrigger>
-      <CollapsibleContent className='mt-2'>
-        <div className='bg-muted/30 rounded-md border p-3'>
-          <div className='mb-2 flex items-center justify-between'>
-            <p className='text-muted-foreground text-xs'>
-              {t(
-                'Copy this prompt and send it to an LLM (e.g. ChatGPT / Claude) to help design your billing expression.'
-              )}
-            </p>
-            <Button
-              type='button'
-              variant='outline'
-              size='sm'
-              className='ml-3 shrink-0'
-              onClick={handleCopy}
-            >
-              <Copy className='mr-1.5 h-3 w-3' />
-              {t('Copy prompt')}
-            </Button>
-          </div>
-          <Textarea
-            value={prompt}
-            readOnly
-            rows={8}
-            className='font-mono text-xs'
-            spellCheck={false}
-          />
-        </div>
-      </CollapsibleContent>
-    </Collapsible>
+      </div>
+      <Textarea
+        aria-label={t('LLM prompt helper')}
+        value={prompt}
+        readOnly
+        rows={8}
+        className='max-h-48 field-sizing-fixed resize-none overflow-y-auto font-mono text-xs'
+        spellCheck={false}
+      />
+    </CollapsibleContent>
   )
 }
 
@@ -1766,12 +1718,7 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
         </p>
       )}
 
-      <div className='flex flex-wrap items-start gap-x-4 gap-y-1'>
-        <div className='flex-1'>
-          <PresetSection applyPreset={applyPreset} />
-        </div>
-        <LlmPromptHelper modelName={modelName} />
-      </div>
+      <PresetSection applyPreset={applyPreset} modelName={modelName} />
 
       <div className='bg-muted/30 space-y-3 rounded-md border p-3'>
         {editorMode === 'visual' ? (

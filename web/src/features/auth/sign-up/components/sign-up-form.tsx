@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { z } from 'zod'
-import { useForm } from 'react-hook-form'
+import { useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Loader2, UserPlus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -27,6 +27,10 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { PasswordInput } from '@/components/password-input'
+import {
+  PasswordConfirmationStatus,
+  PasswordStrength,
+} from '@/components/password-strength'
 import { Turnstile } from '@/components/turnstile'
 import { register, wechatLoginByCode } from '@/features/auth/api'
 import { LegalConsent } from '@/features/auth/components/legal-consent'
@@ -58,9 +62,10 @@ export function SignUpForm({
   const {
     isTurnstileEnabled,
     turnstileSiteKey,
-    turnstileToken,
+    challengeId,
     setTurnstileToken,
-    validateTurnstile,
+    clearTurnstileToken,
+    consumeTurnstileToken,
   } = useTurnstile()
   const { redirectToLogin, redirectTo2FA, handleLoginSuccess } =
     useAuthRedirect()
@@ -70,8 +75,7 @@ export function SignUpForm({
     isActive,
     sendCode,
   } = useEmailVerification({
-    turnstileToken,
-    validateTurnstile,
+    consumeTurnstileToken,
   })
 
   const invitationCodeFromUrl = useMemo(() => {
@@ -89,6 +93,11 @@ export function SignUpForm({
       confirmPassword: '',
       invitation_code: invitationCodeFromUrl,
     },
+  })
+  const passwordValue = useWatch({ control: form.control, name: 'password' })
+  const confirmationValue = useWatch({
+    control: form.control,
+    name: 'confirmPassword',
   })
 
   const emailValue = form.watch('email')
@@ -134,8 +143,6 @@ export function SignUpForm({
       return
     }
 
-    if (!validateTurnstile()) return
-
     // Validate email verification if required
     if (emailVerificationRequired) {
       if (!data.email) {
@@ -154,6 +161,8 @@ export function SignUpForm({
       return
     }
 
+    const turnstileToken = consumeTurnstileToken()
+    if (turnstileToken === null) return
     setIsLoading(true)
     try {
       const res = await register({
@@ -256,12 +265,17 @@ export function SignUpForm({
           render={({ field }) => (
             <FormItem>
               <FormLabel>{t('Password')}</FormLabel>
-              <FormControl>
+              <FormControl describedBy='sign-up-password-strength'>
                 <PasswordInput
                   placeholder={t('Enter password (8-20 characters)')}
+                  autoComplete='new-password'
                   {...field}
                 />
               </FormControl>
+              <PasswordStrength
+                id='sign-up-password-strength'
+                value={passwordValue}
+              />
               <FormMessage />
             </FormItem>
           )}
@@ -271,12 +285,22 @@ export function SignUpForm({
         <FormField
           control={form.control}
           name='confirmPassword'
-          render={({ field }) => (
+          render={({ field, fieldState }) => (
             <FormItem>
               <FormLabel>{t('Confirm password')}</FormLabel>
-              <FormControl>
-                <PasswordInput placeholder={t('Confirm password')} {...field} />
+              <FormControl describedBy='sign-up-password-confirmation-status'>
+                <PasswordInput
+                  placeholder={t('Confirm password')}
+                  autoComplete='new-password'
+                  {...field}
+                />
               </FormControl>
+              <PasswordConfirmationStatus
+                id='sign-up-password-confirmation-status'
+                password={passwordValue}
+                confirmation={confirmationValue}
+                hasFieldError={!!fieldState.error}
+              />
               <FormMessage />
             </FormItem>
           )}
@@ -358,8 +382,10 @@ export function SignUpForm({
         {isTurnstileEnabled && (
           <div className='mt-2'>
             <Turnstile
+              key={challengeId}
               siteKey={turnstileSiteKey}
               onVerify={setTurnstileToken}
+              onExpire={clearTurnstileToken}
             />
           </div>
         )}

@@ -209,6 +209,33 @@ func TestResponsesStreamEventToChatChunksDrainsItemOnlyPendingArgsWhenOutputInde
 	assert.Empty(t, state.pendingArgsByItemID)
 }
 
+func TestNativeCustomInputDoneAndTerminal(t *testing.T) {
+	state := newTestResponsesStreamState()
+	i := 0
+	input := "freeform input"
+	item := &dto.ResponsesOutput{Type: responsesOutputTypeCustomToolCall, ID: "a", CallId: "ca", Name: "edit"}
+	acc := NewResponsesBufferedAccumulator()
+	output := ""
+	for _, event := range []*dto.ResponsesStreamResponse{
+		{Type: responsesEventOutputItemAdded, OutputIndex: &i, Item: item},
+		{Type: responsesEventCustomToolInputDelta, OutputIndex: &i, Delta: "free"},
+		{Type: responsesEventCustomToolInputDone, OutputIndex: &i, Input: &input},
+		{Type: responsesEventCompleted, Response: &dto.OpenAIResponsesResponse{Output: []dto.ResponsesOutput{{ID: "a", CallId: "ca", Name: "edit", Type: responsesOutputTypeCustomToolCall, Input: []byte(`"freeform input"`)}}}},
+	} {
+		acc.ProcessEvent(event)
+		for _, chunk := range mustStreamChunks(t, state, event) {
+			if tc := chunk.GetFirstToolCall(); tc != nil {
+				require.NotNil(t, tc.Custom)
+				output += tc.Custom.Input
+			}
+		}
+	}
+	require.Equal(t, input, output)
+	chat, _, err := ResponsesResponseToChatCompletionsResponse(&dto.OpenAIResponsesResponse{Output: acc.BuildOutput()}, "r")
+	require.NoError(t, err)
+	require.JSONEq(t, `[{"type":"custom","id":"ca","custom":{"name":"edit","input":"freeform input"}}]`, string(chat.Choices[0].Message.ToolCalls))
+}
+
 func TestResponsesStreamEventToChatChunksCustomToolAndReasoning(t *testing.T) {
 	state := newTestResponsesStreamState()
 	outputIndex := 0
@@ -241,8 +268,8 @@ func TestResponsesStreamEventToChatChunksCustomToolAndReasoning(t *testing.T) {
 
 	require.Len(t, chunks, 5)
 	assert.Equal(t, "thinking", chunks[1].Choices[0].Delta.GetReasoningContent())
-	assert.Equal(t, "apply_patch", chunks[2].Choices[0].Delta.ToolCalls[0].Function.Name)
-	assert.Equal(t, "patch body", chunks[3].Choices[0].Delta.ToolCalls[0].Function.Arguments)
+	assert.Equal(t, "apply_patch", chunks[2].Choices[0].Delta.ToolCalls[0].Custom.Name)
+	assert.Equal(t, "patch body", chunks[3].Choices[0].Delta.ToolCalls[0].Custom.Input)
 	require.NotNil(t, chunks[4].Choices[0].FinishReason)
 	assert.Equal(t, "content_filter", *chunks[4].Choices[0].FinishReason)
 }

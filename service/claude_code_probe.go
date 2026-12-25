@@ -51,7 +51,7 @@ func claudeCodeProbeEndpoint() (string, string) {
 func RunClaudeCodeChannelTest(ctx context.Context, channel *model.Channel, requestedModel string) (*ClaudeCodeProbeResult, error) {
 	probeURL, secret := claudeCodeProbeEndpoint()
 	if probeURL == "" || secret == "" {
-		return nil, fmt.Errorf("未配置 Claude Code 测试服务（CC_PROBE_URL / CC_PROBE_SECRET）")
+		return nil, common.NewMessage("Claude Code test service is not configured (CC_PROBE_URL / CC_PROBE_SECRET)")
 	}
 	target, err := newProtocolProbeTarget(channel, requestedModel)
 	if err != nil {
@@ -84,7 +84,7 @@ func RunClaudeCodeChannelTest(ctx context.Context, channel *model.Channel, reque
 	req.Header.Set("X-Probe-Secret", secret)
 	resp, err := (&http.Client{}).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("Claude Code 测试服务不可用: %w", err)
+		return nil, common.NewMessage("Claude Code test service is unavailable: {{error}}", map[string]any{"error": err.Error()})
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, protocolProbeMaxBody))
@@ -92,17 +92,17 @@ func RunClaudeCodeChannelTest(ctx context.Context, channel *model.Channel, reque
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Claude Code 测试服务返回 %d: %s", resp.StatusCode, previewProbeText(string(raw)))
+		return nil, common.NewMessage("Claude Code test service returned {{status}}: {{detail}}", map[string]any{"status": resp.StatusCode, "detail": previewProbeText(string(raw))})
 	}
 	var result ClaudeCodeProbeResult
 	if err := common.Unmarshal(raw, &result); err != nil {
-		return nil, fmt.Errorf("Claude Code 测试服务响应无效: %w", err)
+		return nil, common.NewMessage("Claude Code test service returned an invalid response: {{error}}", map[string]any{"error": err.Error()})
 	}
 	if !result.OK {
-		return &result, fmt.Errorf("Claude Code %s 请求失败: %s", result.Version, previewProbeText(result.Error))
+		return &result, common.NewMessage("Claude Code {{version}} request failed: {{detail}}", map[string]any{"version": result.Version, "detail": previewProbeText(result.Error)})
 	}
 	if !strings.Contains(result.Result, answer) || !strings.Contains(result.Result, reversed) {
-		return &result, fmt.Errorf("Claude Code %s 收到的答案不正确，上游可能返回了预设回复: %s", result.Version, previewProbeText(result.Result))
+		return &result, common.NewMessage("Claude Code {{version}} got a wrong answer; the upstream may have returned a canned reply: {{detail}}", map[string]any{"version": result.Version, "detail": previewProbeText(result.Result)})
 	}
 	return &result, nil
 }

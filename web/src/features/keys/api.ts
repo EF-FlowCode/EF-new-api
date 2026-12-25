@@ -1,4 +1,8 @@
-import { api, CALLER_HANDLED_REQUEST_CONFIG } from '@/lib/api'
+import {
+  api,
+  CALLER_HANDLED_REQUEST_CONFIG,
+  type ApiRequestConfig,
+} from '@/lib/api'
 import type {
   ApiKey,
   ApiResponse,
@@ -14,10 +18,12 @@ import type {
 
 // Get paginated API keys list
 export async function getApiKeys(
-  params: GetApiKeysParams = {}
+  params: GetApiKeysParams = {},
+  config?: ApiRequestConfig
 ): Promise<GetApiKeysResponse> {
-  const { p = 1, size = 10, sort_by, sort_order } = params
+  const { p = 1, size = 10, status, sort_by, sort_order } = params
   const queryParams = new URLSearchParams({ p: String(p), size: String(size) })
+  if (status) queryParams.set('status', status)
   if (sort_by) queryParams.set('sort_by', sort_by)
   if (sort_order) queryParams.set('sort_order', sort_order)
   // Callers (keys table, chat-link key lookup) report success=false themselves,
@@ -25,6 +31,7 @@ export async function getApiKeys(
   // interceptor toast because these callers do not catch them.
   const res = await api.get(`/api/token/?${queryParams.toString()}`, {
     skipBusinessError: true,
+    ...config,
   })
   return res.data
 }
@@ -34,8 +41,17 @@ export async function getApiKeys(
 export async function searchApiKeys(
   params: SearchApiKeysParams
 ): Promise<GetApiKeysResponse> {
-  const { keyword = '', token = '', p, size, sort_by, sort_order } = params
+  const {
+    keyword = '',
+    token = '',
+    p,
+    size,
+    status,
+    sort_by,
+    sort_order,
+  } = params
   const queryParams = new URLSearchParams()
+  if (status) queryParams.set('status', status)
   if (keyword) queryParams.set('keyword', keyword)
   if (token) queryParams.set('token', token)
   if (p != null) queryParams.set('p', String(p))

@@ -92,7 +92,7 @@ func TestPublicDisabledBindingFailsClosed(t *testing.T) {
 	h, err := host.Compile(m.factories["alibaba"])
 	require.NoError(t, err)
 	bind := func(enabled bool) {
-		require.NoError(t, m.BindProduction(t.Context(), 1, ProductionBindingRequest{Key: "alibaba", Version: h.Identity().Version, Factory: true, Enabled: enabled}))
+		require.NoError(t, m.BindProduction(t.Context(), 1, ProductionBindingRequest{Key: "alibaba", Version: h.Identity().Version, Enabled: enabled}))
 	}
 	stubPublicChannels(t, []model.Channel{publicChannel(1, "alibaba", "Movie,qwen-max", `{"Movie":"wan2.6-t2v"}`)}, nil)
 	bind(true)

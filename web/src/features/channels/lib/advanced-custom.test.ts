@@ -4,9 +4,13 @@ import {
   ADVANCED_CUSTOM_BALANCE_PATH,
   ADVANCED_CUSTOM_MODEL_LIST_PATH,
   createAdvancedCustomEditorState,
-  hasAdvancedCustomModelListRoute,
+  followAdvancedCustomConverterAuth,
+  getAdvancedCustomConverterAuth,
+  hasModelListRoute,
+  initialAdvancedCustomModelListPath,
   parseAdvancedCustomConfig,
   validateAdvancedCustomConfig,
+  type AdvancedCustomAuthDraft,
   type AdvancedCustomConfig,
 } from './advanced-custom'
 
@@ -73,28 +77,39 @@ describe('advanced custom configuration validation', () => {
     assert.deepEqual(JSON.parse(state.jsonText), { advanced_routes: [] })
   })
 
-  test('detects model discovery routes without enabling legacy Custom', () => {
-    const value = JSON.stringify(
+  test('detects model discovery routes in the routing table only', () => {
+    const table = {
+      default: 'adapter',
+      routes: [
+        {
+          incoming_path: ADVANCED_CUSTOM_MODEL_LIST_PATH,
+          upstream_path: '/models',
+          mode: 'proxy',
+        },
+      ],
+    }
+    assert.equal(hasModelListRoute(JSON.stringify(table)), true)
+    assert.equal(hasModelListRoute(table), true)
+    assert.equal(
+      hasModelListRoute(JSON.stringify({ channel_routing: table })),
+      true
+    )
+    // The retired advanced_custom key no longer counts.
+    const retired = JSON.stringify(
       config({
         incoming_path: ADVANCED_CUSTOM_MODEL_LIST_PATH,
         upstream_path: '/models',
       })
     )
-    assert.equal(hasAdvancedCustomModelListRoute(value), true)
+    assert.equal(hasModelListRoute(retired), false)
     assert.equal(
-      hasAdvancedCustomModelListRoute(
-        JSON.stringify({ advanced_custom: JSON.parse(value) })
+      hasModelListRoute(
+        JSON.stringify({ advanced_custom: JSON.parse(retired) })
       ),
-      true
-    )
-    assert.equal(
-      hasAdvancedCustomModelListRoute('{"advanced_routes":[]}'),
       false
     )
-    assert.equal(
-      hasAdvancedCustomModelListRoute('{"not_advanced":true}'),
-      false
-    )
+    assert.equal(hasModelListRoute('{"routes":[]}'), false)
+    assert.equal(hasModelListRoute('{"not_routing":true}'), false)
   })
 
   test('accepts relative and absolute upstream targets', () => {
@@ -137,6 +152,30 @@ describe('advanced custom configuration validation', () => {
   })
 
   test('enforces converter and incoming path compatibility', () => {
+    for (const incoming_path of ['/v1/chat/completions', '/v1/messages']) {
+      assertInvalid(
+        config(
+          route({
+            incoming_path,
+            upstream_path: '/v1/messages',
+            converter: 'openai_responses_to_claude_messages',
+          })
+        ),
+        'converter does not match'
+      )
+    }
+    assert.equal(
+      validateAdvancedCustomConfig(
+        config(
+          route({
+            incoming_path: '/v1/responses',
+            upstream_path: '/v1/messages',
+            converter: 'openai_responses_to_claude_messages',
+          })
+        )
+      ),
+      null
+    )
     assertInvalid(
       config(
         route({
@@ -281,6 +320,104 @@ describe('advanced custom route body pass-through', () => {
         })
       ),
       'management route cannot pass through'
+    )
+  })
+})
+
+describe('advanced custom converter authentication defaults', () => {
+  const chatConverter = 'openai_chat_completions_to_anthropic_messages'
+  const converter = 'openai_responses_to_claude_messages'
+  const relayDefault: AdvancedCustomAuthDraft = {
+    authMode: 'default',
+    authName: 'Authorization',
+    authValue: 'Bearer {api_key}',
+  }
+  const claudeDefault: AdvancedCustomAuthDraft = {
+    authMode: 'header',
+    authName: 'x-api-key',
+    authValue: '{api_key}',
+    authFollowsConverter: true,
+  }
+
+  test('Anthropic Messages upstreams default to x-api-key', () => {
+    for (const anthropic of [chatConverter, converter]) {
+      assert.deepEqual(getAdvancedCustomConverterAuth(anthropic), {
+        type: 'header',
+        name: 'x-api-key',
+        value: '{api_key}',
+      })
+    }
+    assert.equal(getAdvancedCustomConverterAuth('none'), null)
+    assert.equal(
+      getAdvancedCustomConverterAuth(
+        'openai_chat_completions_to_openai_responses'
+      ),
+      null
+    )
+  })
+
+  test('selecting an Anthropic converter on a route without auth fills x-api-key', () => {
+    for (const anthropic of [chatConverter, converter]) {
+      const next = followAdvancedCustomConverterAuth(relayDefault, anthropic)
+      assert.deepEqual(next, claudeDefault)
+      // Switching away again restores the relay default it replaced.
+      assert.deepEqual(followAdvancedCustomConverterAuth(next, 'none'), {
+        ...relayDefault,
+        authFollowsConverter: false,
+      })
+    }
+    // Moving between the two Anthropic converters keeps the filled default.
+    assert.deepEqual(
+      followAdvancedCustomConverterAuth(claudeDefault, converter),
+      claudeDefault
+    )
+  })
+
+  test('saved or hand-set authentication is kept', () => {
+    const saved: AdvancedCustomAuthDraft = {
+      authMode: 'header',
+      authName: 'Authorization',
+      authValue: 'Bearer {api_key}',
+    }
+    const savedClaude: AdvancedCustomAuthDraft = {
+      authMode: 'header',
+      authName: 'x-api-key',
+      authValue: '{api_key}',
+    }
+    const none: AdvancedCustomAuthDraft = {
+      authMode: 'none',
+      authName: '',
+      authValue: '',
+    }
+    for (const anthropic of [chatConverter, converter]) {
+      assert.equal(followAdvancedCustomConverterAuth(saved, anthropic), saved)
+      assert.equal(followAdvancedCustomConverterAuth(none, anthropic), none)
+    }
+    assert.equal(
+      followAdvancedCustomConverterAuth(savedClaude, 'none'),
+      savedClaude
+    )
+  })
+})
+
+describe('initial model list path', () => {
+  test('first-time configuration defaults the model list route to upstream /v1/models', () => {
+    assert.equal(
+      initialAdvancedCustomModelListPath('', ''),
+      ADVANCED_CUSTOM_MODEL_LIST_PATH
+    )
+    assert.equal(
+      initialAdvancedCustomModelListPath('   ', ''),
+      ADVANCED_CUSTOM_MODEL_LIST_PATH
+    )
+  })
+
+  test('saved configurations keep their own path or stay empty', () => {
+    const saved = JSON.stringify({ advanced_routes: [route()] })
+    assert.equal(initialAdvancedCustomModelListPath(saved, ''), '')
+    assert.equal(
+      initialAdvancedCustomModelListPath(saved, '/api/models'),
+      '/api/models'
     )
   })
 })

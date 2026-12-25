@@ -9,10 +9,13 @@ export { DataTableViewOptions } from './view-options'
 export { DataTableToolbar } from './toolbar'
 export { DataTableBulkActions } from './bulk-actions'
 export { TableSkeleton } from './table-skeleton'
+export { pinnedActionsCell, pinnedActionsHead } from './pinned-actions'
 export { ListEmpty, TableEmpty } from './table-empty'
 export { MobileCardList } from './mobile-card-list'
 export { ServerDataTable } from './server-data-table'
 export { useServerTable } from './use-server-table'
+export { useColumnVisibility } from './use-column-visibility'
+export { DebouncedSearchInput } from './debounced-search-input'
 export type {
   ServerTableController,
   ServerTableFilter,

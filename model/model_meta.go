@@ -85,6 +85,10 @@ type Model struct {
 }
 
 func (mi *Model) Insert() error {
+	return mi.InsertTx(DB)
+}
+
+func (mi *Model) InsertTx(tx *gorm.DB) error {
 	now := common.GetTimestamp()
 	mi.CreatedTime = now
 	mi.UpdatedTime = now
@@ -94,12 +98,13 @@ func (mi *Model) Insert() error {
 	originalSyncOfficial := mi.SyncOfficial
 
 	// 先创建记录（GORM 会对零值字段应用默认值）
-	if err := DB.Create(mi).Error; err != nil {
+	if err := tx.Create(mi).Error; err != nil {
 		return err
 	}
 
 	// 使用保存的原始值进行更新，确保零值能正确保存
-	return DB.Model(&Model{}).Where("id = ?", mi.Id).Updates(map[string]any{
+	mi.Status, mi.SyncOfficial = originalStatus, originalSyncOfficial
+	return tx.Model(&Model{}).Where("id = ?", mi.Id).Updates(map[string]any{
 		"status":        originalStatus,
 		"sync_official": originalSyncOfficial,
 	}).Error
@@ -115,9 +120,13 @@ func IsModelNameDuplicated(id int, name string) (bool, error) {
 }
 
 func (mi *Model) Update() error {
+	return mi.UpdateTx(DB)
+}
+
+func (mi *Model) UpdateTx(tx *gorm.DB) error {
 	mi.UpdatedTime = common.GetTimestamp()
 	// 使用 Select 强制更新所有字段，包括零值
-	return DB.Model(&Model{}).Where("id = ?", mi.Id).
+	return tx.Model(&Model{}).Where("id = ?", mi.Id).
 		Select("model_name", "description", "icon", "tags", "vendor_id", "endpoints", "status", "sync_official", "name_rule", "updated_time").
 		Updates(mi).Error
 }

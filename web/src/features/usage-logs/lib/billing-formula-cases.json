@@ -1,0 +1,623 @@
+{
+  "description": "eflow: 旧日志计费过程重建的共用夹具。前端 format-billing-fixture.test.ts（buildBillingFormula）与后端 pkg/billingbreakdown（BuildLegacyFormula）读同一份，保证两边结果一致。expr 字段会在测试里编码成 other.expr_b64；expected 只比较列出的字段，数字容差 1e-9；expected 为 null 表示不渲染计费过程。样本取自 format-billing.test.ts。",
+  "cases": [
+    {
+      "name": "standard ratio with cache read and unpriced legacy image tokens",
+      "log": {
+        "model_name": "kimi-k2.6",
+        "prompt_tokens": 3754,
+        "completion_tokens": 1970,
+        "created_at": 0
+      },
+      "other": {
+        "model_ratio": 3.25,
+        "completion_ratio": 4.153846153846154,
+        "cache_tokens": 1024,
+        "cache_ratio": 0.2,
+        "group_ratio": 0.2,
+        "image": true,
+        "image_output": 2706,
+        "image_ratio": 1,
+        "model_price": -1,
+        "user_group_ratio": -1
+      },
+      "expected": {
+        "terms": [
+          {
+            "varName": "p",
+            "varLabel": "Input",
+            "tokens": 2730,
+            "pricePerMillionUSD": 6.5,
+            "productUSD": 0.017745
+          },
+          {
+            "varName": "c",
+            "varLabel": "Output",
+            "tokens": 1970,
+            "pricePerMillionUSD": 27,
+            "productUSD": 0.05319
+          },
+          {
+            "varName": "cr",
+            "varLabel": "Cache Read",
+            "tokens": 1024,
+            "pricePerMillionUSD": 1.3,
+            "productUSD": 0.0013312
+          }
+        ],
+        "tokenNormalizations": [
+          {
+            "varName": "p",
+            "rawTokens": 3754,
+            "deductions": [{ "varName": "cr", "tokens": 1024 }],
+            "normalizedTokens": 2730
+          }
+        ],
+        "subtotalUSD": 0.0722662,
+        "timeMultiplier": null,
+        "groupRatio": 0.2,
+        "groupRatioIsUserExclusive": false,
+        "totalUSD": 0.01445324,
+        "cacheHitRate": 0.27277570591369206
+      }
+    },
+    {
+      "name": "normalized p tokens explain the deduction",
+      "log": {
+        "model_name": "kimi-k2.6",
+        "prompt_tokens": 7276,
+        "completion_tokens": 4314,
+        "created_at": 0
+      },
+      "other": {
+        "model_ratio": 3.25,
+        "completion_ratio": 4.153846153846154,
+        "cache_tokens": 896,
+        "cache_ratio": 0.2,
+        "group_ratio": 0.2,
+        "image": true,
+        "image_output": 2706,
+        "image_ratio": 1,
+        "model_price": -1,
+        "user_group_ratio": -1
+      },
+      "expected": {
+        "terms": [
+          { "varName": "p", "tokens": 6380, "productUSD": 0.04147 },
+          { "varName": "c", "tokens": 4314, "productUSD": 0.116478 },
+          { "varName": "cr", "tokens": 896, "productUSD": 0.0011648 }
+        ],
+        "tokenNormalizations": [
+          {
+            "varName": "p",
+            "rawTokens": 7276,
+            "deductions": [{ "varName": "cr", "tokens": 896 }],
+            "normalizedTokens": 6380
+          }
+        ],
+        "subtotalUSD": 0.1591128,
+        "totalUSD": 0.03182256
+      }
+    },
+    {
+      "name": "legacy image input priced separately as img",
+      "log": {
+        "model_name": "kimi-k2.6",
+        "prompt_tokens": 3754,
+        "completion_tokens": 1970,
+        "created_at": 0
+      },
+      "other": {
+        "model_ratio": 3.25,
+        "completion_ratio": 4.153846153846154,
+        "cache_tokens": 1024,
+        "cache_ratio": 0.2,
+        "group_ratio": 0.2,
+        "image": true,
+        "image_output": 2706,
+        "image_ratio": 2,
+        "model_price": -1,
+        "user_group_ratio": -1
+      },
+      "expected": {
+        "terms": [
+          { "varName": "p", "tokens": 24 },
+          { "varName": "c", "tokens": 1970 },
+          { "varName": "cr", "tokens": 1024 },
+          {
+            "varName": "img",
+            "varLabel": "Image In",
+            "tokens": 2706,
+            "pricePerMillionUSD": 13
+          }
+        ]
+      }
+    },
+    {
+      "name": "explicit image input keeps completion tokens",
+      "log": {
+        "model_name": "kimi-k2.6",
+        "prompt_tokens": 3754,
+        "completion_tokens": 1970,
+        "created_at": 0
+      },
+      "other": {
+        "model_ratio": 3.25,
+        "completion_ratio": 4.153846153846154,
+        "cache_tokens": 1024,
+        "cache_ratio": 0.2,
+        "group_ratio": 0.2,
+        "image": true,
+        "image_input": 2706,
+        "image_output": 100,
+        "image_ratio": 2,
+        "model_price": -1,
+        "user_group_ratio": -1
+      },
+      "expected": {
+        "terms": [
+          { "varName": "p", "tokens": 24 },
+          { "varName": "c", "tokens": 1970 },
+          { "varName": "cr", "tokens": 1024 },
+          { "varName": "img", "tokens": 2706 }
+        ]
+      }
+    },
+    {
+      "name": "image output leaves c only when img_o is priced",
+      "log": {
+        "model_name": "kimi-k2.6",
+        "prompt_tokens": 3754,
+        "completion_tokens": 1970,
+        "created_at": 0
+      },
+      "expr": "tier(\"base\", p * 6.5 + c * 27 + img_o * 10)",
+      "other": {
+        "billing_mode": "tiered_expr",
+        "matched_tier": "base",
+        "group_ratio": 0.2,
+        "image": true,
+        "image_input": 0,
+        "image_output": 100
+      },
+      "expected": {
+        "terms": [
+          {
+            "varName": "p",
+            "varLabel": "Input",
+            "tokens": 3754,
+            "pricePerMillionUSD": 6.5
+          },
+          {
+            "varName": "c",
+            "varLabel": "Output",
+            "tokens": 1870,
+            "pricePerMillionUSD": 27
+          },
+          {
+            "varName": "img_o",
+            "varLabel": "Image Out",
+            "tokens": 100,
+            "pricePerMillionUSD": 10
+          }
+        ],
+        "tokenNormalizations": [
+          {
+            "varName": "c",
+            "rawTokens": 1970,
+            "deductions": [{ "varName": "img_o", "tokens": 100 }],
+            "normalizedTokens": 1870
+          }
+        ],
+        "groupRatio": 0.2
+      }
+    },
+    {
+      "name": "flat price expression instead of zero ratios",
+      "log": {
+        "model_name": "kimi-k2.6",
+        "prompt_tokens": 56,
+        "completion_tokens": 26,
+        "created_at": 0
+      },
+      "expr": "tier(\"default\", p * 0.8 + c * 2.7 + cr * 0.1)",
+      "other": {
+        "billing_mode": "flat_price",
+        "matched_tier": "default",
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "group_ratio": 0.2,
+        "cache_tokens": 0
+      },
+      "expected": {
+        "terms": [
+          { "varName": "p", "tokens": 56, "pricePerMillionUSD": 0.8 },
+          { "varName": "c", "tokens": 26, "pricePerMillionUSD": 2.7 }
+        ],
+        "tokenNormalizations": [],
+        "groupRatio": 0.2,
+        "totalUSD": 0.000023
+      }
+    },
+    {
+      "name": "claude 1h-only cache write is not billed again as 5m",
+      "log": {
+        "model_name": "claude-fable-5-2",
+        "prompt_tokens": 4,
+        "completion_tokens": 513,
+        "created_at": 0
+      },
+      "expr": "v2:(tier(\"default\", p * 8 + c * 40 + cr * 0.2 + cc * 10 + cc1h * 16)\n) / 1000000",
+      "other": {
+        "billing_mode": "flat_price",
+        "matched_tier": "default",
+        "claude": true,
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "group_ratio": 0.7,
+        "user_group_ratio": -1,
+        "cache_tokens": 0,
+        "cache_creation_tokens": 89339,
+        "cache_creation_tokens_1h": 89339
+      },
+      "expected": {
+        "terms": [
+          { "varName": "p", "tokens": 4, "pricePerMillionUSD": 8 },
+          { "varName": "c", "tokens": 513, "pricePerMillionUSD": 40 },
+          {
+            "varName": "cc1h",
+            "varLabel": "Cache Write (1h)",
+            "tokens": 89339,
+            "pricePerMillionUSD": 16
+          }
+        ],
+        "groupRatio": 0.7,
+        "totalUSD": 1.0149832,
+        "cacheHitRate": null
+      }
+    },
+    {
+      "name": "claude unlabelled remainder of the write total is 5m",
+      "log": {
+        "model_name": "claude-fable-5-2",
+        "prompt_tokens": 4,
+        "completion_tokens": 513,
+        "created_at": 0
+      },
+      "expr": "v2:(tier(\"default\", p * 8 + c * 40 + cr * 0.2 + cc * 10 + cc1h * 16)\n) / 1000000",
+      "other": {
+        "billing_mode": "flat_price",
+        "matched_tier": "default",
+        "claude": true,
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "group_ratio": 0.7,
+        "user_group_ratio": -1,
+        "cache_tokens": 0,
+        "cache_creation_tokens": 1500,
+        "cache_creation_tokens_5m": 200,
+        "cache_creation_tokens_1h": 1000
+      },
+      "expected": {
+        "terms": [
+          { "varName": "p", "tokens": 4 },
+          { "varName": "c", "tokens": 513 },
+          { "varName": "cc", "varLabel": "Cache Write (5m)", "tokens": 500 },
+          { "varName": "cc1h", "tokens": 1000 }
+        ]
+      }
+    },
+    {
+      "name": "claude unsplit write total is 5m",
+      "log": {
+        "model_name": "claude-fable-5-2",
+        "prompt_tokens": 4,
+        "completion_tokens": 513,
+        "created_at": 0
+      },
+      "expr": "v2:(tier(\"default\", p * 8 + c * 40 + cr * 0.2 + cc * 10 + cc1h * 16)\n) / 1000000",
+      "other": {
+        "billing_mode": "flat_price",
+        "matched_tier": "default",
+        "claude": true,
+        "model_ratio": 0,
+        "completion_ratio": 0,
+        "group_ratio": 0.7,
+        "user_group_ratio": -1,
+        "cache_tokens": 0,
+        "cache_creation_tokens": 1500
+      },
+      "expected": {
+        "terms": [
+          { "varName": "p", "tokens": 4 },
+          { "varName": "c", "tokens": 513 },
+          { "varName": "cc", "tokens": 1500, "pricePerMillionUSD": 10 }
+        ]
+      }
+    },
+    {
+      "name": "time multiplier active when the request was logged",
+      "log": {
+        "model_name": "kimi-k2.6",
+        "prompt_tokens": 64902,
+        "completion_tokens": 314,
+        "created_at": 1791709913
+      },
+      "expr": "v2:((tier(\"base\", p * 1 + c * 4 + cr * 0.1)) * (hour(\"Asia/Shanghai\") >= 8 && hour(\"Asia/Shanghai\") < 22 ? 2 : 1)\n) / 1000000",
+      "other": {
+        "billing_mode": "tiered_expr",
+        "matched_tier": "base",
+        "claude": true,
+        "cache_tokens": 64384,
+        "group_ratio": 0.2,
+        "user_group_ratio": -1
+      },
+      "expected": {
+        "terms": [
+          { "varName": "p", "tokens": 64902, "productUSD": 0.064902 },
+          { "varName": "c", "tokens": 314, "productUSD": 0.001256 },
+          { "varName": "cr", "tokens": 64384, "productUSD": 0.0064384 }
+        ],
+        "subtotalUSD": 0.0725964,
+        "timeMultiplier": 2,
+        "groupRatio": 0.2,
+        "totalUSD": 0.02903856
+      }
+    },
+    {
+      "name": "time multiplier omitted outside the configured hours",
+      "log": {
+        "model_name": "kimi-k2.6",
+        "prompt_tokens": 64902,
+        "completion_tokens": 314,
+        "created_at": 1791760313
+      },
+      "expr": "v2:((tier(\"base\", p * 1 + c * 4 + cr * 0.1)) * (hour(\"Asia/Shanghai\") >= 8 && hour(\"Asia/Shanghai\") < 22 ? 2 : 1)\n) / 1000000",
+      "other": {
+        "billing_mode": "tiered_expr",
+        "matched_tier": "base",
+        "claude": true,
+        "cache_tokens": 64384,
+        "group_ratio": 0.2,
+        "user_group_ratio": -1
+      },
+      "expected": { "timeMultiplier": null, "totalUSD": 0.01451928 }
+    },
+    {
+      "name": "gpt cache write is labelled 30m",
+      "log": {
+        "model_name": "gpt-5.5",
+        "prompt_tokens": 10000,
+        "completion_tokens": 100,
+        "created_at": 0
+      },
+      "other": {
+        "model_ratio": 1.25,
+        "completion_ratio": 8,
+        "cache_tokens": 2000,
+        "cache_ratio": 0.1,
+        "cache_creation_tokens": 3000,
+        "cache_creation_ratio": 1.25,
+        "group_ratio": 1,
+        "model_price": -1,
+        "user_group_ratio": -1
+      },
+      "expected": {
+        "terms": [
+          { "varName": "p", "tokens": 5000, "pricePerMillionUSD": 2.5 },
+          { "varName": "c", "tokens": 100, "pricePerMillionUSD": 20 },
+          { "varName": "cr", "tokens": 2000, "pricePerMillionUSD": 0.25 },
+          {
+            "varName": "cc",
+            "varLabel": "Cache Write (30m)",
+            "tokens": 3000,
+            "pricePerMillionUSD": 3.125
+          }
+        ],
+        "groupRatio": 1
+      }
+    },
+    {
+      "name": "other model cache write has no duration",
+      "log": {
+        "model_name": "qwen3.6-plus",
+        "prompt_tokens": 10000,
+        "completion_tokens": 100,
+        "created_at": 0
+      },
+      "other": {
+        "model_ratio": 1.25,
+        "completion_ratio": 8,
+        "cache_tokens": 2000,
+        "cache_ratio": 0.1,
+        "cache_creation_tokens": 3000,
+        "cache_creation_ratio": 1.25,
+        "group_ratio": 1,
+        "model_price": -1,
+        "user_group_ratio": -1
+      },
+      "expected": {
+        "terms": [
+          { "varName": "p" },
+          { "varName": "c" },
+          { "varName": "cr" },
+          { "varName": "cc", "varLabel": "Cache Write" }
+        ]
+      }
+    },
+    {
+      "name": "claude ratio cache write is labelled 5m",
+      "log": {
+        "model_name": "claude-sonnet-4.6",
+        "prompt_tokens": 10000,
+        "completion_tokens": 100,
+        "created_at": 0
+      },
+      "other": {
+        "claude": true,
+        "model_ratio": 1.25,
+        "completion_ratio": 8,
+        "cache_tokens": 2000,
+        "cache_ratio": 0.1,
+        "cache_creation_tokens": 3000,
+        "cache_creation_ratio": 1.25,
+        "group_ratio": 1,
+        "model_price": -1,
+        "user_group_ratio": -1
+      },
+      "expected": {
+        "terms": [
+          { "varName": "p", "tokens": 10000 },
+          { "varName": "c" },
+          { "varName": "cr" },
+          { "varName": "cc", "varLabel": "Cache Write (5m)" }
+        ],
+        "tokenNormalizations": []
+      }
+    },
+    {
+      "name": "unpriced 12h writes drop the 30m label",
+      "log": {
+        "model_name": "gpt-5.5",
+        "prompt_tokens": 10000,
+        "completion_tokens": 100,
+        "created_at": 0
+      },
+      "other": {
+        "model_ratio": 1.25,
+        "completion_ratio": 8,
+        "cache_tokens": 2000,
+        "cache_ratio": 0.1,
+        "cache_creation_tokens": 3000,
+        "cache_creation_tokens_12h": 1000,
+        "cache_creation_ratio": 1.25,
+        "group_ratio": 1,
+        "model_price": -1,
+        "user_group_ratio": -1
+      },
+      "expected": {
+        "terms": [
+          { "varName": "p" },
+          { "varName": "c" },
+          { "varName": "cr" },
+          { "varName": "cc", "varLabel": "Cache Write", "tokens": 3000 }
+        ]
+      }
+    },
+    {
+      "name": "user exclusive group ratio wins over the group ratio",
+      "log": {
+        "model_name": "kimi-k2.6",
+        "prompt_tokens": 1000,
+        "completion_tokens": 0,
+        "created_at": 0
+      },
+      "other": {
+        "model_ratio": 1,
+        "completion_ratio": 2,
+        "group_ratio": 0.5,
+        "user_group_ratio": 0.3,
+        "model_price": -1
+      },
+      "expected": {
+        "terms": [
+          {
+            "varName": "p",
+            "tokens": 1000,
+            "pricePerMillionUSD": 2,
+            "productUSD": 0.002
+          }
+        ],
+        "groupRatio": 0.3,
+        "groupRatioIsUserExclusive": true,
+        "totalUSD": 0.0006
+      }
+    },
+    {
+      "name": "per-call price is not an additive formula",
+      "log": {
+        "model_name": "mj_imagine",
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "created_at": 0
+      },
+      "other": { "model_price": 0.1, "model_ratio": 0, "group_ratio": 1 },
+      "expected": null
+    },
+    {
+      "name": "audio seconds is not an additive formula",
+      "log": {
+        "model_name": "paraformer",
+        "prompt_tokens": 30,
+        "completion_tokens": 0,
+        "created_at": 0
+      },
+      "other": {
+        "billing_mode": "audio_seconds",
+        "model_ratio": 1,
+        "group_ratio": 1
+      },
+      "expected": null
+    },
+    {
+      "name": "missing model ratio cannot be rebuilt",
+      "log": {
+        "model_name": "x",
+        "prompt_tokens": 30,
+        "completion_tokens": 0,
+        "created_at": 0
+      },
+      "other": { "group_ratio": 1 },
+      "expected": null
+    },
+    {
+      "name": "unknown matched tier does not guess prices",
+      "log": {
+        "model_name": "x",
+        "prompt_tokens": 30,
+        "completion_tokens": 10,
+        "created_at": 0
+      },
+      "expr": "len <= 200000 ? tier(\"standard\", p * 3 + c * 15) : tier(\"long_context\", p * 6 + c * 22.5)",
+      "other": {
+        "billing_mode": "tiered_expr",
+        "matched_tier": "missing",
+        "group_ratio": 1
+      },
+      "expected": null
+    },
+    {
+      "name": "multi tier expression uses the matched tier prices",
+      "log": {
+        "model_name": "claude-x",
+        "prompt_tokens": 300000,
+        "completion_tokens": 10,
+        "created_at": 0
+      },
+      "expr": "len <= 200000 ? tier(\"standard\", p * 3 + c * 15) : tier(\"long_context\", p * 6 + c * 22.5)",
+      "other": {
+        "billing_mode": "tiered_expr",
+        "matched_tier": "long_context",
+        "claude": true,
+        "group_ratio": 1
+      },
+      "expected": {
+        "terms": [
+          {
+            "varName": "p",
+            "tokens": 300000,
+            "pricePerMillionUSD": 6,
+            "productUSD": 1.8
+          },
+          {
+            "varName": "c",
+            "tokens": 10,
+            "pricePerMillionUSD": 22.5,
+            "productUSD": 0.000225
+          }
+        ],
+        "totalUSD": 1.800225
+      }
+    }
+  ]
+}

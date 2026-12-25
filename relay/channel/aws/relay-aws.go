@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"eflow.local/new-api/common"
+	"eflow.local/new-api/constant"
 	"eflow.local/new-api/dto"
 	"eflow.local/new-api/relay/channel"
 	"eflow.local/new-api/relay/channel/claude"
@@ -271,6 +272,9 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 	}
 	stream := awsResp.GetStream()
 	defer stream.Close()
+	info.StreamStatus = relaycommon.NewStreamStatus()
+	common.SetContextKey(c, constant.ContextKeyRelayStreamStatus, info.StreamStatus)
+	helper.SetEventStreamHeaders(c)
 
 	claudeInfo := &claude.ClaudeResponseInfo{
 		ResponseId:   helper.GetResponseID(c),
@@ -292,6 +296,7 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 	}
 
 	events := stream.Events()
+	outputDelivered := false
 streamLoop:
 	for {
 		select {
@@ -303,11 +308,22 @@ streamLoop:
 			}
 			switch v := event.(type) {
 			case *bedrockruntimeTypes.ResponseStreamMemberChunk:
-				info.SetFirstResponseTime()
+				info.ReceivedResponseCount++
+				// eflow: 首字时间按第一个真正带输出的 Claude 事件记录（与 Claude 直连口径一致）。
+				hasOutput := claude.HasClaudeStreamOutput(string(v.Value.Bytes))
+				if hasOutput && info.IsFirstResponsePending() {
+					info.SetFirstResponseTime()
+				}
 				respErr := claude.HandleStreamResponseData(c, info, claudeInfo, responseStream, string(v.Value.Bytes))
 				if respErr != nil {
-					return respErr, nil
+					// eflow: 已向客户端送出内容后中途出错，已送达部分照收（与 Claude 直连一致）。
+					// Bedrock 不走 scanner，独立记录错误。
+					info.StreamStatus.RecordError(respErr.Error())
+					info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonHandlerStop, respErr)
+					usage, settleErr := claude.SettleStreamErrorAfterOutput(c, info, claudeInfo, outputDelivered, respErr)
+					return settleErr, usage
 				}
+				outputDelivered = outputDelivered || hasOutput
 			case *bedrockruntimeTypes.UnknownUnionMember:
 				fmt.Println("unknown tag:", v.Tag)
 				return types.NewError(errors.New("unknown response type"), types.ErrorCodeInvalidRequest), nil
@@ -316,6 +332,21 @@ streamLoop:
 				return types.NewError(errors.New("nil or unknown response type"), types.ErrorCodeInvalidRequest), nil
 			}
 		}
+	}
+	switch {
+	case requestContext.Err() != nil:
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, requestContext.Err())
+	case ctx.Err() != nil:
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, ctx.Err())
+	case stream.Err() != nil:
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, stream.Err())
+	default:
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+	}
+	if info.StreamStatus.IsServerSideError() {
+		apiErr := newAwsInvokeError(requestContext, info.StreamStatus.EndError, "InvokeModelWithResponseStream")
+		usage, settleErr := claude.SettleStreamErrorAfterOutput(c, info, claudeInfo, outputDelivered, apiErr)
+		return settleErr, usage
 	}
 	_ = stream.Close()
 	if responseStream != nil {

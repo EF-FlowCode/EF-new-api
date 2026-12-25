@@ -3,11 +3,18 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { ROLE } from '@/lib/roles'
 import { filterNavGroupsByRole } from '../lib/nav-visibility'
-import { classifyPath, getSharedPathMinRole } from '../lib/workspace-resolution'
+import { classifyPath } from '../lib/workspace-resolution'
 import type { NavGroup } from '../types'
 import {
   ADMIN_SETTINGS_DOMAINS,
+  allSettingsPages,
+  findPageOf,
+  getAllSettingsSectionUrls,
+  getDomainTabItems,
   getSystemSettingsLandingUrl,
+  pageSectionUrls,
+  pageUrl,
+  searchSettingsSections,
 } from './admin-domains'
 import { getSystemSettingsNavGroups } from './system-settings.config'
 
@@ -35,136 +42,166 @@ function entries(navGroups: NavGroup[]): Entry[] {
 
 const all = entries(groups)
 
-test('管理端菜单是七个分组，没有二级折叠，没有只含一项的分组', () => {
-  assert.deepEqual(
-    groups.map((group) => group.id),
-    [
-      'insights',
-      'gateway',
-      'customer',
-      'finance',
-      'tickets',
-      'logs-risk',
-      'system',
-    ]
+test('管理端菜单有 10 个对象入口，对应 10 个 admin 对象', () => {
+  assert.equal(groups.length, 1)
+  assert.equal(groups[0].id, 'admin')
+  assert.equal(all.length, 10)
+  for (const entry of all) {
+    assert.ok(entry.url.startsWith('/admin/'), entry.url)
+    assert.notEqual(entry.minRole, undefined, entry.url)
+  }
+})
+
+test('管理端所有入口路径都在管理工作区', () => {
+  for (const entry of all) {
+    assert.equal(classifyPath(entry.url), 'admin', entry.url)
+  }
+})
+
+test('客服只看到 users/tickets/finance 相关对象', () => {
+  const visible = entries(filterNavGroupsByRole(groups, ROLE.SUPPORT)).map(
+    (e) => e.url.split('/')[2]
   )
-  for (const group of groups) {
-    assert.ok(group.items.length > 1, group.id)
-    for (const item of group.items) {
-      assert.equal(typeof item.url, 'string', `${group.id}: ${item.title}`)
-      assert.notEqual(item.minRole, undefined, `${group.id}: ${item.title}`)
+  for (const id of visible) {
+    assert.ok(
+      ['users', 'tickets', 'finance', 'logs'].includes(id),
+      `unexpected: ${id}`
+    )
+  }
+})
+
+test('超级管理员能看到全部 10 个对象', () => {
+  const visible = entries(filterNavGroupsByRole(groups, ROLE.SUPER_ADMIN))
+  assert.equal(visible.length, all.length)
+})
+
+test('普通用户看不到任何管理端对象', () => {
+  assert.equal(
+    entries(filterNavGroupsByRole(groups, ROLE.USER)).length,
+    0
+  )
+})
+
+test('设置中心落到 /admin/site/info，不再是旧 /system-settings 路径', () => {
+  assert.equal(getSystemSettingsLandingUrl(), '/admin/site/info')
+})
+
+test('旧设置分区 URL 仍可枚举（供重定向用），每个分区只归一个页面', () => {
+  const sectionUrls = getAllSettingsSectionUrls()
+  assert.equal(new Set(sectionUrls).size, sectionUrls.length)
+  assert.ok(sectionUrls.length >= 40, `${sectionUrls.length} sections`)
+  for (const domain of ADMIN_SETTINGS_DOMAINS) {
+    assert.ok(domain.pages.length > 0, domain.id)
+    for (const page of domain.pages) {
+      assert.ok(page.sections.length > 0, page.id)
+      assert.ok(page.titleKey, page.id)
     }
   }
+  const pages = allSettingsPages()
+  assert.equal(new Set(pages.map(({ page }) => page.id)).size, pages.length)
+  assert.ok(pages.length <= 22, `${pages.length} pages`)
 })
 
-test('管理端菜单里的每个入口都留在管理工作区（管理端专属或共用路径）', () => {
-  for (const entry of all) {
-    assert.notEqual(
-      classifyPath(entry.url, ROLE.SUPER_ADMIN),
-      'user',
-      entry.url
-    )
-  }
-})
-
-test('共用页面的入口只给看得到全站数据的角色', () => {
-  const shared = all.filter(
-    (entry) => getSharedPathMinRole(entry.url) !== undefined
-  )
+test('页面顶部页签：同页分区才出现，单分区页面没有页签', () => {
   assert.deepEqual(
-    shared.map((entry) => entry.url),
+    getDomainTabItems(t, 'auth', 'passkey').map((item) => item.id),
     [
-      '/dashboard/overview',
-      '/dashboard/models',
-      '/group-monitoring',
-      '/topup-history',
-      '/usage-logs/common',
-      '/usage-logs/task',
-      '/audit-logs',
+      'auth/basic-auth',
+      'auth/oauth',
+      'auth/custom-oauth',
+      'auth/passkey',
+      'auth/bot-protection',
     ]
   )
-  for (const entry of shared) {
-    assert.equal(entry.minRole, getSharedPathMinRole(entry.url), entry.url)
-  }
+  assert.equal(getDomainTabItems(t, 'models', 'ratio').length, 1)
+  assert.deepEqual(getDomainTabItems(t, 'models', 'nope'), [])
+  assert.equal(findPageOf('maintenance', 'logs')?.page.id, 'maintenance')
 })
 
-test('客服只看到用户、充值订单、工单管理；管理员看不到仅超级管理员的入口', () => {
-  const visibleTo = (role: number) =>
-    entries(filterNavGroupsByRole(groups, role)).map((entry) => entry.url)
-
-  assert.deepEqual(visibleTo(ROLE.SUPPORT), [
-    '/users',
-    '/topup-history',
-    '/admin-tickets',
-  ])
-  assert.deepEqual(visibleTo(ROLE.FINANCE), visibleTo(ROLE.SUPPORT))
-  assert.deepEqual(visibleTo(ROLE.ADMIN), [
-    '/dashboard/overview',
-    '/dashboard/models',
-    '/channels',
-    '/models/metadata',
-    '/group-monitoring',
-    '/users',
-    '/invitation-codes',
-    '/redemption-codes',
-    '/topup-history',
-    '/admin-tickets',
-    '/usage-logs/common',
-    '/usage-logs/task',
-    '/audit-logs',
-    '/risk-center',
-  ])
-  assert.equal(visibleTo(ROLE.SUPER_ADMIN).length, all.length)
-  assert.deepEqual(visibleTo(ROLE.USER), [])
-})
-
-test('系统设置的默认落点是「系统设置」分组的第一项', () => {
-  const first = all.find((entry) => entry.group === 'system')
-  assert.equal(first?.url, getSystemSettingsLandingUrl())
-  assert.equal(
-    getSystemSettingsLandingUrl(),
-    '/system-settings/content/announcements'
+test('设置搜索按分区名、页面名、领域名和关键词匹配，不区分大小写', () => {
+  const urls = (q: string) => searchSettingsSections(t, q).map((r) => r.url)
+  assert.deepEqual(urls(''), [])
+  assert.deepEqual(urls('  '), [])
+  assert.ok(urls('smtp').includes('/system-settings/integrations/email'))
+  assert.ok(
+    urls('task logs').includes('/system-settings/maintenance/sidebar-modules')
+  )
+  assert.ok(urls('midjourney').includes('/system-settings/content/drawing'))
+  assert.ok(
+    urls('group ratio').includes('/system-settings/models/customer-tiers')
+  )
+  assert.ok(urls('ratio').includes('/system-settings/models/ratio'))
+  assert.ok(urls('ratio').includes('/system-settings/models/customer-tiers'))
+  assert.equal(urls('Registration & login').length, 5)
+  const zh = ((key: string) =>
+    key === 'Sidebar modules' ? '侧边栏模块' : key) as unknown as TFunction
+  assert.deepEqual(
+    searchSettingsSections(zh, '侧边栏').map((r) => r.url),
+    ['/system-settings/maintenance/sidebar-modules']
   )
 })
 
-test('每个设置分区只归一个领域，并且恰好挂在一个侧栏入口下', () => {
-  const sectionUrls = ADMIN_SETTINGS_DOMAINS.flatMap((domain) =>
-    domain.sections.map(
-      (section) => `/system-settings/${section.area}/${section.section}`
-    )
-  )
-  assert.equal(new Set(sectionUrls).size, sectionUrls.length)
-  for (const url of sectionUrls) {
-    const owners = all.filter(
-      (entry) => entry.url === url || entry.active.includes(url)
-    )
-    assert.equal(owners.length, 1, url)
-  }
-})
+test('分类：相关分区合成一页，未用功能单独一页放最后', () => {
+  const page = (id: string) =>
+    allSettingsPages()
+      .find(({ page }) => page.id === id)
+      ?.page.sections.map((section) => `${section.area}/${section.section}`) ??
+    []
 
-test('公告和系统公告相邻，公开页面访问归请求安全，批量返还不再是设置分区', () => {
-  const domain = (id: string) =>
-    ADMIN_SETTINGS_DOMAINS.find((item) => item.id === id)?.sections.map(
-      (section) => `${section.area}/${section.section}`
-    ) ?? []
-
-  assert.deepEqual(domain('site').slice(0, 2), [
+  assert.deepEqual(page('announcements'), [
     'content/announcements',
     'maintenance/notice',
   ])
-  assert.ok(
-    domain('request-security').includes('maintenance/header-navigation')
+  assert.deepEqual(page('login'), [
+    'auth/basic-auth',
+    'auth/oauth',
+    'auth/custom-oauth',
+    'auth/passkey',
+    'auth/bot-protection',
+  ])
+  assert.deepEqual(page('model-params'), [
+    'models/global',
+    'models/gemini',
+    'models/claude',
+    'models/grok',
+  ])
+  assert.deepEqual(page('email'), [
+    'integrations/email',
+    'integrations/email-templates',
+  ])
+  assert.deepEqual(page('page-visibility'), [
+    'maintenance/sidebar-modules',
+    'maintenance/header-navigation',
+  ])
+  assert.deepEqual(page('channel-scheduling'), [
+    'general/channel-affinity',
+    'integrations/monitoring',
+  ])
+  assert.deepEqual(page('model-pricing'), ['models/ratio'])
+  assert.deepEqual(page('customer-tiers'), ['models/customer-tiers'])
+  assert.deepEqual(page('unused').sort(), [
+    'content/drawing',
+    'content/uptime-kuma',
+    'general/checkin',
+    'integrations/ionet',
+    'integrations/worker',
+  ])
+  assert.deepEqual(
+    ADMIN_SETTINGS_DOMAINS.filter((item) => item.inactive).map((d) => d.id),
+    ['inactive']
   )
-  assert.ok(!domain('site').includes('maintenance/header-navigation'))
-  assert.ok(!domain('system').includes('maintenance/notice'))
+  assert.equal(ADMIN_SETTINGS_DOMAINS.at(-1)?.id, 'inactive')
   assert.equal(
-    ADMIN_SETTINGS_DOMAINS.some((item) =>
-      item.sections.some((section) => section.section === 'usage-refunds')
-    ),
+    getAllSettingsSectionUrls().some((url) => url.endsWith('/usage-refunds')),
     false
   )
-  assert.equal(
-    all.find((entry) => entry.url === '/usage-refunds')?.minRole,
-    ROLE.SUPER_ADMIN
-  )
+})
+
+test('pageSectionUrls 返回该页所有分区的 URL', () => {
+  const loginPage = allSettingsPages().find(({ page }) => page.id === 'login')
+  assert.ok(loginPage)
+  const urls = pageSectionUrls(loginPage.page)
+  assert.equal(urls.length, 5)
+  assert.ok(urls[0].startsWith('/system-settings/auth/'))
+  assert.equal(pageUrl(loginPage.page), urls[0])
 })

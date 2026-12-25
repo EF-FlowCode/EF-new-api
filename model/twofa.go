@@ -19,6 +19,7 @@ type TwoFA struct {
 	FailedAttempts int            `json:"failed_attempts" gorm:"default:0"`
 	LockedUntil    *time.Time     `json:"locked_until,omitempty"`
 	LastUsedAt     *time.Time     `json:"last_used_at,omitempty"`
+	LastUsedStep   int64          `json:"-" gorm:"not null;default:0"` // eflow: 已消费的最大 TOTP 时间步
 	CreatedAt      time.Time      `json:"created_at"`
 	UpdatedAt      time.Time      `json:"updated_at"`
 	DeletedAt      gorm.DeletedAt `json:"-" gorm:"index"`
@@ -38,7 +39,7 @@ type TwoFABackupCode struct {
 // GetTwoFAByUserId 根据用户ID获取2FA设置
 func GetTwoFAByUserId(userId int) (*TwoFA, error) {
 	if userId == 0 {
-		return nil, errors.New("用户ID不能为空")
+		return nil, errors.New("user ID is empty")
 	}
 
 	var twoFA TwoFA
@@ -70,14 +71,14 @@ func (t *TwoFA) Create() error {
 		return err
 	}
 	if existing != nil {
-		return errors.New("用户已存在2FA设置")
+		return common.NewMessage("Two-factor authentication is already set up for this user")
 	}
 
 	// 验证用户存在
 	var user User
 	if err := DB.First(&user, t.UserId).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return errors.New("用户不存在")
+			return common.NewMessage("User does not exist")
 		}
 		return err
 	}
@@ -85,18 +86,10 @@ func (t *TwoFA) Create() error {
 	return DB.Create(t).Error
 }
 
-// Update 更新2FA设置
-func (t *TwoFA) Update() error {
-	if t.Id == 0 {
-		return errors.New("2FA记录ID不能为空")
-	}
-	return DB.Save(t).Error
-}
-
 // Delete 删除2FA设置
 func (t *TwoFA) Delete() error {
 	if t.Id == 0 {
-		return errors.New("2FA记录ID不能为空")
+		return errors.New("2FA record ID is empty")
 	}
 
 	// 使用事务确保原子性
@@ -111,17 +104,10 @@ func (t *TwoFA) Delete() error {
 	})
 }
 
-// ResetFailedAttempts 重置失败尝试次数
-func (t *TwoFA) ResetFailedAttempts() error {
-	t.FailedAttempts = 0
-	t.LockedUntil = nil
-	return t.Update()
-}
-
 // IncrementFailedAttempts 增加失败尝试次数
 func (t *TwoFA) IncrementFailedAttempts() error {
 	if t.Id == 0 {
-		return errors.New("2FA记录ID不能为空")
+		return common.NewMessage("Two-factor record ID cannot be empty")
 	}
 
 	const maxUpdateRetries = 5
@@ -168,7 +154,7 @@ func (t *TwoFA) IncrementFailedAttempts() error {
 		return nil
 	}
 
-	return errors.New("更新2FA失败次数冲突，请重试")
+	return errors.New("conflicting updates to the 2FA failure count, please retry")
 }
 
 // IsLocked 检查账户是否被锁定
@@ -212,7 +198,7 @@ func CreateBackupCodes(userId int, codes []string) error {
 // ValidateBackupCode 验证并使用备用码
 func ValidateBackupCode(userId int, code string) (bool, error) {
 	if !common.ValidateBackupCode(code) {
-		return false, errors.New("验证码或备用码不正确")
+		return false, errors.New("the verification code or backup code is incorrect")
 	}
 
 	normalizedCode := common.NormalizeBackupCode(code)
@@ -264,23 +250,50 @@ func DisableTwoFA(userId int) error {
 	return twoFA.Delete()
 }
 
-// EnableTwoFA 启用2FA
-func (t *TwoFA) Enable() error {
+// consumeTOTPStep 原子消费一个 TOTP 时间步：只有比已消费的更新才成功，多节点并发时只有一个成功。
+// 启用状态、密钥、锁定都以数据库当前值为准；只写用到的列，不用快照覆盖整行。
+func (t *TwoFA) consumeTOTPStep(step int64, enabled bool) (bool, error) {
+	now := time.Now()
+	result := DB.Model(&TwoFA{}).
+		Where("id = ? AND user_id = ? AND is_enabled = ? AND secret = ? AND last_used_step < ?", t.Id, t.UserId, enabled, t.Secret, step).
+		Where("locked_until IS NULL OR locked_until <= ?", now).
+		Updates(map[string]any{
+			"is_enabled":      true,
+			"last_used_step":  step,
+			"last_used_at":    now,
+			"failed_attempts": 0,
+			"locked_until":    nil,
+		})
+	if result.Error != nil || result.RowsAffected != 1 {
+		return false, result.Error
+	}
 	t.IsEnabled = true
+	t.LastUsedStep = step
+	t.LastUsedAt = &now
 	t.FailedAttempts = 0
 	t.LockedUntil = nil
-	return t.Update()
+	return true, nil
 }
 
-// ValidateTOTPAndUpdateUsage 验证TOTP并更新使用记录
+// EnableWithTOTP 用验证码启用2FA，并同时消费该验证码。验证码错误时返回 false。
+func (t *TwoFA) EnableWithTOTP(code string) (bool, error) {
+	step, ok := common.MatchTOTPStep(t.Secret, code)
+	if !ok {
+		return false, nil
+	}
+	return t.consumeTOTPStep(step, false)
+}
+
+// ValidateTOTPAndUpdateUsage 验证并一次性消费TOTP验证码
 func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
 	// 检查是否被锁定
 	if t.IsLocked() {
-		return false, fmt.Errorf("账户已被锁定，请在%v后重试", t.LockedUntil.Format("2006-01-02 15:04:05"))
+		return false, fmt.Errorf("the account is locked, retry after %v", t.LockedUntil.Format("2006-01-02 15:04:05"))
 	}
 
 	// 验证TOTP码
-	if !common.ValidateTOTPCode(t.Secret, code) {
+	step, ok := common.MatchTOTPStep(t.Secret, code)
+	if !ok {
 		// 增加失败次数
 		if err := t.IncrementFailedAttempts(); err != nil {
 			common.SysLog("更新2FA失败次数失败: " + err.Error())
@@ -288,24 +301,15 @@ func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
 		return false, nil
 	}
 
-	// 验证成功，重置失败次数并更新最后使用时间
-	now := time.Now()
-	t.FailedAttempts = 0
-	t.LockedUntil = nil
-	t.LastUsedAt = &now
-
-	if err := t.Update(); err != nil {
-		common.SysLog("更新2FA使用记录失败: " + err.Error())
-	}
-
-	return true, nil
+	// 正确但已用过的验证码会被拒绝，不计入失败次数（不是猜错）
+	return t.consumeTOTPStep(step, true)
 }
 
 // ValidateBackupCodeAndUpdateUsage 验证备用码并更新使用记录
 func (t *TwoFA) ValidateBackupCodeAndUpdateUsage(code string) (bool, error) {
 	// 检查是否被锁定
 	if t.IsLocked() {
-		return false, fmt.Errorf("账户已被锁定，请在%v后重试", t.LockedUntil.Format("2006-01-02 15:04:05"))
+		return false, fmt.Errorf("the account is locked, retry after %v", t.LockedUntil.Format("2006-01-02 15:04:05"))
 	}
 
 	// 验证备用码
@@ -328,7 +332,11 @@ func (t *TwoFA) ValidateBackupCodeAndUpdateUsage(code string) (bool, error) {
 	t.LockedUntil = nil
 	t.LastUsedAt = &now
 
-	if err := t.Update(); err != nil {
+	if err := DB.Model(&TwoFA{}).Where("id = ?", t.Id).Updates(map[string]any{
+		"failed_attempts": 0,
+		"locked_until":    nil,
+		"last_used_at":    now,
+	}).Error; err != nil {
 		common.SysLog("更新2FA使用记录失败: " + err.Error())
 	}
 

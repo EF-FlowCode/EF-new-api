@@ -1,7 +1,16 @@
 import * as React from 'react'
 import { cn } from '@/lib/utils'
 
-function Table({ className, ...props }: React.ComponentProps<'table'>) {
+// eflow: 最后一列是操作按钮的手写表格用 pinActions 把它固定在右侧，横向滚动时按钮不会被藏住。
+// 跨列的空状态行不固定。用列定义渲染的表格改用 components/data-table/pinned-actions.ts。
+const PIN_ACTIONS =
+  '[&_tr>*:last-child:not([colspan])]:bg-background [&_tr>*:last-child:not([colspan])]:sticky [&_tr>*:last-child:not([colspan])]:end-0 [&_tr>*:last-child:not([colspan])]:z-[1] [&_tr>*:last-child:not([colspan])]:shadow-[inset_1px_0_0_var(--border)] [&_tr:hover>*:last-child:not([colspan])]:bg-[color-mix(in_srgb,var(--muted)_50%,var(--background))]'
+
+function Table({
+  className,
+  pinActions = false,
+  ...props
+}: React.ComponentProps<'table'> & { pinActions?: boolean }) {
   return (
     <div
       data-slot='table-container'
@@ -9,7 +18,11 @@ function Table({ className, ...props }: React.ComponentProps<'table'>) {
     >
       <table
         data-slot='table'
-        className={cn('w-full caption-bottom text-sm', className)}
+        className={cn(
+          'w-full caption-bottom text-sm',
+          pinActions && PIN_ACTIONS,
+          className
+        )}
         {...props}
       />
     </div>

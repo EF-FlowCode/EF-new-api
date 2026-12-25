@@ -129,15 +129,16 @@ export async function exportTicketInvoices(
 
 export async function fetchTicketDetail(
   ticketId: number,
-  admin: boolean
+  admin: boolean,
+  signal?: AbortSignal
 ): Promise<TicketDetail> {
   const path = admin
     ? `/api/ticket/admin/${ticketId}`
     : `/api/ticket/self/${ticketId}`
-  const res = await api.get<ApiResult<TicketDetail>>(
-    path,
-    CALLER_HANDLED_REQUEST_CONFIG
-  )
+  const res = await api.get<ApiResult<TicketDetail>>(path, {
+    ...CALLER_HANDLED_REQUEST_CONFIG,
+    signal,
+  })
   return unwrapApiResult(res.data, 'Failed to load ticket')
 }
 
@@ -330,6 +331,15 @@ export async function updateInvoiceStatus(
   )
   unwrapApiResult(res.data, 'Failed to update invoice status')
   return true
+}
+
+/** 当前登录人自己的可用额度（退款表单提示用） */
+export async function fetchOwnQuota(signal?: AbortSignal): Promise<number> {
+  const res = await api.get<ApiResult<{ quota?: number }>>('/api/user/self', {
+    ...CALLER_HANDLED_REQUEST_CONFIG,
+    signal,
+  })
+  return Number(unwrapApiResult(res.data, 'Failed to load quota').quota ?? 0)
 }
 
 export async function fetchUserQuota(userId: number): Promise<number | null> {

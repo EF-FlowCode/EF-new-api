@@ -61,8 +61,9 @@ export async function getPersonalRefundRecords(
 // Quota & Usage Data
 // ----------------------------------------------------------------------------
 
-// Get user quota data within a time range
-// Admin users get all users' data by default (preserves existing behavior).
+// 看板接口失败时由页面显示错误和重试，不再额外弹提示（accountRequestOptions）。
+
+// siteWide 只由管理端页面传 true；用户端（包括管理员自己）一律只取自己的数据。
 export async function getUserQuotaDates(
   params: {
     start_timestamp: number
@@ -70,12 +71,12 @@ export async function getUserQuotaDates(
     default_time?: string
     username?: string
   },
-  isAdmin = false
+  siteWide = false
 ) {
-  const endpoint = isAdmin ? '/api/data' : '/api/data/self'
+  const endpoint = siteWide ? '/api/data' : '/api/data/self'
   const res = await api.get<{ success: boolean; data: QuotaDataItem[] }>(
     endpoint,
-    { params }
+    { ...accountRequestOptions, params }
   )
   return res.data
 }
@@ -90,7 +91,7 @@ export async function getUserQuotaDataByUsers(params: {
 }) {
   const res = await api.get<{ success: boolean; data: QuotaDataItem[] }>(
     '/api/data/users',
-    { params }
+    { ...accountRequestOptions, params }
   )
   return res.data
 }
@@ -98,7 +99,8 @@ export async function getUserQuotaDataByUsers(params: {
 // Get uptime monitoring status for all services
 export async function getUptimeStatus() {
   const res = await api.get<{ success: boolean; data: UptimeGroupResult[] }>(
-    '/api/uptime/status'
+    '/api/uptime/status',
+    accountRequestOptions
   )
   return res.data
 }

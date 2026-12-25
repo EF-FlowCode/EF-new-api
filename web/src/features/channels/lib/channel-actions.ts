@@ -271,6 +271,11 @@ export async function handleUpdateChannelBalance(
 ): Promise<void> {
   try {
     const response = await updateChannelBalance(id)
+    if (response.unlimited) {
+      toast.success(i18next.t('Unlimited'))
+      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      return
+    }
     if (response.success && response.balance !== undefined) {
       const balance = response.balance
       toast.success(
@@ -285,6 +290,7 @@ export async function handleUpdateChannelBalance(
       queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
       onSuccess?.(balance)
     } else {
+      queryClient?.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
       toast.error(response.message || i18next.t('Failed to update balance'))
     }
   } catch (_error: unknown) {

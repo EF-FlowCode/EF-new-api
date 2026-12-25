@@ -431,7 +431,7 @@ func updateLegacyChannelBalance(channel *model.Channel) (float64, error) {
 			baseURL = channel.GetBaseURL()
 		}
 	case constant.ChannelTypeAzure:
-		return 0, errors.New("尚未实现")
+		return 0, common.NewMessage("Not implemented yet")
 	case constant.ChannelTypeCustom:
 		baseURL = channel.GetBaseURL()
 	//case common.ChannelTypeOpenAISB:
@@ -451,7 +451,7 @@ func updateLegacyChannelBalance(channel *model.Channel) (float64, error) {
 	case constant.ChannelTypeMoonshot:
 		return updateChannelMoonshotBalance(channel)
 	default:
-		return 0, errors.New("尚未实现")
+		return 0, common.NewMessage("Not implemented yet")
 	}
 	url := fmt.Sprintf("%s/v1/dashboard/billing/subscription", baseURL)
 
@@ -492,7 +492,7 @@ func hasAdvancedCustomBalanceRoute(channel *model.Channel) bool {
 	if channel == nil || channel.Type != constant.ChannelTypeCustom {
 		return false
 	}
-	config := channel.GetOtherSettings().AdvancedCustom
+	config := model.ChannelProxyConfig(channel)
 	if config == nil {
 		return false
 	}
@@ -501,6 +501,9 @@ func hasAdvancedCustomBalanceRoute(channel *model.Channel) bool {
 }
 
 func updateChannelBalanceResult(channel *model.Channel) (advancedCustomBalanceResult, error) {
+	if channel.Type == constant.ChannelTypeSub2API {
+		return fetchSub2APIBalance(channel)
+	}
 	if hasAdvancedCustomBalanceRoute(channel) {
 		return fetchAdvancedCustomBalance(channel)
 	}
@@ -533,16 +536,13 @@ func UpdateChannelBalance(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	channel, err := model.CacheGetChannel(id)
+	channel, err := model.GetChannelById(id, true)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	if channel.ChannelInfo.IsMultiKey {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "多密钥渠道不支持余额查询",
-		})
+		common.ApiErrorT(c, "Multi-key channels do not support balance queries")
 		return
 	}
 	result, err := updateChannelBalanceResult(channel)
@@ -555,6 +555,9 @@ func UpdateChannelBalance(c *gin.Context) {
 		response["balance"] = *result.Balance
 	} else {
 		response["raw_response"] = result.RawResponse
+		if channel.Type == constant.ChannelTypeSub2API {
+			response["unlimited"] = true
+		}
 	}
 	c.JSON(http.StatusOK, response)
 }
@@ -607,7 +610,7 @@ func UpdateAllChannelsBalance(c *gin.Context) {
 func AutomaticallyUpdateChannels(frequency int) {
 	for {
 		time.Sleep(time.Duration(frequency) * time.Minute)
-		common.SysLog("updating all channels")
+		common.SysLog(common.LogText("updating all channels"))
 		_ = updateAllChannelsBalance()
 		common.SysLog("channels update done")
 	}

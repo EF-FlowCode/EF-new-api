@@ -22,6 +22,7 @@ type DialogType =
   | 'sync-wizard'
   | 'upstream-conflict'
   | 'prefill-groups'
+  | 'model-square-order'
   | 'description'
   | null
 
@@ -40,9 +41,19 @@ type ModelsContextType = {
   ) => void
   upstreamConflicts: SyncDiffData['conflicts']
   setUpstreamConflicts: (conflicts: SyncDiffData['conflicts']) => void
-  syncWizardOptions: { locale: SyncLocale; source: SyncSource }
+  syncWizardOptions: {
+    locale: SyncLocale
+    source: SyncSource
+    missing?: string[]
+    previewHash?: string
+  }
   setSyncWizardOptions: React.Dispatch<
-    React.SetStateAction<{ locale: SyncLocale; source: SyncSource }>
+    React.SetStateAction<{
+      locale: SyncLocale
+      source: SyncSource
+      missing?: string[]
+      previewHash?: string
+    }>
   >
   tabCategory: ModelTabCategory
   setTabCategory: (category: ModelTabCategory) => void
@@ -73,6 +84,8 @@ export function ModelsProvider({ children }: { children: React.ReactNode }) {
   const [syncWizardOptions, setSyncWizardOptions] = useState<{
     locale: SyncLocale
     source: SyncSource
+    missing?: string[]
+    previewHash?: string
   }>({
     locale: 'zh',
     source: 'official',

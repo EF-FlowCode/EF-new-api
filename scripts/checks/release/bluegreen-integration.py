@@ -30,8 +30,10 @@ from release_baseline import require_current, verify_files, rehearsal_user_tier,
 from release_core import digest, file_hash
 
 STAGE_HANG_GUARD = 1200  # seconds; only catches a hung probe, never paces one
-release_directory = Path(sys.argv[1]).resolve()
-if release_directory.parent != REPO / '.releases':
+release_directory = Path(sys.argv[1]).resolve(strict=True)
+# Worktrees may share the private directory via a Windows junction. Compare
+# canonical paths on both sides and still require a direct child of that root.
+if release_directory.parent != (REPO / '.releases').resolve(strict=True):
     raise RuntimeError('Expected a private release directory')
 release = Release(read(REPO / '.releases/config.json'), release_directory.name)
 release.assert_inputs()
@@ -128,7 +130,7 @@ try:
     m.infra['volumes']['probe-files'] = {'external': True, 'name': volume}
     # Copy files before starting the fixture upstream.
     m.run('docker', 'create', '--name', runner, '-v', volume + ':/work', '--network', 'none',
-          'new-api-release-ui:pw1.58.2', 'tail', '-f', '/dev/null')
+          'new-api-release-ui:pw1.66.0', 'tail', '-f', '/dev/null')
     m.run('docker', 'cp', str(FIXTURES / 'rolling-test-upstream.cjs'), runner + ':/work/upstream.cjs')
     m.run('docker', 'cp', str(UI_CHECKS / 'bluegreen-probe.cjs'), runner + ':/work/probe.cjs')
     m.run('docker', 'cp', str(UI_CHECKS / 'bluegreen-stage.cjs'), runner + ':/work/stage.cjs')
@@ -176,7 +178,7 @@ try:
     # Recreate only our unstarted copy helper on the isolated runtime network.
     m.run('docker', 'rm', runner)
     m.run('docker', 'create', '--init', '--name', runner, '-v', volume + ':/work', '--network', m.network,
-          'new-api-release-ui:pw1.58.2', 'tail', '-f', '/dev/null')
+          'new-api-release-ui:pw1.66.0', 'tail', '-f', '/dev/null')
     m.run('docker', 'start', runner)
     with (root / 'probe.log').open('wb') as output:
         process = subprocess.Popen(['docker', 'exec', '-e', 'NODE_PATH=/opt/release-ui/node_modules', runner,

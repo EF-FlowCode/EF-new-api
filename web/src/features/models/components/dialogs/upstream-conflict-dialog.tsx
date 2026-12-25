@@ -48,6 +48,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { applyUpstreamOverwrite } from '../../api'
 import { modelsQueryKeys, vendorsQueryKeys } from '../../lib'
@@ -115,13 +116,24 @@ export function UpstreamConflictDialog({
   const isMobile = useIsMobile()
   const [search, setSearch] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [review, setReview] = useState(false)
+  const missing = syncWizardOptions.missing ?? []
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
   const [pageSize, setPageSize] = useState(10)
   const [pageIndex, setPageIndex] = useState(0)
 
   useEffect(() => {
     if (open) {
-      setRowSelection({})
+      setReview(false)
+      setRowSelection(
+        Object.fromEntries(
+          upstreamConflicts.flatMap((item) =>
+            (item.fields ?? [])
+              .filter((f) => f.fill)
+              .map((f) => [`${item.model_name}-${f.field}`, true])
+          )
+        )
+      )
       setSearch('')
       setPageIndex(0)
     }
@@ -386,7 +398,7 @@ export function UpstreamConflictDialog({
         acc[key].add(row.original.fieldKey)
         return acc
       },
-      {}
+      Object.create(null) as Record<string, Set<string>>
     )
 
     const payload: SyncOverwritePayload[] = Object.entries(groupedSelections)
@@ -396,7 +408,7 @@ export function UpstreamConflictDialog({
       }))
       .filter((item) => item.fields.length > 0)
 
-    if (payload.length === 0) {
+    if (payload.length === 0 && !missing.length) {
       toast.warning(t('Select at least one field to overwrite.'))
       return
     }
@@ -404,6 +416,8 @@ export function UpstreamConflictDialog({
     setIsSubmitting(true)
     try {
       const response = await applyUpstreamOverwrite({
+        confirmed: true,
+        preview_hash: syncWizardOptions.previewHash ?? '',
         overwrite: payload,
         locale: syncWizardOptions.locale,
         source: syncWizardOptions.source,
@@ -416,236 +430,309 @@ export function UpstreamConflictDialog({
         setUpstreamConflicts([])
         onOpenChange(false)
       } else {
-        toast.error(response.message || t('Failed to apply overwrite.'))
+        toast.error(
+          response.reason === 'stale_preview'
+            ? t('The preview has changed. Refresh and review it again.')
+            : response.message || t('Failed to apply overwrite.')
+        )
       }
     } catch (error: unknown) {
       toast.error((error as Error)?.message || t('Failed to apply overwrite.'))
     } finally {
+      setReview(false)
       setIsSubmitting(false)
     }
   }
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) {
-          setUpstreamConflicts([])
-        }
-        onOpenChange(nextOpen)
-      }}
-    >
-      <DialogContent
-        className='flex max-h-[90vh] w-full flex-col gap-4 p-4 sm:max-w-5xl sm:p-6'
-        onOpenAutoFocus={(event) => {
-          if (isMobile) {
-            event.preventDefault()
+    <>
+      <Dialog
+        open={open}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) {
+            setUpstreamConflicts([])
           }
+          onOpenChange(nextOpen)
         }}
       >
-        <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-hidden'>
-          <DialogHeader className='flex-shrink-0 text-start'>
-            <DialogTitle>{t('Resolve Conflicts')}</DialogTitle>
-            <DialogDescription>
-              {t(
-                'Select the fields you want to overwrite with upstream data. Unselected fields keep their local values.'
-              )}
-            </DialogDescription>
-          </DialogHeader>
-
-          {!hasConflicts ? (
-            <div className='text-muted-foreground flex flex-1 items-center justify-center rounded-md border border-dashed p-8 text-center text-sm'>
-              {t('No conflict entries available.')}
-            </div>
-          ) : (
-            <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-hidden'>
-              <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
-                <div className='space-y-1'>
-                  <div className='text-sm font-medium'>
-                    {visibleModelCount} {t('model')}
-                    {visibleModelCount === 1 ? '' : 's'} {t('with conflicts')}
-                  </div>
-                  <div className='text-muted-foreground text-xs'>
-                    {visibleFieldCount} {t('field')}
-                    {visibleFieldCount === 1 ? '' : 's'} {t('showing •')}{' '}
-                    {totalSelectedFields} {t('selected')}
-                  </div>
-                </div>
-                <div className='flex w-full flex-col gap-2 sm:w-auto sm:flex-row'>
-                  <div className='relative flex-1'>
-                    <Search className='text-muted-foreground pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2' />
-                    <Input
-                      value={search}
-                      onChange={(event) => {
-                        setSearch(event.target.value)
-                        setPageIndex(0)
-                      }}
-                      placeholder={t('Search models or fields...')}
-                      className='pl-9'
-                      aria-label={t('Search conflicting models or fields')}
-                    />
-                  </div>
-                  <Button
-                    variant='ghost'
-                    size='sm'
-                    onClick={clearSelections}
-                    disabled={!hasSelection}
-                  >
-                    {t('Clear selection')}
-                  </Button>
-                </div>
-              </div>
-
-              {showSearchEmptyState ? (
-                <div className='text-muted-foreground flex flex-1 items-center justify-center rounded-md border border-dashed p-8 text-center text-sm'>
-                  {t('No conflicts match your search.')}
-                </div>
-              ) : (
-                <div className='flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border'>
-                  <div className='flex-1 overflow-auto'>
-                    <div className={isMobile ? 'min-w-full' : 'min-w-[720px]'}>
-                      <Table>
-                        <TableHeader>
-                          {table.getHeaderGroups().map((headerGroup) => (
-                            <TableRow key={headerGroup.id}>
-                              {headerGroup.headers.map((header) => (
-                                <TableHead key={header.id}>
-                                  {header.isPlaceholder
-                                    ? null
-                                    : flexRender(
-                                        header.column.columnDef.header,
-                                        header.getContext()
-                                      )}
-                                </TableHead>
-                              ))}
-                            </TableRow>
-                          ))}
-                        </TableHeader>
-                        <TableBody>
-                          {paginatedRows.map((row) => (
-                            <TableRow
-                              key={row.id}
-                              data-state={row.getIsSelected() && 'selected'}
-                            >
-                              {row.getVisibleCells().map((cell) => (
-                                <TableCell key={cell.id}>
-                                  {flexRender(
-                                    cell.column.columnDef.cell,
-                                    cell.getContext()
-                                  )}
-                                </TableCell>
-                              ))}
-                            </TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </div>
-                  </div>
-
-                  <div className='bg-muted/40 flex flex-col gap-2 border-t px-2 py-1.5 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-3 sm:py-2'>
-                    <div className='text-muted-foreground text-xs'>
-                      {t('Showing')} {displayStart}-{displayEnd} {t('of')}{' '}
-                      {visibleFieldCount} {t('field')}
-                      {visibleFieldCount === 1 ? '' : 's'}
-                    </div>
-                    <div className='flex items-center justify-between gap-2 sm:flex-wrap sm:gap-3'>
-                      <div className='flex items-center gap-1.5 text-xs sm:gap-2'>
-                        <span className='hidden sm:inline'>
-                          {t('Rows per page')}
-                        </span>
-                        <Select
-                          value={String(pageSize)}
-                          onValueChange={(value) => {
-                            setPageSize(Number(value))
-                            setPageIndex(0)
-                          }}
-                        >
-                          <SelectTrigger className='h-8 w-[70px] text-xs sm:h-8 sm:w-[72px]'>
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {[5, 10, 20, 50].map((size) => (
-                              <SelectItem key={size} value={String(size)}>
-                                {size}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
-                      <div className='flex items-center gap-1'>
-                        <Button
-                          variant='outline'
-                          size='icon'
-                          className='h-7 w-7 sm:h-8 sm:w-8'
-                          onClick={() =>
-                            setPageIndex((prev) => Math.max(0, prev - 1))
-                          }
-                          disabled={pageIndex === 0}
-                          aria-label={t('Previous page')}
-                        >
-                          <ChevronLeft className='h-3.5 w-3.5 sm:h-4 sm:w-4' />
-                        </Button>
-                        <span className='text-xs font-medium'>
-                          {t('Page {{current}} of {{total}}', {
-                            current: currentPageDisplay,
-                            total: totalPagesDisplay,
-                          })}
-                        </span>
-                        <Button
-                          variant='outline'
-                          size='icon'
-                          className='h-7 w-7 sm:h-8 sm:w-8'
-                          onClick={() =>
-                            setPageIndex((prev) =>
-                              Math.min(totalPages - 1, prev + 1)
-                            )
-                          }
-                          disabled={
-                            pageIndex >= totalPages - 1 ||
-                            totalFilteredFields === 0
-                          }
-                          aria-label={t('Next page')}
-                        >
-                          <ChevronRight className='h-3.5 w-3.5 sm:h-4 sm:w-4' />
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-        <DialogFooter className='flex-shrink-0'>
-          <div className='flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
-            <div className='text-muted-foreground flex flex-1 items-start gap-2 text-xs'>
-              <Info className='h-4 w-4 flex-shrink-0' />
-              <span>
+        <DialogContent
+          className='flex max-h-[90vh] w-full flex-col gap-4 p-4 sm:max-w-5xl sm:p-6'
+          onOpenAutoFocus={(event) => {
+            if (isMobile) {
+              event.preventDefault()
+            }
+          }}
+        >
+          <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-hidden'>
+            <DialogHeader className='flex-shrink-0 text-start'>
+              <DialogTitle>{t('Preview')}</DialogTitle>
+              <DialogDescription>
                 {t(
-                  'Only selected fields will be overwritten. You can re-run the sync wizard if new conflicts appear.'
+                  'Only blank fields are selected by default. Choose additional fields to overwrite.'
                 )}
-              </span>
-            </div>
-            <div className='flex flex-col gap-2 sm:flex-row sm:justify-end'>
-              <Button
-                variant='outline'
-                onClick={() => {
-                  setUpstreamConflicts([])
-                  onOpenChange(false)
-                }}
-              >
-                {t('Cancel')}
-              </Button>
-              <Button
-                onClick={handleApplyOverwrite}
-                disabled={isSubmitting || !hasSelection}
-              >
-                {isSubmitting ? t('Applying...') : t('Apply Overwrite')}
-              </Button>
-            </div>
+              </DialogDescription>
+            </DialogHeader>
+            {missing.length > 0 && (
+              <div className='max-h-24 overflow-auto rounded-md border p-2 text-sm break-all'>
+                {t('Add Models')} ({missing.length}) · {missing.join(', ')}
+              </div>
+            )}
+            {hasConflicts && (
+              <div className='flex flex-wrap gap-3 text-sm'>
+                {[...new Set(conflictRows.map((row) => row.fieldKey))].map(
+                  (key) => {
+                    const matching = filteredRows.filter(
+                      (row) => row.original.fieldKey === key
+                    )
+                    if (!matching.length) return null
+                    return (
+                      <label key={key} className='flex items-center gap-1.5'>
+                        <Checkbox
+                          checked={
+                            matching.every((row) => row.getIsSelected())
+                              ? true
+                              : matching.some((row) => row.getIsSelected())
+                                ? 'indeterminate'
+                                : false
+                          }
+                          onCheckedChange={(value) =>
+                            setRowSelection((prev) => ({
+                              ...prev,
+                              ...Object.fromEntries(
+                                matching.map((row) => [row.id, !!value])
+                              ),
+                            }))
+                          }
+                        />
+                        {t(FIELD_LABELS[key] || key)} ({matching.length})
+                      </label>
+                    )
+                  }
+                )}
+              </div>
+            )}
+
+            {!hasConflicts ? (
+              <div className='text-muted-foreground flex flex-1 items-center justify-center rounded-md border border-dashed p-8 text-center text-sm'>
+                {t('No conflict entries available.')}
+              </div>
+            ) : (
+              <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-hidden'>
+                <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
+                  <div className='space-y-1'>
+                    <div className='text-sm font-medium'>
+                      {visibleModelCount} {t('model')}
+                      {visibleModelCount === 1 ? '' : 's'} {t('with conflicts')}
+                    </div>
+                    <div className='text-muted-foreground text-xs'>
+                      {visibleFieldCount} {t('field')}
+                      {visibleFieldCount === 1 ? '' : 's'} {t('showing •')}{' '}
+                      {totalSelectedFields} {t('selected')}
+                    </div>
+                  </div>
+                  <div className='flex w-full flex-col gap-2 sm:w-auto sm:flex-row'>
+                    <div className='relative flex-1'>
+                      <Search className='text-muted-foreground pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2' />
+                      <Input
+                        value={search}
+                        onChange={(event) => {
+                          setSearch(event.target.value)
+                          setPageIndex(0)
+                        }}
+                        placeholder={t('Search models or fields...')}
+                        className='pl-9'
+                        aria-label={t('Search conflicting models or fields')}
+                      />
+                    </div>
+                    <Button
+                      variant='ghost'
+                      size='sm'
+                      onClick={clearSelections}
+                      disabled={!hasSelection}
+                    >
+                      {t('Clear selection')}
+                    </Button>
+                  </div>
+                </div>
+
+                {showSearchEmptyState ? (
+                  <div className='text-muted-foreground flex flex-1 items-center justify-center rounded-md border border-dashed p-8 text-center text-sm'>
+                    {t('No conflicts match your search.')}
+                  </div>
+                ) : (
+                  <div className='flex min-h-0 flex-1 flex-col overflow-hidden rounded-md border'>
+                    <div className='flex-1 overflow-auto'>
+                      <div
+                        className={isMobile ? 'min-w-full' : 'min-w-[720px]'}
+                      >
+                        <Table>
+                          <TableHeader>
+                            {table.getHeaderGroups().map((headerGroup) => (
+                              <TableRow key={headerGroup.id}>
+                                {headerGroup.headers.map((header) => (
+                                  <TableHead key={header.id}>
+                                    {header.isPlaceholder
+                                      ? null
+                                      : flexRender(
+                                          header.column.columnDef.header,
+                                          header.getContext()
+                                        )}
+                                  </TableHead>
+                                ))}
+                              </TableRow>
+                            ))}
+                          </TableHeader>
+                          <TableBody>
+                            {paginatedRows.map((row) => (
+                              <TableRow
+                                key={row.id}
+                                data-state={row.getIsSelected() && 'selected'}
+                              >
+                                {row.getVisibleCells().map((cell) => (
+                                  <TableCell key={cell.id}>
+                                    {flexRender(
+                                      cell.column.columnDef.cell,
+                                      cell.getContext()
+                                    )}
+                                  </TableCell>
+                                ))}
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    </div>
+
+                    <div className='bg-muted/40 flex flex-col gap-2 border-t px-2 py-1.5 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-3 sm:px-3 sm:py-2'>
+                      <div className='text-muted-foreground text-xs'>
+                        {t('Showing')} {displayStart}-{displayEnd} {t('of')}{' '}
+                        {visibleFieldCount} {t('field')}
+                        {visibleFieldCount === 1 ? '' : 's'}
+                      </div>
+                      <div className='flex items-center justify-between gap-2 sm:flex-wrap sm:gap-3'>
+                        <div className='flex items-center gap-1.5 text-xs sm:gap-2'>
+                          <span className='hidden sm:inline'>
+                            {t('Rows per page')}
+                          </span>
+                          <Select
+                            value={String(pageSize)}
+                            onValueChange={(value) => {
+                              setPageSize(Number(value))
+                              setPageIndex(0)
+                            }}
+                          >
+                            <SelectTrigger className='h-8 w-[70px] text-xs sm:h-8 sm:w-[72px]'>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {[5, 10, 20, 50].map((size) => (
+                                <SelectItem key={size} value={String(size)}>
+                                  {size}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className='flex items-center gap-1'>
+                          <Button
+                            variant='outline'
+                            size='icon'
+                            className='h-7 w-7 sm:h-8 sm:w-8'
+                            onClick={() =>
+                              setPageIndex((prev) => Math.max(0, prev - 1))
+                            }
+                            disabled={pageIndex === 0}
+                            aria-label={t('Previous page')}
+                          >
+                            <ChevronLeft className='h-3.5 w-3.5 sm:h-4 sm:w-4' />
+                          </Button>
+                          <span className='text-xs font-medium'>
+                            {t('Page {{current}} of {{total}}', {
+                              current: currentPageDisplay,
+                              total: totalPagesDisplay,
+                            })}
+                          </span>
+                          <Button
+                            variant='outline'
+                            size='icon'
+                            className='h-7 w-7 sm:h-8 sm:w-8'
+                            onClick={() =>
+                              setPageIndex((prev) =>
+                                Math.min(totalPages - 1, prev + 1)
+                              )
+                            }
+                            disabled={
+                              pageIndex >= totalPages - 1 ||
+                              totalFilteredFields === 0
+                            }
+                            aria-label={t('Next page')}
+                          >
+                            <ChevronRight className='h-3.5 w-3.5 sm:h-4 sm:w-4' />
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          <DialogFooter className='flex-shrink-0'>
+            <div className='flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
+              <div className='text-muted-foreground flex flex-1 items-start gap-2 text-xs'>
+                <Info className='h-4 w-4 flex-shrink-0' />
+                <span>
+                  {t(
+                    'Only selected fields will be overwritten. You can re-run the sync wizard if new conflicts appear.'
+                  )}
+                </span>
+              </div>
+              <div className='flex flex-col gap-2 sm:flex-row sm:justify-end'>
+                <Button
+                  variant='outline'
+                  onClick={() => {
+                    setUpstreamConflicts([])
+                    onOpenChange(false)
+                  }}
+                >
+                  {t('Cancel')}
+                </Button>
+                <Button
+                  onClick={() => setReview(true)}
+                  disabled={isSubmitting || (!hasSelection && !missing.length)}
+                >
+                  {isSubmitting
+                    ? t('Applying...')
+                    : t('Review selected changes')}
+                </Button>
+              </div>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <ConfirmDialog
+        open={open && review}
+        onOpenChange={setReview}
+        title={t('Confirm Batch Update')}
+        desc={t('Affected models')}
+        handleConfirm={handleApplyOverwrite}
+        isLoading={isSubmitting}
+        confirmText={t('Apply selected changes')}
+      >
+        <div className='max-h-[50vh] overflow-auto text-sm break-all'>
+          {missing.length > 0 && (
+            <p>
+              {t('Add Models')} ({missing.length}) · {missing.join(', ')}
+            </p>
+          )}
+          {table.getSelectedRowModel().rows.map(({ id, original: r }) => (
+            <p key={id} className='border-b py-2'>
+              <strong>{r.modelName}</strong> · {t(r.fieldLabel)} ·{' '}
+              {formatValue(r.localValue)} → {formatValue(r.upstreamValue)}
+            </p>
+          ))}
+        </div>
+      </ConfirmDialog>
+    </>
   )
 }

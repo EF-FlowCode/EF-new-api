@@ -106,7 +106,7 @@ func TestPluginMappedModelKeepsPricingAndIdentityMySQL(t *testing.T) {
 			source, err := plugins.Source("alibaba")
 			require.NoError(t, err)
 			m := durableTestManager(t, "alibaba", source, 17)
-			require.NoError(t, m.BindProduction(t.Context(), 17, management.ProductionBindingRequest{Key: "alibaba", Version: "1.3.0", Factory: true, Enabled: true}))
+			require.NoError(t, m.BindProduction(t.Context(), 17, management.ProductionBindingRequest{Key: "alibaba", Version: "1.3.0", Enabled: true}))
 			var calls atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)

@@ -31,6 +31,7 @@ import {
   hasAnyCacheTokens,
   parseLogOther,
   isViolationFeeLog,
+  renderLogContent,
 } from '../../lib/format'
 import {
   inboundProtocol,
@@ -216,11 +217,12 @@ function buildDetailSegments(
           ].includes(entry.field)
         )
         .map((entry) => {
-          return formatPriceCompact(entry.price)
+          // 逐项带标签，区分缓存读取和各时长的缓存写入。
+          return `${t(entry.shortLabel)} ${formatPrice(entry.price)}`
         })
       if (cacheEntries.length > 0) {
         segments.push({
-          text: `${t('Cache')} ${formatPriceList(cacheEntries, false)}`,
+          text: cacheEntries.join(' · '),
           muted: true,
         })
       }
@@ -597,12 +599,13 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
 
         const modelInfo = formatModelName(log)
 
+        // eflow: 上游模型名与响应模型只给管理员看（普通用户的接口也不返回）。
         return (
           <div className='flex max-w-[220px] flex-col gap-0.5'>
             <ModelBadge
               modelName={modelInfo.name}
-              actualModel={modelInfo.actualModel}
-              responseModel={modelInfo.responseModel}
+              actualModel={isAdmin ? modelInfo.actualModel : undefined}
+              responseModel={isAdmin ? modelInfo.responseModel : undefined}
             />
           </div>
         )
@@ -952,7 +955,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
                 </span>
               ) : log.content ? (
                 <span className='text-muted-foreground truncate group-hover:underline'>
-                  {log.content}
+                  {renderLogContent(other, t) ?? log.content}
                 </span>
               ) : (
                 <span className='text-muted-foreground/40'>—</span>

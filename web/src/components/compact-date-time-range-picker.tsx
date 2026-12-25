@@ -41,9 +41,17 @@ export function CompactDateTimeRangePicker({
 
   const label = useMemo(() => {
     if (!start && !end) return t('Date Range')
-    const startText = start ? dayjs(start).format('YYYY-MM-DD HH:mm:ss') : '-'
-    const endText = end ? dayjs(end).format('YYYY-MM-DD HH:mm:ss') : '-'
-    return `${startText} ~ ${endText}`
+    // 按钮上只写能看懂范围的部分：整天只写日期，同年省略年份；精确到秒的值在弹层里
+    const wholeDays =
+      (!start || dayjs(start).format('HH:mm') === '00:00') &&
+      (!end || dayjs(end).format('HH:mm') === '23:59')
+    const thisYear = [start, end].every(
+      (date) => !date || dayjs(date).isSame(dayjs(), 'year')
+    )
+    const format = `${thisYear ? '' : 'YYYY-'}MM-DD${wholeDays ? '' : ' HH:mm'}`
+    const startText = start ? dayjs(start).format(format) : '…'
+    const endText = end ? dayjs(end).format(format) : '…'
+    return startText === endText ? startText : `${startText} ~ ${endText}`
   }, [end, start, t])
 
   const handleOpenChange = (nextOpen: boolean) => {

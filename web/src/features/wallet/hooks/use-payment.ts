@@ -10,6 +10,7 @@ import {
   isApiSuccess,
 } from '../api'
 import {
+  getPaymentErrorTranslation,
   isStripePayment,
   isWaffoPancakePayment,
   submitPaymentForm,
@@ -77,7 +78,11 @@ export function usePayment() {
             })
 
         if (!isApiSuccess(response)) {
-          toast.error(response.message || i18next.t('Payment request failed'))
+          toast.error(
+            getPaymentErrorTranslation(response) ||
+              response.message ||
+              i18next.t('Payment request failed')
+          )
           return false
         }
 

@@ -270,6 +270,10 @@ func handleTTSWebSocketResponse(c *gin.Context, requestURL string, volcRequest V
 			continue
 		case MsgTypeAudioOnlyServer:
 			if len(msg.Payload) > 0 {
+				// eflow: 首字按第一段非空音频记录（参照上游 b69778632）；原来不记首字。
+				if info.IsFirstResponsePending() {
+					info.SetFirstResponseTime()
+				}
 				if _, writeErr := c.Writer.Write(msg.Payload); writeErr != nil {
 					return nil, types.NewErrorWithStatusCode(
 						fmt.Errorf("failed to write audio data: %w", writeErr),

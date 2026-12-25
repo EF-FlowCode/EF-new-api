@@ -176,7 +176,7 @@ func (h *Handle) ValidateDescriptor(d Descriptor, base string) error {
 	// Credentialless content may come from any host; the executor still
 	// applies the host SSRF policy.
 	allowed := d.Credentialless || h.originAllowed(u, b)
-	if d.Credentialless && len(d.Headers) != 0 {
+	if d.Credentialless && !onlyByteRangeHeader(d.Headers) {
 		return errors.New("credentialless content cannot contain headers")
 	}
 	if !allowed {
@@ -207,6 +207,38 @@ func (h *Handle) ValidateDescriptor(d Descriptor, base string) error {
 
 // originAllowed reports whether a credentialed plugin request may address u:
 // the channel base origin, or a host the plugin declares in allowedHosts.
+// onlyByteRangeHeader (eflow): credentialless content (signed links on any
+// host) still carries no credentials; the only header allowed is a single
+// "Range: bytes=<start>-<end>" that the task content cache adds to fetch a
+// large artifact as parallel byte ranges.
+func onlyByteRangeHeader(headers map[string]string) bool {
+	if len(headers) == 0 {
+		return true
+	}
+	if len(headers) != 1 {
+		return false
+	}
+	for name, value := range headers {
+		if !strings.EqualFold(name, "Range") || !strings.HasPrefix(value, "bytes=") {
+			return false
+		}
+		bounds := strings.SplitN(strings.TrimPrefix(value, "bytes="), "-", 2)
+		if len(bounds) != 2 || bounds[0] == "" || !allDigits(bounds[0]) || (bounds[1] != "" && !allDigits(bounds[1])) {
+			return false
+		}
+	}
+	return true
+}
+
+func allDigits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
 func (h *Handle) originAllowed(u, base *url.URL) bool {
 	if strings.EqualFold(u.Host, base.Host) && u.Scheme == base.Scheme {
 		return true

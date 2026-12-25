@@ -1,39 +1,18 @@
-import { SlidersHorizontalIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
-import { useIsMobile } from '@/hooks/use-mobile'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/ui/popover'
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-  SheetTrigger,
-} from '@/components/ui/sheet'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
-import { PromptInputButton } from '@/components/ai-elements/prompt-input'
 import {
   getParameterControlValueText,
   normalizeParameterNumberValue,
   PLAYGROUND_PARAMETER_CONTROLS,
-  PLAYGROUND_PARAMETER_PANEL_SCROLL_CLASS,
   type PlaygroundParameterKey,
 } from '../../lib/parameters/playground-parameters'
 import type { ParameterEnabled, PlaygroundConfig } from '../../types'
 
-type PlaygroundParameterPanelProps = {
+export type PlaygroundParameterContentProps = {
   config: PlaygroundConfig
   disabled?: boolean
   onConfigChange: <K extends keyof PlaygroundConfig>(
@@ -47,12 +26,11 @@ type PlaygroundParameterPanelProps = {
   parameterEnabled: ParameterEnabled
 }
 
-type PlaygroundParameterContentProps = PlaygroundParameterPanelProps & {
-  compact?: boolean
-}
-
-function PlaygroundParameterContent({
-  compact = false,
+/**
+ * Parameter list with a switch per parameter; only enabled parameters are
+ * sent. Shown in the "Settings" panel (see playground-settings-panel.tsx).
+ */
+export function PlaygroundParameterContent({
   config,
   disabled,
   onConfigChange,
@@ -74,13 +52,7 @@ function PlaygroundParameterContent({
   }
 
   return (
-    <div
-      className={cn(
-        'grid gap-3',
-        PLAYGROUND_PARAMETER_PANEL_SCROLL_CLASS,
-        compact ? 'px-4 pb-4' : 'p-1'
-      )}
-    >
+    <div className='grid gap-3'>
       {PLAYGROUND_PARAMETER_CONTROLS.map((control) => {
         const enabled = parameterEnabled[control.key]
         const value = config[control.key]
@@ -168,79 +140,5 @@ function PlaygroundParameterContent({
         )
       })}
     </div>
-  )
-}
-
-export function PlaygroundParameterPanel(props: PlaygroundParameterPanelProps) {
-  const { t } = useTranslation()
-  const isMobile = useIsMobile()
-  const activeCount = PLAYGROUND_PARAMETER_CONTROLS.filter(
-    (control) => props.parameterEnabled[control.key]
-  ).length
-
-  const trigger = (
-    <PromptInputButton
-      aria-label={t('Parameters')}
-      className='text-muted-foreground hover:text-foreground hover:bg-muted/70 relative font-medium'
-      disabled={props.disabled}
-      variant='ghost'
-    >
-      <SlidersHorizontalIcon size={16} />
-      <span className='bg-primary text-primary-foreground absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-1 text-[9px] leading-none font-semibold'>
-        {activeCount}
-      </span>
-    </PromptInputButton>
-  )
-
-  if (isMobile) {
-    return (
-      <Sheet>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <SheetTrigger asChild>{trigger}</SheetTrigger>
-          </TooltipTrigger>
-          <TooltipContent>
-            <p>{t('Parameters')}</p>
-          </TooltipContent>
-        </Tooltip>
-        <SheetContent
-          className='max-h-[85vh] overflow-hidden rounded-t-xl'
-          side='bottom'
-        >
-          <SheetHeader>
-            <SheetTitle>{t('Parameter settings')}</SheetTitle>
-          </SheetHeader>
-          <PlaygroundParameterContent {...props} compact />
-        </SheetContent>
-      </Sheet>
-    )
-  }
-
-  return (
-    <Popover>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <PopoverTrigger asChild>{trigger}</PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent>
-          <p>{t('Parameters')}</p>
-        </TooltipContent>
-      </Tooltip>
-      <PopoverContent
-        align='start'
-        className='w-[22rem] max-w-[calc(100vw-2rem)] gap-3 p-3'
-        collisionPadding={8}
-        side='top'
-        sideOffset={8}
-      >
-        <div className='space-y-1 px-1'>
-          <div className='text-sm font-semibold'>{t('Parameter settings')}</div>
-          <div className='text-muted-foreground text-xs leading-4'>
-            {t('Only enabled parameters are sent with the request.')}
-          </div>
-        </div>
-        <PlaygroundParameterContent {...props} />
-      </PopoverContent>
-    </Popover>
   )
 }

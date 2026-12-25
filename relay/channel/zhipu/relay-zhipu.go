@@ -189,6 +189,10 @@ func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	c.Stream(func(w io.Writer) bool {
 		select {
 		case data := <-dataChan:
+			// eflow: 旧版智谱流的 data 行就是生成的文本，首个非空 data 即首字（参照上游 b69778632）；原来不记首字。
+			if data != "" && info.IsFirstResponsePending() {
+				info.SetFirstResponseTime()
+			}
 			response := streamResponseZhipu2OpenAI(data)
 			jsonResponse, err := json.Marshal(response)
 			if err != nil {

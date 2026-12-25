@@ -72,13 +72,23 @@ func (m *Manager) CreatePluginTask(ctx context.Context, task model.Task, version
 		return nil, err
 	}
 	var source string
-	if version.Factory {
-		source = m.factories[version.Key]
-	} else {
-		state, err := m.read(ctx)
+	state, err := m.read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if version.SourceHash != "" {
+		// eflow: production tasks name their source by hash; it comes from
+		// the source store (the task insert stores it if only held locally).
+		rows, err := m.loadSources(ctx, &state, []string{version.SourceHash}, true)
 		if err != nil {
 			return nil, err
 		}
+		source = rows[version.SourceHash].Source
+	} else if version.Factory {
+		if row, ok := m.builtinFor(version.Key); ok {
+			source = row.Source
+		}
+	} else {
 		for _, p := range state.Plugins {
 			if p.Key == version.Key && p.Version == version.Version {
 				source = p.Source
@@ -268,6 +278,24 @@ func (q *TaskQuery) Descriptor() host.Descriptor {
 }
 
 func (q *TaskQuery) OpenContent(ctx context.Context, executor host.Executor, artifactKey ...string) (*http.Response, error) {
+	open, err := q.ContentOpener(ctx, executor, artifactKey...)
+	if err != nil {
+		return nil, err
+	}
+	return open(ctx, "")
+}
+
+// ContentOpener (eflow) resolves the content request once and returns a
+// function that opens it, optionally with a Range header, so a large artifact
+// can be fetched as several byte ranges in parallel (task content cache).
+// buildContentRequest runs only once, e.g. hailuo's download-link lookup.
+func (q *TaskQuery) ContentOpener(ctx context.Context, executor host.Executor, artifactKey ...string) (func(context.Context, string) (*http.Response, error), error) {
+	return q.ContentOpenerWithURL(ctx, executor, nil, artifactKey...)
+}
+
+// ContentOpenerWithURL (eflow) is ContentOpener with an optional rewrite of
+// the resolved download URL, e.g. the channel's content_host setting.
+func (q *TaskQuery) ContentOpenerWithURL(ctx context.Context, executor host.Executor, rewrite func(string) string, artifactKey ...string) (func(context.Context, string) (*http.Response, error), error) {
 	if len(q.members) != 1 {
 		return nil, ErrTaskQueryHook
 	}
@@ -290,7 +318,20 @@ func (q *TaskQuery) OpenContent(ctx context.Context, executor host.Executor, art
 	if descriptor.Method != "GET" {
 		return nil, ErrTaskQueryHook
 	}
-	return executor.Open(ctx, q.handle, q.environment.BaseURL, descriptor, nil)
+	if rewrite != nil {
+		descriptor.URL = rewrite(descriptor.URL)
+	}
+	return func(ctx context.Context, byteRange string) (*http.Response, error) {
+		d := descriptor
+		if byteRange != "" {
+			d.Headers = make(map[string]string, len(descriptor.Headers)+1)
+			for k, v := range descriptor.Headers {
+				d.Headers[k] = v
+			}
+			d.Headers["Range"] = byteRange
+		}
+		return executor.Open(ctx, q.handle, q.environment.BaseURL, d, nil)
+	}, nil
 }
 
 // ValidateContent also protects locally stored artifacts, which require no HTTP.

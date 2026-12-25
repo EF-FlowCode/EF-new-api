@@ -1,15 +1,60 @@
-import { useState, useEffect } from 'react'
-import { Code, Table, Plus, Trash2 } from 'lucide-react'
+import {
+  useEffect,
+  useEffectEvent,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import { Code, ListPlus, Plus, Table, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { cn } from '@/lib/utils'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { ComboboxInput } from '@/components/ui/combobox-input'
 import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { JsonCodeEditor } from '@/components/json-code-editor'
+
+// eflow: 按上游 0cde9d94f / db536ec8b 升级：两列都是可搜索的模型候选（也能直接输入）、
+// 6 行起出现过滤框、重复的请求模型名拦下（向表单写入非法 JSON，保存时被映射校验挡住）、
+// draftRequest（从别处点进来时新开一行并聚焦）、onCommit（一次编辑结束时回调）。
+// 映射说明（请求流向）与防误配提示仍在调用方（drawers/sections/routing-sections.tsx）。
+
+type MappingField = 'from' | 'to'
+
+/**
+ * Asks the editor to open a mapping row for a model the caller already knows
+ * one side of. When a row for `from` exists its upstream field is focused;
+ * otherwise a draft row is appended and the empty side receives focus. Drafts
+ * are only written to the mapping once both names are filled in.
+ */
+export type ModelMappingDraftRequest = {
+  /** Request model name; empty when only the upstream name is known. */
+  from: string
+  /** Upstream model name; empty when only the request name is known. */
+  to: string
+  /** Field to focus; defaults to the empty side, or the upstream side of an existing row. */
+  focus?: MappingField
+  /** Changes re-trigger the request even for identical names. */
+  token: number
+}
 
 type ModelMappingEditorProps = {
   value: string
   onChange: (value: string) => void
   disabled?: boolean
+  sourceModelOptions?: string[]
+  targetModelOptions?: string[]
+  /** Shows the batch button; the caller owns the batch dialog. */
+  onBatchAdd?: () => void
+  /**
+   * Fires with the latest value once an edit settles: Enter, focus leaving the
+   * editor, or a row being deleted. Lets callers react per completed edit
+   * instead of per keystroke.
+   */
+  onCommit?: (value: string) => void
+  draftRequest?: ModelMappingDraftRequest | null
+  onDraftRequestHandled?: () => void
 }
 
 type MappingRow = {
@@ -18,91 +63,265 @@ type MappingRow = {
   to: string
 }
 
-export function ModelMappingEditor({
-  value,
-  onChange,
-  disabled = false,
-}: ModelMappingEditorProps) {
-  const { t } = useTranslation()
-  const [mode, setMode] = useState<'visual' | 'json'>('visual')
-  const [rows, setRows] = useState<MappingRow[]>([])
-  const [jsonValue, setJsonValue] = useState(value)
+const DUPLICATE_MAPPING_SENTINEL = '{ "duplicate_source_models": '
+/** Show the row filter once the table is long enough to need scanning. */
+const MAPPING_FILTER_THRESHOLD = 6
 
-  const parseJsonToRows = (json: string) => {
-    try {
-      if (!json.trim()) {
-        setRows([])
-        return
-      }
-      const parsed = JSON.parse(json)
-      const newRows: MappingRow[] = Object.entries(parsed).map(
-        ([from, to], index) => ({
-          id: `${Date.now()}-${index}`,
-          from,
-          to: String(to),
-        })
-      )
-      setRows(newRows)
-    } catch (_error) {
-      // Invalid JSON, keep current rows
+function getDuplicateSources(rows: MappingRow[]): string[] {
+  const seen = new Set<string>()
+  const duplicates = new Set<string>()
+
+  for (const row of rows) {
+    const source = row.from.trim()
+    if (!source) continue
+    if (seen.has(source)) {
+      duplicates.add(source)
+    } else {
+      seen.add(source)
     }
   }
 
-  // Parse JSON to rows when value changes externally
+  return [...duplicates]
+}
+
+export function ModelMappingEditor(props: ModelMappingEditorProps) {
+  const { t } = useTranslation()
+  const inputsId = useId()
+  const [mode, setMode] = useState<'visual' | 'json'>('visual')
+  const [rows, setRows] = useState<MappingRow[]>([])
+  const [jsonValue, setJsonValue] = useState(props.value)
+  const [jsonError, setJsonError] = useState<string | null>(null)
+  const [filter, setFilter] = useState('')
+  const nextRowIdRef = useRef(0)
+  const lastEmittedRef = useRef(props.value)
+  // The mapping value the rows currently reflect; null until the first parse.
+  const renderedValueRef = useRef<string | null>(null)
+  const pendingRowFocusRef = useRef<{
+    rowId: string
+    field: MappingField
+  } | null>(null)
+  const duplicateSources = useMemo(() => getDuplicateSources(rows), [rows])
+  const sourceOptions = useMemo(
+    () =>
+      (props.sourceModelOptions ?? []).map((model) => ({
+        value: model,
+        label: model,
+      })),
+    [props.sourceModelOptions]
+  )
+  const targetOptions = useMemo(
+    () =>
+      (props.targetModelOptions ?? []).map((model) => ({
+        value: model,
+        label: model,
+      })),
+    [props.targetModelOptions]
+  )
+
+  const createRowId = () => {
+    nextRowIdRef.current += 1
+    return `mapping-${nextRowIdRef.current}`
+  }
+
+  const rowInputId = (rowId: string, field: MappingField) =>
+    `${inputsId}-${rowId}-${field}`
+
+  const parseJsonToRows = (json: string): boolean => {
+    try {
+      if (!json.trim()) {
+        setRows((previousRows) =>
+          previousRows.filter((row) => !row.from.trim())
+        )
+        setJsonError(null)
+        return true
+      }
+      const parsed = JSON.parse(json)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setJsonError(t('Model mapping must be a valid JSON object'))
+        return false
+      }
+      const entries = Object.entries(parsed)
+      const invalidValue = entries.find(([, to]) => typeof to !== 'string')
+      if (invalidValue) {
+        setJsonError(t('Model mapping values must be strings'))
+        return false
+      }
+      setRows((previousRows) => {
+        const remainingRows = [...previousRows]
+        const mapped = entries.map(([from, to], index) => {
+          const toString = String(to)
+          const existingIndex = remainingRows.findIndex(
+            (row) => row.from === from || previousRows[index]?.id === row.id
+          )
+          if (existingIndex >= 0) {
+            const [existing] = remainingRows.splice(existingIndex, 1)
+            return {
+              id: existing.id,
+              from,
+              to: toString,
+            }
+          }
+          return {
+            id: createRowId(),
+            from,
+            to: toString,
+          }
+        })
+        // Rows without a request name are not serialized yet; keep them so a
+        // draft survives edits to other rows.
+        const mappedIds = new Set(mapped.map((row) => row.id))
+        const drafts = previousRows.filter(
+          (row) => !row.from.trim() && !mappedIds.has(row.id)
+        )
+        return [...mapped, ...drafts]
+      })
+      setJsonError(null)
+      return true
+    } catch {
+      setJsonError(t('Model mapping must be valid JSON format'))
+      return false
+    }
+  }
+
+  const syncExternalValue = useEffectEvent(() => {
+    // Our own edits come back through `value`: the rows already show them.
+    if (props.value === renderedValueRef.current) return
+    renderedValueRef.current = props.value
+    lastEmittedRef.current = props.value
+    setJsonValue(props.value)
+    parseJsonToRows(props.value)
+  })
+
+  const emit = (value: string) => {
+    renderedValueRef.current = value
+    lastEmittedRef.current = value
+    props.onChange(value)
+  }
+
+  const commit = () => {
+    props.onCommit?.(lastEmittedRef.current)
+  }
+
+  // Only replace the draft when the external value changes, not on language changes.
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setJsonValue(value)
-    parseJsonToRows(value)
-  }, [value])
+    syncExternalValue()
+  }, [props.value])
+
+  // A freshly added row exists one commit after the click, so focus it once
+  // its inputs are rendered.
+  const focusPendingRow = useEffectEvent(() => {
+    const pending = pendingRowFocusRef.current
+    if (!pending) return
+    const input = document.querySelector(
+      `[id="${rowInputId(pending.rowId, pending.field)}"]`
+    )
+    if (!(input instanceof HTMLInputElement)) return
+    pendingRowFocusRef.current = null
+    input.focus()
+  })
+
+  useEffect(() => {
+    focusPendingRow()
+  }, [rows])
+
+  const applyDraftRequest = useEffectEvent(() => {
+    const request = props.draftRequest
+    if (!request) return
+    const existing = request.from
+      ? rows.find((row) => row.from === request.from)
+      : undefined
+    if (existing) {
+      const input = document.querySelector(
+        `[id="${rowInputId(existing.id, request.focus ?? 'to')}"]`
+      )
+      if (input instanceof HTMLInputElement) {
+        input.focus()
+        input.scrollIntoView({ block: 'center' })
+      }
+    } else {
+      const rowId = createRowId()
+      pendingRowFocusRef.current = {
+        rowId,
+        field: request.focus ?? (request.from ? 'to' : 'from'),
+      }
+      setMode('visual')
+      setFilter('')
+      setRows((previous) => [
+        ...previous,
+        { id: rowId, from: request.from, to: request.to },
+      ])
+    }
+    props.onDraftRequestHandled?.()
+  })
+
+  // Callers raise draft requests while closing a dialog, whose focus return
+  // runs on the next frame; wait one frame so the editor keeps the focus.
+  useEffect(() => {
+    if (!props.draftRequest) return
+    const frame = window.requestAnimationFrame(() => applyDraftRequest())
+    return () => window.cancelAnimationFrame(frame)
+  }, [props.draftRequest])
 
   const convertRowsToJson = (updatedRows: MappingRow[]): string => {
-    if (updatedRows.length === 0) {
-      return ''
-    }
     const obj: Record<string, string> = {}
     updatedRows.forEach((row) => {
       if (row.from.trim()) {
         obj[row.from.trim()] = row.to.trim()
       }
     })
+    if (Object.keys(obj).length === 0) return ''
     return JSON.stringify(obj, null, 2)
+  }
+
+  const syncRows = (updatedRows: MappingRow[]) => {
+    setRows(updatedRows)
+    const duplicates = getDuplicateSources(updatedRows)
+    if (duplicates.length > 0) {
+      setJsonError(t('Duplicate source model mappings are not allowed'))
+      setJsonValue(DUPLICATE_MAPPING_SENTINEL)
+      if (lastEmittedRef.current !== DUPLICATE_MAPPING_SENTINEL) {
+        emit(DUPLICATE_MAPPING_SENTINEL)
+      }
+      return
+    }
+
+    const json = convertRowsToJson(updatedRows)
+    setJsonError(null)
+    setJsonValue(json)
+    if (json === lastEmittedRef.current) return
+    emit(json)
   }
 
   const handleAddRow = () => {
     const newRow: MappingRow = {
-      id: `${Date.now()}`,
+      id: createRowId(),
       from: '',
       to: '',
     }
-    const updatedRows = [...rows, newRow]
-    setRows(updatedRows)
+    pendingRowFocusRef.current = { rowId: newRow.id, field: 'from' }
+    setFilter('')
+    syncRows([...rows, newRow])
   }
 
   const handleDeleteRow = (id: string) => {
-    const updatedRows = rows.filter((row) => row.id !== id)
-    setRows(updatedRows)
-    const json = convertRowsToJson(updatedRows)
-    setJsonValue(json)
-    onChange(json)
+    syncRows(rows.filter((row) => row.id !== id))
+    commit()
   }
 
   const handleRowChange = (
     id: string,
-    field: 'from' | 'to',
+    field: MappingField,
     newValue: string
   ) => {
     const updatedRows = rows.map((row) =>
       row.id === id ? { ...row, [field]: newValue } : row
     )
-    setRows(updatedRows)
-    const json = convertRowsToJson(updatedRows)
-    setJsonValue(json)
-    onChange(json)
+    syncRows(updatedRows)
   }
 
   const handleJsonChange = (newJson: string) => {
     setJsonValue(newJson)
-    onChange(newJson)
+    emit(newJson)
     parseJsonToRows(newJson)
   }
 
@@ -113,102 +332,180 @@ export function ModelMappingEditor({
       2
     )
     setJsonValue(template)
-    onChange(template)
+    emit(template)
     parseJsonToRows(template)
+    commit()
   }
 
-  const toggleMode = () => {
-    if (mode === 'visual') {
-      // Switching to JSON mode: sync rows to JSON
-      const json = convertRowsToJson(rows)
-      setJsonValue(json)
-      onChange(json)
+  const handleModeChange = (nextMode: string) => {
+    if (nextMode !== 'visual' && nextMode !== 'json') return
+    if (nextMode === 'json') {
+      const duplicates = getDuplicateSources(rows)
+      if (duplicates.length === 0) {
+        setJsonValue(convertRowsToJson(rows))
+      }
       setMode('json')
-    } else {
-      // Switching to visual mode: sync JSON to rows
-      parseJsonToRows(jsonValue)
-      setMode('visual')
+      return
     }
+    parseJsonToRows(jsonValue)
+    setMode('visual')
+  }
+
+  const filterKeyword = filter.trim().toLowerCase()
+  const showFilter = rows.length >= MAPPING_FILTER_THRESHOLD
+  let visibleRows = rows
+  if (showFilter && filterKeyword) {
+    visibleRows = rows.filter(
+      (row) =>
+        row.from.toLowerCase().includes(filterKeyword) ||
+        row.to.toLowerCase().includes(filterKeyword)
+    )
   }
 
   return (
-    <div className='space-y-2'>
-      <div className='flex items-center justify-between'>
-        <div className='flex gap-2'>
-          <Button
-            type='button'
-            variant='outline'
-            size='sm'
-            onClick={toggleMode}
-            disabled={disabled}
-          >
-            {mode === 'visual' ? (
-              <>
-                <Code className='mr-2 h-4 w-4' />
-                {t('JSON Mode')}
-              </>
-            ) : (
-              <>
-                <Table className='mr-2 h-4 w-4' />
-                {t('Visual Mode')}
-              </>
+    <div
+      className='space-y-2'
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') commit()
+      }}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) commit()
+      }}
+    >
+      <Tabs value={mode} onValueChange={handleModeChange} className='space-y-2'>
+        <div className='flex flex-wrap items-center justify-between gap-3'>
+          <TabsList>
+            <TabsTrigger value='visual'>
+              <Table className='h-4 w-4' aria-hidden='true' />
+              {t('Visual')}
+            </TabsTrigger>
+            <TabsTrigger value='json'>
+              <Code className='h-4 w-4' aria-hidden='true' />
+              {t('JSON')}
+            </TabsTrigger>
+          </TabsList>
+          <div className='flex items-center gap-3'>
+            {props.onBatchAdd && (
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                onClick={props.onBatchAdd}
+                disabled={props.disabled || Boolean(jsonError)}
+              >
+                <ListPlus aria-hidden='true' />
+                {t('Batch Add')}
+              </Button>
             )}
-          </Button>
-          <Button
-            type='button'
-            variant='link'
-            size='sm'
-            className='h-auto p-0'
-            onClick={handleFillTemplate}
-            disabled={disabled}
-          >
-            {t('Fill Template')}
-          </Button>
+            <Button
+              type='button'
+              variant='link'
+              size='sm'
+              className='h-auto p-0'
+              onClick={handleFillTemplate}
+              disabled={props.disabled}
+            >
+              {t('Fill Template')}
+            </Button>
+          </div>
         </div>
-      </div>
 
-      {mode === 'visual' ? (
-        <div className='space-y-2'>
+        {jsonError && (
+          <Alert variant='destructive'>
+            <AlertDescription>{jsonError}</AlertDescription>
+          </Alert>
+        )}
+
+        {duplicateSources.length > 0 && (
+          <Alert>
+            <AlertDescription>
+              {t('Duplicate source model(s): {{models}}', {
+                models: duplicateSources.join(', '),
+              })}
+            </AlertDescription>
+          </Alert>
+        )}
+
+        <TabsContent value='visual' className='space-y-2'>
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'Users call the model on the left. The platform forwards the request to the upstream model on the right.'
+            )}
+          </p>
           {rows.length > 0 ? (
             <div className='space-y-2'>
+              {showFilter && (
+                <div className='space-y-1'>
+                  <Input
+                    aria-label={t('Filter mappings')}
+                    placeholder={t('Filter by model name')}
+                    value={filter}
+                    onChange={(event) => setFilter(event.target.value)}
+                  />
+                  {filterKeyword && (
+                    <p className='text-muted-foreground text-xs'>
+                      {t('Showing {{shown}} of {{total}} mappings', {
+                        shown: visibleRows.length,
+                        total: rows.length,
+                      })}
+                    </p>
+                  )}
+                </div>
+              )}
               <div className='grid grid-cols-[1fr_1fr_auto] gap-2 text-sm font-medium'>
-                <div>{t('Original Model')}</div>
-                <div>{t('Replacement Model')}</div>
-                <div className='w-10'></div>
+                <div>{t('Request Model Name')}</div>
+                <div>{t('Upstream Model Name')}</div>
+                <div className='w-10' />
               </div>
-              {rows.map((row) => (
+              {visibleRows.map((row) => (
                 <div
                   key={row.id}
                   className='grid grid-cols-[1fr_1fr_auto] gap-2'
                 >
-                  <Input
+                  <ComboboxInput
+                    id={rowInputId(row.id, 'from')}
+                    options={sourceOptions}
                     value={row.from}
-                    onChange={(e) =>
-                      handleRowChange(row.id, 'from', e.target.value)
+                    onValueChange={(value) =>
+                      handleRowChange(row.id, 'from', value)
                     }
                     placeholder='gpt-3.5-turbo'
-                    disabled={disabled}
+                    emptyText={t('No matching items')}
+                    allowCustomValue
+                    disabled={props.disabled}
+                    aria-label={t('Request Model Name')}
                   />
-                  <Input
+                  <ComboboxInput
+                    id={rowInputId(row.id, 'to')}
+                    options={targetOptions}
                     value={row.to}
-                    onChange={(e) =>
-                      handleRowChange(row.id, 'to', e.target.value)
+                    onValueChange={(value) =>
+                      handleRowChange(row.id, 'to', value)
                     }
                     placeholder='gpt-3.5-turbo-0125'
-                    disabled={disabled}
+                    emptyText={t('No matching items')}
+                    allowCustomValue
+                    disabled={props.disabled}
+                    aria-label={t('Upstream Model Name')}
                   />
                   <Button
                     type='button'
                     variant='ghost'
                     size='icon'
                     onClick={() => handleDeleteRow(row.id)}
-                    disabled={disabled}
+                    disabled={props.disabled}
                     className='h-10 w-10'
+                    aria-label={t('Delete mapping')}
                   >
-                    <Trash2 className='h-4 w-4' />
+                    <Trash2 className='h-4 w-4' aria-hidden='true' />
                   </Button>
                 </div>
               ))}
+              {visibleRows.length === 0 && (
+                <p className='text-muted-foreground py-3 text-center text-sm'>
+                  {t('No matching items')}
+                </p>
+              )}
             </div>
           ) : (
             <div className='text-muted-foreground flex h-24 items-center justify-center rounded-md border border-dashed text-sm'>
@@ -222,23 +519,30 @@ export function ModelMappingEditor({
             variant='outline'
             size='sm'
             onClick={handleAddRow}
-            disabled={disabled}
+            disabled={props.disabled}
             className='w-full'
           >
             <Plus className='mr-2 h-4 w-4' />
             {t('Add Mapping')}
           </Button>
-        </div>
-      ) : (
-        <Textarea
-          value={jsonValue}
-          onChange={(e) => handleJsonChange(e.target.value)}
-          placeholder={t('{"original-model": "replacement-model"}')}
-          disabled={disabled}
-          rows={8}
-          className={cn('font-mono text-sm')}
-        />
-      )}
+        </TabsContent>
+        <TabsContent value='json' className='space-y-2'>
+          <p className='text-muted-foreground text-sm'>
+            {t(
+              'JSON keys are request model names; values are upstream model names.'
+            )}
+          </p>
+          <JsonCodeEditor
+            value={jsonValue}
+            onChange={handleJsonChange}
+            placeholder='{"request-model": "upstream-model"}'
+            disabled={props.disabled}
+            className={jsonError ? 'border-destructive' : undefined}
+            aria-invalid={Boolean(jsonError)}
+            ariaLabel={t('Model Mapping')}
+          />
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }

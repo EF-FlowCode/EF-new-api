@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import {
@@ -9,7 +9,9 @@ import {
   usePromptInputAttachments,
   type PromptInputMessage,
 } from '@/components/ai-elements/prompt-input'
+import { InlineError } from '@/components/inline-error'
 import { MAX_ATTACHMENT_FILE_SIZE, MAX_ATTACHMENT_FILES } from '../../constants'
+import type { PlaygroundModelIssue } from '../../hooks/use-playground-options'
 import {
   ATTACHMENT_ACCEPT,
   AttachmentError,
@@ -19,12 +21,15 @@ import {
 import type {
   ModelOption,
   GroupOption,
+  Message,
   MessageAttachment,
   ParameterEnabled,
   PlaygroundConfig,
 } from '../../types'
 import { PlaygroundInputControls } from './playground-input-controls'
 import { PlaygroundInputTools } from './playground-input-tools'
+
+export type PlaygroundSuggestion = { text: string; id: number }
 
 interface PlaygroundInputProps {
   config: PlaygroundConfig
@@ -36,6 +41,11 @@ interface PlaygroundInputProps {
   modelValue: string
   onModelChange: (value: string) => void
   isModelLoading?: boolean
+  /** 不能发送的原因，显示在输入框里 */
+  modelIssue?: PlaygroundModelIssue | null
+  onRetryModels?: () => void
+  /** 点选的示例；id 变化时填入输入框 */
+  suggestion?: PlaygroundSuggestion | null
   groups: GroupOption[]
   groupValue: string
   onGroupChange: (value: string) => void
@@ -45,6 +55,8 @@ interface PlaygroundInputProps {
     value: PlaygroundConfig[K]
   ) => void
   onClearMessages?: () => void
+  // 窄屏（<768px）工具条最左侧的“会话”入口
+  onOpenSessions?: () => void
   onParameterEnabledChange: (
     key: keyof ParameterEnabled,
     value: boolean
@@ -52,6 +64,9 @@ interface PlaygroundInputProps {
   parameterEnabled: ParameterEnabled
   systemPrompt: string
   onSystemPromptChange: (value: string) => void
+  // 当前会话消息：输入卡底栏的上下文用量与裁剪
+  messages: Message[]
+  onTrimMessages: (messages: Message[]) => void
 }
 
 function PlaygroundInputAttachments() {
@@ -77,19 +92,35 @@ export function PlaygroundInput({
   modelValue,
   onModelChange,
   isModelLoading = false,
+  modelIssue,
+  onRetryModels,
+  suggestion,
   groups,
   groupValue,
   onGroupChange,
   hasMessages = false,
   onConfigChange,
   onClearMessages,
+  onOpenSessions,
   onParameterEnabledChange,
   parameterEnabled,
   systemPrompt,
   onSystemPromptChange,
+  messages,
+  onTrimMessages,
 }: PlaygroundInputProps) {
   const { t } = useTranslation()
   const [text, setText] = useState('')
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const [appliedSuggestion, setAppliedSuggestion] = useState(suggestion?.id)
+  if (suggestion && suggestion.id !== appliedSuggestion) {
+    setAppliedSuggestion(suggestion.id)
+    // 已经写了内容就接在后面，不覆盖
+    setText(text.trim() ? `${text}\n${suggestion.text}` : suggestion.text)
+  }
+  useEffect(() => {
+    if (suggestion) textareaRef.current?.focus()
+  }, [suggestion])
   const [isPreparingFiles, setIsPreparingFiles] = useState(false)
   const isBusy = disabled || isPreparingFiles
 
@@ -155,6 +186,7 @@ export function PlaygroundInput({
       >
         <PlaygroundInputAttachments />
         <PromptInputTextarea
+          ref={textareaRef}
           autoComplete='off'
           autoCorrect='off'
           autoCapitalize='off'
@@ -165,6 +197,22 @@ export function PlaygroundInput({
           placeholder={t('Ask anything')}
           value={text}
         />
+
+        {modelIssue === 'failed' && (
+          <InlineError
+            className='w-full px-5 pb-3'
+            message={t('Failed to load models')}
+            onRetry={onRetryModels}
+          />
+        )}
+        {modelIssue === 'empty' && (
+          <p
+            className='text-muted-foreground w-full px-5 pb-3 text-start text-sm'
+            role='status'
+          >
+            {t('This group has no models. Switch to another group to send.')}
+          </p>
+        )}
 
         <PromptInputFooter className='border-border/60 bg-muted/20 dark:bg-muted/10 border-t px-3 py-2.5 backdrop-blur'>
           <PlaygroundInputControls
@@ -184,10 +232,13 @@ export function PlaygroundInput({
                 config={config}
                 disabled={isBusy}
                 hasMessages={hasMessages}
+                messages={messages}
                 onConfigChange={onConfigChange}
                 onClearMessages={onClearMessages}
+                onOpenSessions={onOpenSessions}
                 onParameterEnabledChange={onParameterEnabledChange}
                 onSystemPromptChange={onSystemPromptChange}
+                onTrimMessages={onTrimMessages}
                 parameterEnabled={parameterEnabled}
                 systemPrompt={systemPrompt}
               />

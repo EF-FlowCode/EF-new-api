@@ -341,7 +341,18 @@ function BalanceCell({ channel }: { channel: Channel }) {
     tokenSuffix && value !== '-' ? `${value}${tokenSuffix}` : value
 
   const usedDisplay = withSuffix(formatQuotaValue(usedQuota))
-  const remainingDisplay = withSuffix(formatBalance(balance))
+  const sub = channel.type === 59
+  const multi = sub && channel.channel_info.is_multi_key
+  const failed = sub && channel.balance_state === 'failed'
+  const unlimited = sub && channel.balance_state === 'unlimited'
+  const remainingDisplay = multi
+    ? '—'
+    : unlimited
+      ? t('Unlimited')
+      : (failed ? '⚠ ' : '') +
+        (sub && !channel.balance_updated_time
+          ? '—'
+          : withSuffix(formatBalance(balance)))
 
   // Tag row: only show cumulative used quota
   if (isTagRow) {
@@ -356,9 +367,14 @@ function BalanceCell({ channel }: { channel: Channel }) {
   }
 
   // Regular channel row: show used and remaining with click to update
-  const variant = getBalanceVariant(balance)
+  const variant = failed
+    ? 'warning'
+    : unlimited || multi
+      ? 'neutral'
+      : getBalanceVariant(balance)
 
   const handleClickUpdate = async () => {
+    if (multi) return
     if (isUpdating) return
 
     setIsUpdating(true)
@@ -434,7 +450,20 @@ function BalanceCell({ channel }: { channel: Channel }) {
                 ? t('Click to view Codex usage')
                 : `${t('Remaining:')} ${remainingDisplay}`}
             </p>
-            {channel.type !== 57 && <p>{t('Click to update balance')}</p>}
+            {failed && <p>{t('Failed to update balance')}</p>}
+            {sub &&
+              !unlimited &&
+              !multi &&
+              channel.balance_updated_time > 0 && (
+                <p>
+                  {new Date(
+                    channel.balance_updated_time * 1000
+                  ).toLocaleString()}
+                </p>
+              )}
+            {channel.type !== 57 && !multi && (
+              <p>{t('Click to update balance')}</p>
+            )}
           </TooltipContent>
         </Tooltip>
       </div>
@@ -474,7 +503,8 @@ function BalanceCell({ channel }: { channel: Channel }) {
  * Generate channels columns configuration
  */
 export function useChannelsColumns(): ColumnDef<Channel>[] {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const language = i18n.resolvedLanguage || i18n.language
   return [
     // Checkbox column
     {
@@ -614,8 +644,8 @@ export function useChannelsColumns(): ColumnDef<Channel>[] {
                 <TooltipProvider delayDuration={200}>
                   <Tooltip>
                     <TooltipTrigger asChild>
-                      <span className='text-muted-foreground text-xs'>
-                        {truncateText(channel.remark, 40)}
+                      <span className='text-muted-foreground block max-w-56 truncate text-xs'>
+                        {channel.remark}
                       </span>
                     </TooltipTrigger>
                     <TooltipContent side='bottom' className='max-w-xs'>
@@ -1092,9 +1122,7 @@ export function useChannelsColumns(): ColumnDef<Channel>[] {
         const responseTime = row.getValue('response_time') as number
         const testTime = row.original.test_time
         const config = getResponseTimeConfig(responseTime)
-        const testTimeText = testTime
-          ? formatRelativeTime(testTime)
-          : t('Never')
+        const testTimeText = formatRelativeTime(testTime, t, language)
 
         return (
           <div className='flex flex-col items-start gap-1'>
@@ -1130,7 +1158,7 @@ export function useChannelsColumns(): ColumnDef<Channel>[] {
           return <span className='text-muted-foreground text-xs'>-</span>
         }
 
-        const timeText = formatRelativeTime(testTime)
+        const timeText = formatRelativeTime(testTime, t, language)
         const fullDate = formatTimestampToDate(testTime)
 
         // For valid timestamps, show tooltip with full date

@@ -28,7 +28,7 @@ func TestAllPluginLegacyAdoptionMySQL(t *testing.T) {
 			h, err := host.Compile(factories[key])
 			require.NoError(t, err)
 			require.NoError(t, s.DB().Create(&model.Channel{Id: channelType, Type: channelType}).Error)
-			require.NoError(t, m.BindProduction(t.Context(), channelType, ProductionBindingRequest{Key: key, Version: h.Identity().Version, Factory: true, Enabled: true}))
+			require.NoError(t, m.BindProduction(t.Context(), channelType, ProductionBindingRequest{Key: key, Version: h.Identity().Version, Enabled: true}))
 			legacy := queryTask(strconv.Itoa(channelType), h.Meta().Models[0])
 			legacy.ChannelId = channelType
 			legacy.Platform = constant.TaskPlatform(strconv.Itoa(channelType))

@@ -61,5 +61,19 @@ func TestInvoiceExportRequiresAdmin(t *testing.T) {
 			require.False(t, result.Success)
 			require.NotContains(t, response.Body.String(), "invoice-order")
 		}
+		// 无图片请求仅验证权限边界，不连接邮件服务。
+		delivery := httptest.NewRequest(http.MethodPost, "/api/ticket/admin/1/invoice/deliver", bytes.NewBufferString(`{"invoice_id":1,"images":[]}`))
+		delivery.Header.Set("Content-Type", "application/json")
+		delivery.Header.Set("New-Api-User", strconv.Itoa(user.Id))
+		delivery.AddCookie(login.Result().Cookies()[0])
+		recorder := httptest.NewRecorder()
+		r.ServeHTTP(recorder, delivery)
+		var result struct {
+			Success bool   `json:"success"`
+			Code    string `json:"code"`
+		}
+		require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &result))
+		require.False(t, result.Success)
+		require.Equal(t, role >= common.RoleAdminUser, result.Code == "INVALID_IMAGES")
 	}
 }

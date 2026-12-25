@@ -20,10 +20,7 @@ func GetEnforcementConfig(c *gin.Context) {
 func UpdateEnforcementConfig(c *gin.Context) {
 	var req operation_setting.EnforcementSetting
 	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"success": false,
-			"message": "无效的参数",
-		})
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid parameters"))
 		return
 	}
 	operation_setting.NormalizeEnforcementSetting(&req)
@@ -93,7 +90,7 @@ func GetEnforcementCounters(c *gin.Context) {
 func ResetEnforcementCounter(c *gin.Context) {
 	uid, err := strconv.Atoi(c.Param("id"))
 	if err != nil || uid <= 0 {
-		common.ApiErrorMsg(c, "无效的用户 ID")
+		common.ApiErrorT(c, "Invalid user ID")
 		return
 	}
 	if err := service.ManualResetEnforcementCounter(c.GetInt("id"), uid); err != nil {
@@ -109,7 +106,7 @@ func ResetEnforcementCounter(c *gin.Context) {
 func UnbanEnforcementUser(c *gin.Context) {
 	uid, err := strconv.Atoi(c.Param("id"))
 	if err != nil || uid <= 0 {
-		common.ApiErrorMsg(c, "无效的用户 ID")
+		common.ApiErrorT(c, "Invalid user ID")
 		return
 	}
 	if err := service.ManualUnbanEnforcement(c.GetInt("id"), uid); err != nil {

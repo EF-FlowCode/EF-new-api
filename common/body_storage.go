@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -14,7 +15,7 @@ import (
 type BodyStorage interface {
 	io.ReadSeeker
 	io.Closer
-	// Bytes 获取全部内容
+	// Bytes 获取全部内容。返回值只读：要改写请先复制，或把结果写进新的 BodyStorage。
 	Bytes() ([]byte, error)
 	// Size 获取数据大小
 	Size() int64
@@ -89,7 +90,8 @@ func (m *memoryStorage) Bytes() ([]byte, error) {
 	if atomic.LoadInt32(&m.closed) == 1 {
 		return nil, ErrStorageClosed
 	}
-	return m.data, nil
+	// 不留多余容量：一个调用方 append 时不会写到另一个调用方 append 的位置上。
+	return m.data[:len(m.data):len(m.data)], nil
 }
 
 func (m *memoryStorage) NewReader() (io.ReadCloser, error) {
@@ -336,27 +338,71 @@ func CreateBodyStorageFromReader(reader io.Reader, contentLength int64, maxBytes
 	return storage, nil
 }
 
+// replayableBodyReader is the body of one outbound request. It reads through a
+// cursor of its own, opened on the first Read: the shared storage cursor would
+// let a transport still writing an earlier attempt, or any GetBodyStorage seek,
+// move the position of this one. EOF and Close release only that cursor.
 type replayableBodyReader struct {
 	storage BodyStorage
+	mu      sync.Mutex
+	cursor  io.ReadCloser
+	ended   bool
+	closed  bool
 }
 
-func (r replayableBodyReader) Read(p []byte) (int, error) {
-	return r.storage.Read(p)
+func (r *replayableBodyReader) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return 0, http.ErrBodyReadAfterClose
+	}
+	if r.ended {
+		return 0, io.EOF
+	}
+	if r.cursor == nil {
+		cursor, err := r.storage.NewReader()
+		if err != nil {
+			return 0, err
+		}
+		r.cursor = cursor
+	}
+	n, err := r.cursor.Read(p)
+	if err == io.EOF {
+		r.ended = true
+		_ = r.cursor.Close()
+		r.cursor = nil
+	}
+	return n, err
 }
 
-func (r replayableBodyReader) Size() int64 {
+// Close releases this request's cursor. The storage stays open for GetBody
+// replays and is closed by its owner.
+func (r *replayableBodyReader) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closed = true
+	if r.cursor == nil {
+		return nil
+	}
+	err := r.cursor.Close()
+	r.cursor = nil
+	return err
+}
+
+func (r *replayableBodyReader) Size() int64 {
 	return r.storage.Size()
 }
 
-func (r replayableBodyReader) NewReader() (io.ReadCloser, error) {
+func (r *replayableBodyReader) NewReader() (io.ReadCloser, error) {
 	return r.storage.NewReader()
 }
 
-// NewReplayableBodyReader exposes replay metadata without exposing the
-// storage's lifecycle to net/http. The caller remains responsible for closing
-// the BodyStorage itself.
+// NewReplayableBodyReader returns a request body over storage with its own
+// cursor. Closing the body, as net/http does, releases only that cursor and
+// never closes the storage; the caller remains responsible for closing the
+// BodyStorage itself.
 func NewReplayableBodyReader(storage BodyStorage) ReplayableBody {
-	return replayableBodyReader{storage: storage}
+	return &replayableBodyReader{storage: storage}
 }
 
 // ReaderOnly wraps an io.Reader to hide io.Closer, preventing http.NewRequest

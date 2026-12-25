@@ -1,11 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
 import { getSystemOptions } from '../api'
 
-export function useSystemOptions() {
+// enabled=false 时不发请求（按上游 81c1fd20e：模型广场排序弹窗打开时才读取系统选项）。
+export function useSystemOptions(enabled = true) {
   return useQuery({
     queryKey: ['system-options'],
     queryFn: getSystemOptions,
     staleTime: 5 * 60 * 1000,
+    enabled,
   })
 }
 

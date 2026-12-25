@@ -162,7 +162,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		if !emit(events) {
 			sr.Stop(streamErr)
 		}
-	})
+	}, helper.WithFirstResponsePredicate(helper.HasOpenAIChatStreamOutput))
 	aborted := streamErr
 	if aborted == nil && info.StreamStatus != nil && info.StreamStatus.IsServerSideError() {
 		aborted = types.NewOpenAIError(fmt.Errorf("upstream chat stream ended: %s", info.StreamStatus.Summary()), types.ErrorCodeBadResponse, http.StatusBadGateway)

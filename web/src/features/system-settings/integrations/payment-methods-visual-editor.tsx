@@ -272,7 +272,7 @@ export function PaymentMethodsVisualEditor({
         <div className='rounded-md border'>
           {/* Desktop table view */}
           <div className='hidden md:block'>
-            <Table>
+            <Table pinActions>
               <TableHeader>
                 <TableRow>
                   <TableHead>{t('Name')}</TableHead>

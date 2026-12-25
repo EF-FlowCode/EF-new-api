@@ -1,13 +1,11 @@
 import { createFileRoute, redirect } from '@tanstack/react-router'
-import { GENERAL_DEFAULT_SECTION } from '@/features/system-settings/general/section-registry.tsx'
+import { legacySettingsRedirect } from '@/features/admin/registry'
 
-export const Route = createFileRoute(
-  '/_authenticated/system-settings/general/'
-)({
+export const Route = createFileRoute('/_authenticated/system-settings/general/')({
   beforeLoad: () => {
     throw redirect({
-      to: '/system-settings/general/$section',
-      params: { section: GENERAL_DEFAULT_SECTION },
+      ...legacySettingsRedirect('general', 'system-info', 'site', 'info'),
+      replace: true,
     })
   },
 })

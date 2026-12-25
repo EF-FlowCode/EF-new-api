@@ -9,7 +9,6 @@ package model
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"time"
 
 	"eflow.local/new-api/common"
@@ -38,11 +37,15 @@ const logExportBatchSize = 5000
 // 一个窗口的范围扫描和排序都很小。
 const logExportWindowSeconds = 3600
 
-// LogExportAllUsersNeedsRange 是不限用户导出缺少时间段时的提示。
-const LogExportAllUsersNeedsRange = "导出全部用户时请选择开始和结束时间"
+// LogExportAllUsersNeedsRange 是不限用户导出缺少时间段时的提示（控制台消息 key，英文原文）。
+const LogExportAllUsersNeedsRange = "Select a start and end time to export all users"
 
-// logExportColumns 是导出读取的全部列：明细表输出的标量列，加上补"已返还"标记
-// 和游标用到的 id / user_id。content、other 两个大文本列导出用不到，不读。
+// errLogExportFailed 是导出查询失败时给控制台的提示，详细错误只写服务器日志。
+var errLogExportFailed = common.NewMessage("Failed to export logs")
+
+// logExportColumns 是导出读取的全部列：明细表输出的标量列、补"已返还"标记和游标用到的
+// id / user_id，以及解析计费明细用的 other（billing_breakdown、缓存 token、倍率等，
+// 写出时只取白名单字段，见 controller/log_export.go）。content 大文本列导出用不到，不读。
 var logExportColumns = []string{
 	"logs.id",
 	"logs.user_id",
@@ -57,12 +60,14 @@ var logExportColumns = []string{
 	"logs.is_stream",
 	"logs.quota",
 	"logs.request_id",
+	"logs.upstream_request_id",
+	"logs.billing_anomaly",
+	"logs.other",
 }
 
-// logExportAdminColumns 是管理员导出额外读取的列：明细里多出用户与渠道。
+// logExportAdminColumns 是超级管理员导出额外读取的列：不限用户导出时明细多出用户名。
 var logExportAdminColumns = []string{
 	"logs.username",
-	"logs.channel_id",
 }
 
 // UserLogExportFilter 是导出的筛选条件，字段与 GetUserLogs 列表筛选一一对应。
@@ -77,7 +82,7 @@ type UserLogExportFilter struct {
 	RequestId         string
 	UpstreamRequestId string
 	// Admin 标记超级管理员导出：UserId 为 0 时导出全部用户，可按 ChannelId 筛渠道，
-	// 日志保留用户名与渠道 ID。用户自助导出必须为 false，此时 ChannelId 被忽略。
+	// 另外读出用户名（不限用户导出时用来区分行）。用户自助导出必须为 false，此时 ChannelId 被忽略。
 	Admin     bool
 	ChannelId int
 }
@@ -123,7 +128,7 @@ func logExportIndex(f UserLogExportFilter) (index string, windowed bool) {
 // 返回值标记是否触达行数上限被截断。各批首尾相接，合起来与一次性按同样排序取回的结果
 // 完全一致，没有匹配行时 handle 一次也不会被调用。
 //
-// handle 拿到的日志只填了 logExportColumns 里的列和"已返还"标记，ID 已改写成导出内的序号；
+// handle 拿到的日志只填了 logExportColumns 里的列和"已返还"标记；
 // 这批日志在 handle 返回后不再被引用。handle 返回的错误会原样返回并终止读取；
 // 查询失败（含超时）记系统日志并返回统一的"导出日志失败"。
 func ForEachUserLogExportBatch(f UserLogExportFilter, opts UserLogExportOptions, handle func(logs []*Log) error) (truncated bool, err error) {
@@ -133,7 +138,7 @@ func ForEachUserLogExportBatch(f UserLogExportFilter, opts UserLogExportOptions,
 	}
 	// 用户自助导出没有用户 ID 时直接拒绝，不能退化成导出全部用户。
 	if !f.Admin && f.UserId <= 0 {
-		return false, errors.New("导出日志失败")
+		return false, errLogExportFailed
 	}
 
 	// eflow: 给一个比 logQueryTimeout 长、但有界的超时，覆盖全部批次；ctx 取消会中断正在跑的查询。
@@ -145,7 +150,7 @@ func ForEachUserLogExportBatch(f UserLogExportFilter, opts UserLogExportOptions,
 	snapshot := LOG_DB.WithContext(ctx).Begin(&sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if snapshot.Error != nil {
 		common.SysError("failed to export user logs: " + snapshot.Error.Error())
-		return false, errors.New("导出日志失败")
+		return false, errLogExportFailed
 	}
 	defer snapshot.Rollback()
 
@@ -194,7 +199,7 @@ func ForEachUserLogExportBatch(f UserLogExportFilter, opts UserLogExportOptions,
 	var windowLo, windowHi int64
 	if windowed {
 		if f.StartTimestamp <= 0 || f.EndTimestamp < f.StartTimestamp {
-			return false, errors.New(LogExportAllUsersNeedsRange)
+			return false, common.NewMessage(LogExportAllUsersNeedsRange)
 		}
 		windowLo = f.StartTimestamp
 		windowHi = min(windowLo+windowSeconds-1, f.EndTimestamp)
@@ -218,14 +223,12 @@ func ForEachUserLogExportBatch(f UserLogExportFilter, opts UserLogExportOptions,
 			end := min(start+logExportRefundChunk, len(pending))
 			if err := enrichUsageRefundLogs(ctx, pending[start:end]); err != nil {
 				common.SysError("failed to mark refunded export logs: " + err.Error())
-				return errors.New("导出日志失败")
+				return errLogExportFailed
 			}
 		}
-		// 与 /self 一致：抹掉渠道名等管理员字段，仅保留用户可见信息；ID 改写成导出内的序号。
-		// 管理员导出保留渠道 ID 与用户名。
-		if !f.Admin {
-			formatUserLogs(pending, emitted)
-		}
+		// eflow: 不再按 /self 的规则投影 other：导出写出时只取白名单字段（用量、本站售价与倍率、
+		// 计费明细、会话指纹），用户自助导出与管理员导出输出完全相同，渠道、上游模型、
+		// admin_info 其余内容一律不写。
 		if err := handle(pending); err != nil {
 			return err
 		}
@@ -250,7 +253,7 @@ func ForEachUserLogExportBatch(f UserLogExportFilter, opts UserLogExportOptions,
 		batch := make([]*Log, 0, limit)
 		if err = query.Limit(limit).Find(&batch).Error; err != nil {
 			common.SysError("failed to export user logs: " + err.Error())
-			return false, errors.New("导出日志失败")
+			return false, errLogExportFailed
 		}
 		fetched := len(batch)
 		if read+fetched > opts.RowLimit {

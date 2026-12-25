@@ -1,489 +1,524 @@
-import { useState, useEffect, useCallback } from 'react'
-import { Bell, Loader2, Mail, Server, Webhook } from 'lucide-react'
+import { useId, useState } from 'react'
+import { Bell, Mail, Server, Webhook, type LucideIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
 import { getCurrencyLabel } from '@/lib/currency'
-import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
+import { parseQuotaFromDollars, quotaUnitsToEditableAmount } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
-import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
-import { Switch } from '@/components/ui/switch'
 import { PasswordInput } from '@/components/password-input'
 import { updateUserSettings } from '../../api'
-import {
-  DEFAULT_QUOTA_WARNING_THRESHOLD,
-  DEFAULT_TOKEN_QUOTA_WARNING_PERCENT,
-  NOTIFICATION_METHODS,
-} from '../../constants'
+import { NOTIFICATION_METHODS } from '../../constants'
 import { parseUserSettings } from '../../lib'
-import type { UserProfile, UserSettings, NotifyType } from '../../types'
+import {
+  changedSettings,
+  otherMethodsWithDetails,
+  readNotificationSettings,
+  settingsAfterSave,
+  validateNotificationSettings,
+  type NotificationErrors,
+  type NotificationSettings,
+} from '../../lib/notification-settings'
+import type { NotifyType, UserProfile, UserSettings } from '../../types'
+import { LanguagePreferencesCard } from '../language-preferences-card'
+import { SaveBar } from '../save-bar'
+import { SettingsSection } from '../settings-section'
+import { SwitchRow } from '../switch-row'
 
-const NOTIFICATION_ICONS: Record<string, typeof Mail> = {
+const NOTIFICATION_ICONS: Record<NotifyType, LucideIcon> = {
   email: Mail,
   webhook: Webhook,
   bark: Bell,
   gotify: Server,
 }
 
-// ============================================================================
-// Settings Tab Component
-// ============================================================================
-
-interface NotificationTabProps {
-  profile: UserProfile | null
-  onUpdate: () => void
+type NotificationTabProps = {
+  profile: UserProfile
+  onSettingsSaved: (settings: Partial<UserSettings>) => void
 }
 
-export function NotificationTab({ profile, onUpdate }: NotificationTabProps) {
+export function NotificationTab({
+  profile,
+  onSettingsSaved,
+}: NotificationTabProps) {
   const { t } = useTranslation()
-  const isAdmin = (profile?.role ?? 0) >= ROLE.ADMIN
-  const [loading, setLoading] = useState(false)
-  const [settings, setSettings] = useState<UserSettings>({
-    notify_type: 'email',
-    quota_warning_threshold: DEFAULT_QUOTA_WARNING_THRESHOLD,
-    notification_email: '',
-    webhook_url: '',
-    webhook_secret: '',
-    bark_url: '',
-    gotify_url: '',
-    gotify_token: '',
-    gotify_priority: 5,
-    accept_unset_model_ratio_model: false,
-    record_ip_log: false,
-    upstream_model_update_notify_enabled: false,
-    token_quota_warning_disabled: false,
-    token_quota_warning_percent: DEFAULT_TOKEN_QUOTA_WARNING_PERCENT,
-    token_quota_warning_amount: 0,
-  })
+  const isAdmin = profile.role >= ROLE.ADMIN
+  const [saving, setSaving] = useState(false)
+  const [showErrors, setShowErrors] = useState(false)
+  // eflow: 只记改过的字段。资料重新读取或切换语言时，已保存的值更新，未保存的改动不丢。
+  const [draft, setDraft] = useState<Partial<NotificationSettings>>({})
 
-  // Update form field helper
-  const updateField = useCallback(
-    <K extends keyof UserSettings>(field: K, value: UserSettings[K]) => {
-      setSettings((prev) => ({ ...prev, [field]: value }))
-    },
-    []
-  )
+  const saved = readNotificationSettings(profile.setting)
+  const settings: NotificationSettings = { ...saved, ...draft }
+  const dirty = Object.keys(changedSettings(saved, draft)).length > 0
+  const errors = showErrors ? validateNotificationSettings(settings) : {}
+  const clearsOtherMethods =
+    dirty && otherMethodsWithDetails(settings).length > 0
 
-  useEffect(() => {
-    if (profile?.setting) {
-      const parsed = parseUserSettings(profile.setting)
-      setSettings({
-        notify_type: parsed.notify_type || 'email',
-        quota_warning_threshold:
-          parsed.quota_warning_threshold ?? DEFAULT_QUOTA_WARNING_THRESHOLD,
-        notification_email: parsed.notification_email ?? '',
-        webhook_url: parsed.webhook_url ?? '',
-        webhook_secret: parsed.webhook_secret ?? '',
-        bark_url: parsed.bark_url ?? '',
-        gotify_url: parsed.gotify_url ?? '',
-        gotify_token: parsed.gotify_token ?? '',
-        gotify_priority: parsed.gotify_priority ?? 5,
-        accept_unset_model_ratio_model:
-          parsed.accept_unset_model_ratio_model || false,
-        record_ip_log: parsed.record_ip_log || false,
-        upstream_model_update_notify_enabled:
-          parsed.upstream_model_update_notify_enabled || false,
-        token_quota_warning_disabled:
-          parsed.token_quota_warning_disabled || false,
-        token_quota_warning_percent:
-          parsed.token_quota_warning_percent ??
-          DEFAULT_TOKEN_QUOTA_WARNING_PERCENT,
-        token_quota_warning_amount: parsed.token_quota_warning_amount ?? 0,
-      })
+  const update = (patch: Partial<NotificationSettings>) =>
+    setDraft((current) => ({ ...current, ...patch }))
+
+  const discard = () => {
+    setDraft({})
+    setShowErrors(false)
+  }
+
+  const save = async () => {
+    const invalid = Object.keys(validateNotificationSettings(settings))
+    if (invalid.length > 0) {
+      setShowErrors(true)
+      document.getElementById(invalid[0])?.focus()
+      return
     }
-  }, [profile])
 
-  const handleSave = async () => {
+    setSaving(true)
     try {
-      setLoading(true)
       const response = await updateUserSettings(settings)
-
-      if (response.success) {
-        toast.success(t('Settings updated successfully'))
-        // The API key list reads the warning settings from the auth store.
-        const { user, setUser } = useAuthStore.getState().auth
-        if (user) {
-          const current =
-            typeof user.setting === 'string'
-              ? parseUserSettings(user.setting)
-              : (user.setting ?? {})
-          setUser({ ...user, setting: { ...current, ...settings } })
-        }
-        onUpdate()
-      } else {
+      if (!response.success) {
         toast.error(response.message || t('Failed to update settings'))
+        return
       }
+      const next = settingsAfterSave(saved, settings)
+      // The API key list reads the warning settings from the auth store.
+      const { user, setUser } = useAuthStore.getState().auth
+      if (user) {
+        const current =
+          typeof user.setting === 'string'
+            ? parseUserSettings(user.setting)
+            : (user.setting ?? {})
+        setUser({ ...user, setting: { ...current, ...next } })
+      }
+      onSettingsSaved(next)
+      discard()
+      toast.success(t('Settings updated successfully'))
     } catch (_error) {
       toast.error(t('Failed to update settings'))
     } finally {
-      setLoading(false)
+      setSaving(false)
     }
   }
 
   return (
-    <div className='space-y-4 sm:space-y-6'>
-      {/* Notification Type */}
-      <div className='space-y-2.5'>
-        <Label>{t('Notification Method')}</Label>
-        <RadioGroup
-          value={settings.notify_type}
-          onValueChange={(value) =>
-            updateField('notify_type', value as NotifyType)
-          }
-          className='grid grid-cols-4 gap-1.5 sm:gap-3'
-        >
-          {NOTIFICATION_METHODS.map((method) => {
-            const Icon = NOTIFICATION_ICONS[method.value]
-            const isSelected = settings.notify_type === method.value
-            return (
-              <Label
-                key={method.value}
-                htmlFor={method.value}
-                className={`flex min-h-16 cursor-pointer flex-col items-center justify-center gap-1.5 rounded-lg border p-2 text-center transition-colors sm:min-h-20 sm:gap-2 sm:border-2 sm:p-3 ${
-                  isSelected
-                    ? 'border-primary bg-primary/5 text-primary'
-                    : 'border-muted hover:border-muted-foreground/25 hover:bg-muted/50'
-                }`}
-              >
-                <RadioGroupItem
-                  value={method.value}
-                  id={method.value}
-                  className='sr-only'
-                />
-                <Icon className='h-4 w-4 sm:h-5 sm:w-5' />
-                <span className='max-w-full truncate text-xs font-medium sm:text-sm'>
-                  {t(method.label)}
-                </span>
-              </Label>
-            )
-          })}
-        </RadioGroup>
-      </div>
-
-      {/* Warning Threshold */}
-      <div className='space-y-1.5'>
-        <Label htmlFor='threshold'>
-          {t('Balance Warning Threshold ({{currency}})', {
-            currency: getCurrencyLabel(),
-          })}
-        </Label>
-        <Input
-          id='threshold'
-          type='number'
-          min={0}
-          step={0.01}
-          className='h-9'
-          value={quotaUnitsToDollars(settings.quota_warning_threshold ?? 0)}
-          onChange={(e) =>
-            updateField(
-              'quota_warning_threshold',
-              Math.max(
-                0,
-                Math.round(parseQuotaFromDollars(Number(e.target.value) || 0))
-              )
-            )
-          }
-          placeholder={t('Enter threshold')}
-        />
-        <p className='text-muted-foreground text-xs'>
-          {t('Notify once when your balance falls below this amount')}
-        </p>
-      </div>
-
-      {/* eflow: API key quota warning (all limited keys) */}
-      <div className='space-y-3 rounded-lg border p-3 sm:p-4'>
-        <div className='flex items-start justify-between gap-3 sm:items-center'>
-          <div className='space-y-0.5'>
-            <Label htmlFor='tokenQuotaWarning'>
-              {t('API Key Quota Warning')}
-            </Label>
-            <p className='text-muted-foreground text-xs sm:text-sm'>
-              {t(
-                'Notify once when a limited API key falls below either line; topping the key back up re-arms the warning.'
-              )}
-            </p>
-          </div>
-          <Switch
-            id='tokenQuotaWarning'
-            className='shrink-0'
-            checked={!settings.token_quota_warning_disabled}
-            onCheckedChange={(checked) =>
-              updateField('token_quota_warning_disabled', !checked)
-            }
-          />
-        </div>
-        {!settings.token_quota_warning_disabled && (
-          <div className='grid gap-3 sm:grid-cols-2'>
-            <div className='space-y-1.5'>
-              <Label htmlFor='tokenQuotaWarningPercent'>
-                {t('Below percentage of key total (%)')}
-              </Label>
-              <Input
-                id='tokenQuotaWarningPercent'
-                type='number'
-                min={0}
-                max={100}
-                step={0.1}
-                className='h-9'
-                value={settings.token_quota_warning_percent}
-                onChange={(e) =>
-                  updateField(
-                    'token_quota_warning_percent',
-                    Number(e.target.value)
-                  )
-                }
-              />
-            </div>
-            <div className='space-y-1.5'>
-              <Label htmlFor='tokenQuotaWarningAmount'>
-                {t('Below amount ({{currency}})', {
-                  currency: getCurrencyLabel(),
-                })}
-              </Label>
-              <Input
-                id='tokenQuotaWarningAmount'
-                type='number'
-                min={0}
-                step={0.01}
-                className='h-9'
-                value={quotaUnitsToDollars(
-                  settings.token_quota_warning_amount ?? 0
-                )}
-                onChange={(e) =>
-                  updateField(
-                    'token_quota_warning_amount',
-                    Math.max(
-                      0,
-                      Math.round(
-                        parseQuotaFromDollars(Number(e.target.value) || 0)
-                      )
-                    )
-                  )
-                }
-              />
-            </div>
-            <p className='text-muted-foreground text-xs sm:col-span-2'>
-              {t('Set either value to 0 to turn that condition off.')}
-            </p>
-          </div>
-        )}
-      </div>
-
-      {/* Email Settings */}
-      {settings.notify_type === 'email' && (
-        <div className='space-y-1.5'>
-          <Label htmlFor='notifyEmail'>{t('Notification Email')}</Label>
-          <Input
-            id='notifyEmail'
-            type='email'
-            className='h-9'
-            value={settings.notification_email}
-            onChange={(e) => updateField('notification_email', e.target.value)}
-            placeholder={t('Leave empty to use account email')}
-          />
-        </div>
-      )}
-
-      {/* Webhook Settings */}
-      {settings.notify_type === 'webhook' && (
-        <>
-          <div className='space-y-1.5'>
-            <Label htmlFor='webhookUrl'>{t('Webhook URL')}</Label>
-            <Input
-              id='webhookUrl'
-              type='url'
-              className='h-9'
-              value={settings.webhook_url}
-              onChange={(e) => updateField('webhook_url', e.target.value)}
-              placeholder={t('https://example.com/webhook')}
-            />
-          </div>
-          <div className='space-y-1.5'>
-            <Label htmlFor='webhookSecret'>{t('Webhook Secret')}</Label>
-            <PasswordInput
-              id='webhookSecret'
-              value={settings.webhook_secret}
-              onChange={(e) => updateField('webhook_secret', e.target.value)}
-              placeholder={t('Enter secret key')}
-            />
-          </div>
-        </>
-      )}
-
-      {/* Bark Settings */}
-      {settings.notify_type === 'bark' && (
-        <div className='space-y-1.5'>
-          <Label htmlFor='barkUrl'>{t('Bark Push URL')}</Label>
-          <Input
-            id='barkUrl'
-            type='url'
-            className='h-9'
-            value={settings.bark_url}
-            onChange={(e) => updateField('bark_url', e.target.value)}
-            placeholder={t('https://api.day.app/yourkey/{{title}}/{{content}}')}
-          />
-          <p className='text-muted-foreground text-xs'>
-            {t('Template variables:')} {'{{title}}'}, {'{{content}}'}
-          </p>
-        </div>
-      )}
-
-      {/* Gotify Settings */}
-      {settings.notify_type === 'gotify' && (
-        <>
-          <div className='space-y-1.5'>
-            <Label htmlFor='gotifyUrl'>{t('Gotify Server URL')}</Label>
-            <Input
-              id='gotifyUrl'
-              type='url'
-              className='h-9'
-              value={settings.gotify_url}
-              onChange={(e) => updateField('gotify_url', e.target.value)}
-              placeholder={t('https://gotify.example.com')}
-            />
-            <p className='text-muted-foreground text-xs'>
-              {t('Enter the full URL of your Gotify server')}
-            </p>
-          </div>
-          <div className='space-y-1.5'>
-            <Label htmlFor='gotifyToken'>{t('Gotify Application Token')}</Label>
-            <PasswordInput
-              id='gotifyToken'
-              value={settings.gotify_token}
-              onChange={(e) => updateField('gotify_token', e.target.value)}
-              placeholder={t('Enter application token')}
-            />
-            <p className='text-muted-foreground text-xs'>
-              {t('Token obtained from your Gotify application')}
-            </p>
-          </div>
-          <div className='space-y-1.5'>
-            <Label htmlFor='gotifyPriority'>{t('Message Priority')}</Label>
-            <Input
-              id='gotifyPriority'
-              type='number'
-              className='h-9'
-              min='0'
-              max='10'
-              value={settings.gotify_priority}
-              onChange={(e) =>
-                updateField('gotify_priority', Number(e.target.value))
+    <>
+      <div className='grid gap-4 @5xl/content:grid-cols-2 @5xl/content:items-start'>
+        <fieldset disabled={saving} className='min-w-0 space-y-4'>
+          <SettingsSection
+            title={t('Notification Method')}
+            contentClassName='space-y-4'
+          >
+            <RadioGroup
+              value={settings.notify_type}
+              onValueChange={(value) =>
+                update({ notify_type: value as NotifyType })
               }
-              placeholder='5'
-            />
-            <p className='text-muted-foreground text-xs'>
-              {t(
-                'Priority level from 0 (lowest) to 10 (highest), default is 5'
-              )}
-            </p>
-          </div>
-          <div className='bg-muted/50 rounded-lg border p-3 sm:p-4'>
-            <h5 className='mb-1.5 text-sm font-medium sm:mb-2'>
-              {t('Setup Instructions')}
-            </h5>
-            <ol className='text-muted-foreground space-y-1 text-xs'>
-              <li>{t('1. Create an application in your Gotify server')}</li>
-              <li>{t('2. Copy the application token')}</li>
-              <li>{t('3. Enter your Gotify server URL and token above')}</li>
-            </ol>
-            <p className='text-muted-foreground mt-3 text-xs'>
-              {t('Learn more:')}{' '}
-              <a
-                href='https://gotify.net/'
-                target='_blank'
-                rel='noopener noreferrer'
-                className='text-primary hover:underline'
-              >
-                {t('Gotify Documentation')}
-              </a>
-            </p>
-          </div>
-        </>
-      )}
-
-      {/* Divider */}
-      <div className='border-t' />
-
-      {/* Preferences Section */}
-      <div className='space-y-3'>
-        <div>
-          <h4 className='text-sm font-medium'>{t('Preferences')}</h4>
-          <p className='text-muted-foreground mt-1 text-xs'>
-            {t('Configure your account behavior preferences')}
-          </p>
-        </div>
-
-        {/* Receive Upstream Model Update Notifications (admin only) */}
-        {isAdmin && (
-          <div className='flex items-start justify-between gap-3 rounded-lg border p-3 sm:items-center sm:p-4'>
-            <div className='space-y-0.5'>
-              <Label htmlFor='upstreamModelUpdateNotify'>
-                {t('Receive Upstream Model Update Notifications')}
-              </Label>
-              <p className='text-muted-foreground line-clamp-3 text-xs sm:line-clamp-none sm:text-sm'>
+              aria-label={t('Notification Method')}
+              className='grid grid-cols-[repeat(auto-fit,minmax(7rem,1fr))] gap-2'
+            >
+              {NOTIFICATION_METHODS.map((method) => {
+                const Icon = NOTIFICATION_ICONS[method.value]
+                return (
+                  <Label
+                    key={method.value}
+                    htmlFor={`notify-${method.value}`}
+                    className={cn(
+                      'has-focus-visible:ring-ring flex min-h-11 cursor-pointer items-center gap-2 rounded-md border px-3 py-2 transition-colors has-focus-visible:ring-2',
+                      settings.notify_type === method.value
+                        ? 'border-primary bg-primary/5'
+                        : 'hover:border-foreground/40'
+                    )}
+                  >
+                    <RadioGroupItem
+                      value={method.value}
+                      id={`notify-${method.value}`}
+                      className='sr-only'
+                    />
+                    <Icon className='size-4 shrink-0' aria-hidden='true' />
+                    <span className='min-w-0 break-words'>
+                      {t(method.label)}
+                    </span>
+                  </Label>
+                )
+              })}
+            </RadioGroup>
+            <MethodFields settings={settings} errors={errors} update={update} />
+            {clearsOtherMethods && (
+              <p role='status' className='text-destructive text-sm'>
                 {t(
-                  'Only available for admins. When enabled, you will receive a summary notification via your selected method when the scheduled model check detects upstream model changes or check failures.'
+                  'Only the selected method is kept. Saving clears the details entered for the others.'
                 )}
               </p>
+            )}
+          </SettingsSection>
+        </fieldset>
+
+        <fieldset disabled={saving} className='min-w-0 space-y-4'>
+          <SettingsSection
+            title={t('Quota alerts')}
+            contentClassName='space-y-4'
+          >
+            <Field
+              id='quota_warning_threshold'
+              label={t('Balance Warning Threshold ({{currency}})', {
+                currency: getCurrencyLabel(),
+              })}
+              hint={t('Notify once when your balance falls below this amount')}
+              error={errors.quota_warning_threshold}
+            >
+              {(control) => (
+                <NumberInput
+                  {...control}
+                  min={0}
+                  value={quotaUnitsToEditableAmount(
+                    settings.quota_warning_threshold
+                  )}
+                  onValueChange={(value) =>
+                    update({ quota_warning_threshold: toQuota(value) })
+                  }
+                />
+              )}
+            </Field>
+
+            <div className='space-y-3 border-t pt-1'>
+              <SwitchRow
+                id='token_quota_warning'
+                title={t('API Key Quota Warning')}
+                description={t(
+                  'Notify once when a limited API key falls below either line; topping the key back up re-arms the warning.'
+                )}
+                checked={!settings.token_quota_warning_disabled}
+                onCheckedChange={(checked) =>
+                  update({ token_quota_warning_disabled: !checked })
+                }
+              />
+              {!settings.token_quota_warning_disabled && (
+                <div className='space-y-2'>
+                  <div className='grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] items-end gap-3'>
+                    <Field
+                      id='token_quota_warning_percent'
+                      label={t('Below percentage of key total (%)')}
+                      error={errors.token_quota_warning_percent}
+                    >
+                      {(control) => (
+                        <NumberInput
+                          {...control}
+                          min={0}
+                          max={100}
+                          value={settings.token_quota_warning_percent}
+                          onValueChange={(value) =>
+                            update({ token_quota_warning_percent: value })
+                          }
+                        />
+                      )}
+                    </Field>
+                    <Field
+                      id='token_quota_warning_amount'
+                      label={t('Below amount ({{currency}})', {
+                        currency: getCurrencyLabel(),
+                      })}
+                    >
+                      {(control) => (
+                        <NumberInput
+                          {...control}
+                          min={0}
+                          value={quotaUnitsToEditableAmount(
+                            settings.token_quota_warning_amount
+                          )}
+                          onValueChange={(value) =>
+                            update({
+                              token_quota_warning_amount: toQuota(value),
+                            })
+                          }
+                        />
+                      )}
+                    </Field>
+                  </div>
+                  <p className='text-muted-foreground text-xs'>
+                    {t('Set either value to 0 to turn that condition off.')}
+                  </p>
+                </div>
+              )}
             </div>
-            <Switch
-              id='upstreamModelUpdateNotify'
-              className='shrink-0'
-              checked={settings.upstream_model_update_notify_enabled}
+          </SettingsSection>
+        </fieldset>
+
+        <fieldset disabled={saving} className='min-w-0'>
+          <SettingsSection
+            title={t('Preferences')}
+            contentClassName='divide-y py-1 sm:py-2'
+          >
+            {isAdmin && (
+              <SwitchRow
+                id='upstream_model_update_notify_enabled'
+                title={t('Receive Upstream Model Update Notifications')}
+                description={t(
+                  'Only available for admins. When enabled, you will receive a summary notification via your selected method when the scheduled model check detects upstream model changes or check failures.'
+                )}
+                checked={settings.upstream_model_update_notify_enabled}
+                onCheckedChange={(checked) =>
+                  update({ upstream_model_update_notify_enabled: checked })
+                }
+              />
+            )}
+            <SwitchRow
+              id='accept_unset_model_ratio_model'
+              title={t('Accept Unpriced Models')}
+              description={t('Allow using models without price configuration')}
+              checked={settings.accept_unset_model_ratio_model}
               onCheckedChange={(checked) =>
-                updateField('upstream_model_update_notify_enabled', checked)
+                update({ accept_unset_model_ratio_model: checked })
               }
             />
-          </div>
-        )}
+            <SwitchRow
+              id='record_ip_log'
+              title={t('Record IP Address')}
+              description={t('Log IP address for usage and error logs')}
+              checked={settings.record_ip_log}
+              onCheckedChange={(checked) => update({ record_ip_log: checked })}
+            />
+          </SettingsSection>
+        </fieldset>
 
-        {/* Accept Unset Model Price */}
-        <div className='flex items-start justify-between gap-3 rounded-lg border p-3 sm:items-center sm:p-4'>
-          <div className='space-y-0.5'>
-            <Label htmlFor='acceptUnsetPrice'>
-              {t('Accept Unpriced Models')}
-            </Label>
-            <p className='text-muted-foreground text-xs sm:text-sm'>
-              {t('Allow using models without price configuration')}
-            </p>
-          </div>
-          <Switch
-            id='acceptUnsetPrice'
-            className='shrink-0'
-            checked={settings.accept_unset_model_ratio_model}
-            onCheckedChange={(checked) =>
-              updateField('accept_unset_model_ratio_model', checked)
+        <LanguagePreferencesCard
+          profile={profile}
+          onSaved={(language) => onSettingsSaved({ language })}
+        />
+      </div>
+
+      <SaveBar
+        dirty={dirty}
+        saving={saving}
+        onSave={() => void save()}
+        onDiscard={discard}
+      />
+    </>
+  )
+}
+
+function toQuota(amount: number): number {
+  return Math.max(0, Math.round(parseQuotaFromDollars(amount)))
+}
+
+function MethodFields(props: {
+  settings: NotificationSettings
+  errors: NotificationErrors
+  update: (patch: Partial<NotificationSettings>) => void
+}) {
+  const { t } = useTranslation()
+  const { settings, errors, update } = props
+
+  if (settings.notify_type === 'email') {
+    return (
+      <Field id='notification_email' label={t('Notification Email')}>
+        {(control) => (
+          <Input
+            {...control}
+            type='email'
+            value={settings.notification_email}
+            onChange={(e) => update({ notification_email: e.target.value })}
+            placeholder={t('Leave empty to use account email')}
+          />
+        )}
+      </Field>
+    )
+  }
+
+  if (settings.notify_type === 'webhook') {
+    return (
+      <>
+        <Field
+          id='webhook_url'
+          label={t('Webhook URL')}
+          error={errors.webhook_url}
+        >
+          {(control) => (
+            <Input
+              {...control}
+              type='url'
+              value={settings.webhook_url}
+              onChange={(e) => update({ webhook_url: e.target.value })}
+              placeholder={t('https://example.com/webhook')}
+            />
+          )}
+        </Field>
+        <Field
+          id='webhook_secret'
+          label={t('Webhook Secret')}
+          hint={t('Leave empty to keep unchanged')}
+        >
+          {(control) => (
+            <PasswordInput
+              {...control}
+              autoComplete='off'
+              value={settings.webhook_secret}
+              onChange={(e) => update({ webhook_secret: e.target.value })}
+              placeholder={t('Enter secret key')}
+            />
+          )}
+        </Field>
+      </>
+    )
+  }
+
+  if (settings.notify_type === 'bark') {
+    return (
+      <Field
+        id='bark_url'
+        label={t('Bark Push URL')}
+        hint={
+          <>
+            {t('Template variables:')} {'{{title}}'}, {'{{content}}'}
+          </>
+        }
+        error={errors.bark_url}
+      >
+        {(control) => (
+          <Input
+            {...control}
+            type='url'
+            value={settings.bark_url}
+            onChange={(e) => update({ bark_url: e.target.value })}
+            placeholder={t('https://api.day.app/yourkey/{{title}}/{{content}}')}
+          />
+        )}
+      </Field>
+    )
+  }
+
+  return (
+    <>
+      <Field
+        id='gotify_url'
+        label={t('Gotify Server URL')}
+        hint={t('Enter the full URL of your Gotify server')}
+        error={errors.gotify_url}
+      >
+        {(control) => (
+          <Input
+            {...control}
+            type='url'
+            value={settings.gotify_url}
+            onChange={(e) => update({ gotify_url: e.target.value })}
+            placeholder={t('https://gotify.example.com')}
+          />
+        )}
+      </Field>
+      <Field
+        id='gotify_token'
+        label={t('Gotify Application Token')}
+        hint={
+          <>
+            {t('Token obtained from your Gotify application')}{' '}
+            <a
+              href='https://gotify.net/'
+              target='_blank'
+              rel='noopener noreferrer'
+              className='text-primary hover:underline'
+            >
+              {t('Gotify Documentation')}
+            </a>
+          </>
+        }
+        error={errors.gotify_token}
+      >
+        {(control) => (
+          <PasswordInput
+            {...control}
+            autoComplete='off'
+            value={settings.gotify_token}
+            onChange={(e) => update({ gotify_token: e.target.value })}
+            placeholder={t('Enter application token')}
+          />
+        )}
+      </Field>
+      <Field
+        id='gotify_priority'
+        label={t('Message Priority')}
+        hint={t('Priority level from 0 (lowest) to 10 (highest), default is 5')}
+      >
+        {(control) => (
+          <NumberInput
+            {...control}
+            min={0}
+            max={10}
+            value={settings.gotify_priority}
+            onValueChange={(value) =>
+              update({ gotify_priority: Math.trunc(value) })
             }
           />
-        </div>
+        )}
+      </Field>
+    </>
+  )
+}
 
-        {/* Record IP Log */}
-        <div className='flex items-start justify-between gap-3 rounded-lg border p-3 sm:items-center sm:p-4'>
-          <div className='space-y-0.5'>
-            <Label htmlFor='recordIp'>{t('Record IP Address')}</Label>
-            <p className='text-muted-foreground text-xs sm:text-sm'>
-              {t('Log IP address for usage and error logs')}
-            </p>
-          </div>
-          <Switch
-            id='recordIp'
-            className='shrink-0'
-            checked={settings.record_ip_log}
-            onCheckedChange={(checked) => updateField('record_ip_log', checked)}
-          />
-        </div>
-      </div>
+type FieldControl = {
+  id: string
+  'aria-invalid': boolean
+  'aria-describedby': string
+}
 
-      {/* Save Button */}
-      <div className='flex justify-end'>
-        <Button onClick={handleSave} disabled={loading}>
-          {loading && <Loader2 className='mr-2 h-4 w-4 animate-spin' />}
-          {loading ? t('Saving...') : t('Save Settings')}
-        </Button>
+function Field(props: {
+  id: string
+  label: string
+  hint?: React.ReactNode
+  /** 文案 key */
+  error?: string
+  children: (control: FieldControl) => React.ReactNode
+}) {
+  const { t } = useTranslation()
+  const describedBy = useId()
+  return (
+    <div className='min-w-0 space-y-1.5'>
+      <Label htmlFor={props.id} className='leading-5'>
+        {props.label}
+      </Label>
+      {props.children({
+        id: props.id,
+        'aria-invalid': !!props.error,
+        'aria-describedby': describedBy,
+      })}
+      <div id={describedBy} className='space-y-1 text-xs empty:hidden'>
+        {props.error && (
+          <p role='alert' className='text-destructive'>
+            {t(props.error)}
+          </p>
+        )}
+        {props.hint != null && (
+          <p className='text-muted-foreground'>{props.hint}</p>
+        )}
       </div>
     </div>
+  )
+}
+
+/** 输入过程中保留原文（可以清空、可以打小数点），失焦后显示实际生效的值。 */
+function NumberInput({
+  value,
+  onValueChange,
+  ...props
+}: FieldControl & {
+  value: number
+  min?: number
+  max?: number
+  onValueChange: (value: number) => void
+}) {
+  const [text, setText] = useState<string | null>(null)
+  return (
+    <Input
+      {...props}
+      type='number'
+      inputMode='decimal'
+      step='any'
+      value={text ?? String(value)}
+      onChange={(e) => {
+        setText(e.target.value)
+        onValueChange(Number(e.target.value) || 0)
+      }}
+      onBlur={() => setText(null)}
+    />
   )
 }

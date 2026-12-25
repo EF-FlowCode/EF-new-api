@@ -1,13 +1,23 @@
 package perfmetrics
 
-import "sync/atomic"
+import "sync"
 
 type Store interface {
 	Record(sample Sample)
 	Query(params QueryParams) (QueryResult, error)
 }
 
+type outcomeRates struct {
+	CompleteRate     *float64 `json:"complete_rate"`
+	InterruptionRate *float64 `json:"interruption_rate"`
+	ClientCancelRate *float64 `json:"client_cancel_rate"`
+}
+
 type Sample struct {
+	Interrupted  bool
+	Cancelled    bool
+	Failed       bool
+	CancelOnly   bool
 	Model        string
 	Group        string
 	LatencyMs    int64
@@ -25,6 +35,7 @@ type QueryParams struct {
 }
 
 type BucketPoint struct {
+	outcomeRates
 	Ts           int64   `json:"ts"`
 	AvgTtftMs    int64   `json:"avg_ttft_ms"`
 	AvgLatencyMs int64   `json:"avg_latency_ms"`
@@ -33,6 +44,7 @@ type BucketPoint struct {
 }
 
 type GroupResult struct {
+	outcomeRates
 	Group        string        `json:"group"`
 	AvgTtftMs    int64         `json:"avg_ttft_ms"`
 	AvgLatencyMs int64         `json:"avg_latency_ms"`
@@ -48,6 +60,7 @@ type QueryResult struct {
 }
 
 type ModelSummary struct {
+	outcomeRates
 	ModelName    string  `json:"model_name"`
 	AvgLatencyMs int64   `json:"avg_latency_ms"`
 	SuccessRate  float64 `json:"success_rate"`
@@ -69,87 +82,87 @@ type bucketKey struct {
 }
 
 type counters struct {
-	requestCount   int64
-	successCount   int64
-	totalLatencyMs int64
-	ttftSumMs      int64
-	ttftCount      int64
-	outputTokens   int64
-	generationMs   int64
+	outcomeCount     int64
+	completeCount    int64
+	interruptedCount int64
+	cancelledCount   int64
+	requestCount     int64
+	successCount     int64
+	totalLatencyMs   int64
+	ttftSumMs        int64
+	ttftCount        int64
+	outputTokens     int64
+	generationMs     int64
 }
 
+// 同一条请求的分母与分类必须一并读取、落库和恢复。
 type atomicBucket struct {
-	requestCount   atomic.Int64
-	successCount   atomic.Int64
-	totalLatencyMs atomic.Int64
-	ttftSumMs      atomic.Int64
-	ttftCount      atomic.Int64
-	outputTokens   atomic.Int64
-	generationMs   atomic.Int64
+	mu    sync.Mutex
+	value counters
 }
 
 func (b *atomicBucket) add(sample Sample) {
-	b.requestCount.Add(1)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	c := &b.value
+	c.outcomeCount++
+	switch {
+	case sample.Cancelled:
+		c.cancelledCount++
+	case sample.Interrupted:
+		c.interruptedCount++
+	case sample.Success && !sample.Failed:
+		c.completeCount++
+	}
+	if sample.CancelOnly {
+		return
+	}
+	c.requestCount++
 	if sample.Success {
-		b.successCount.Add(1)
+		c.successCount++
 	}
 	if sample.LatencyMs > 0 {
-		b.totalLatencyMs.Add(sample.LatencyMs)
+		c.totalLatencyMs += sample.LatencyMs
 	}
 	if sample.HasTtft && sample.TtftMs >= 0 {
-		b.ttftSumMs.Add(sample.TtftMs)
-		b.ttftCount.Add(1)
+		c.ttftCount++
+		c.ttftSumMs += sample.TtftMs
 	}
 	if sample.OutputTokens > 0 && sample.GenerationMs > 0 {
-		b.outputTokens.Add(sample.OutputTokens)
-		b.generationMs.Add(sample.GenerationMs)
+		c.outputTokens += sample.OutputTokens
+		c.generationMs += sample.GenerationMs
 	}
 }
-
 func (b *atomicBucket) snapshot() counters {
-	return counters{
-		requestCount:   b.requestCount.Load(),
-		successCount:   b.successCount.Load(),
-		totalLatencyMs: b.totalLatencyMs.Load(),
-		ttftSumMs:      b.ttftSumMs.Load(),
-		ttftCount:      b.ttftCount.Load(),
-		outputTokens:   b.outputTokens.Load(),
-		generationMs:   b.generationMs.Load(),
-	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.value
 }
 
 func (b *atomicBucket) drain() counters {
-	return counters{
-		requestCount:   b.requestCount.Swap(0),
-		successCount:   b.successCount.Swap(0),
-		totalLatencyMs: b.totalLatencyMs.Swap(0),
-		ttftSumMs:      b.ttftSumMs.Swap(0),
-		ttftCount:      b.ttftCount.Swap(0),
-		outputTokens:   b.outputTokens.Swap(0),
-		generationMs:   b.generationMs.Swap(0),
-	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	v := b.value
+	b.value = counters{}
+	return v
 }
 
 func (b *atomicBucket) addCounters(c counters) {
-	if c.requestCount != 0 {
-		b.requestCount.Add(c.requestCount)
-	}
-	if c.successCount != 0 {
-		b.successCount.Add(c.successCount)
-	}
-	if c.totalLatencyMs != 0 {
-		b.totalLatencyMs.Add(c.totalLatencyMs)
-	}
-	if c.ttftSumMs != 0 {
-		b.ttftSumMs.Add(c.ttftSumMs)
-	}
-	if c.ttftCount != 0 {
-		b.ttftCount.Add(c.ttftCount)
-	}
-	if c.outputTokens != 0 {
-		b.outputTokens.Add(c.outputTokens)
-	}
-	if c.generationMs != 0 {
-		b.generationMs.Add(c.generationMs)
-	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.value.merge(c)
+}
+
+func (c *counters) merge(v counters) {
+	c.requestCount += v.requestCount
+	c.successCount += v.successCount
+	c.outcomeCount += v.outcomeCount
+	c.completeCount += v.completeCount
+	c.interruptedCount += v.interruptedCount
+	c.cancelledCount += v.cancelledCount
+	c.totalLatencyMs += v.totalLatencyMs
+	c.ttftSumMs += v.ttftSumMs
+	c.ttftCount += v.ttftCount
+	c.outputTokens += v.outputTokens
+	c.generationMs += v.generationMs
 }

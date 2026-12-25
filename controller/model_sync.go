@@ -9,15 +9,18 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"eflow.local/new-api/common"
+	"eflow.local/new-api/constant"
 	"eflow.local/new-api/model"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // 上游地址
@@ -29,7 +32,11 @@ const (
 func normalizeLocale(locale string) (string, bool) {
 	l := strings.ToLower(strings.TrimSpace(locale))
 	switch l {
-	case "en", "zh-CN", "zh-TW", "ja":
+	case "zh", "zh-cn":
+		return "zh-CN", true
+	case "zh-tw":
+		return "zh-TW", true
+	case "en", "ja":
 		return l, true
 	default:
 		return "", false
@@ -38,6 +45,11 @@ func normalizeLocale(locale string) (string, bool) {
 
 func getUpstreamBase() string {
 	return common.GetEnvOrDefaultString("SYNC_UPSTREAM_BASE", "https://basellm.github.io/llm-metadata")
+}
+
+// upstreamModelsFetchError 是拉取上游模型元数据失败时给控制台的消息。
+func upstreamModelsFetchError(err error) *common.Message {
+	return common.NewMessage("Failed to fetch upstream models: {{error}}", map[string]any{"error": err.Error()})
 }
 
 func getUpstreamURLs(locale string) (modelsURL, vendorsURL string) {
@@ -85,8 +97,10 @@ type overwriteField struct {
 }
 
 type syncRequest struct {
-	Overwrite []overwriteField `json:"overwrite"`
-	Locale    string           `json:"locale"`
+	PreviewHash string           `json:"preview_hash"`
+	Confirmed   bool             `json:"confirmed"`
+	Overwrite   []overwriteField `json:"overwrite"`
+	Locale      string           `json:"locale"`
 }
 
 func newHTTPClient() *http.Client {
@@ -231,275 +245,26 @@ func fetchJSON[T any](ctx context.Context, url string, out *upstreamEnvelope[T])
 	return lastErr
 }
 
-func ensureVendorID(vendorName string, vendorByName map[string]upstreamVendor, vendorIDCache map[string]int, createdVendors *int) int {
-	if vendorName == "" {
-		return 0
-	}
-	if id, ok := vendorIDCache[vendorName]; ok {
-		return id
-	}
-	var existing model.Vendor
-	if err := model.DB.Where("name = ?", vendorName).First(&existing).Error; err == nil {
-		vendorIDCache[vendorName] = existing.Id
-		return existing.Id
-	}
-	uv := vendorByName[vendorName]
-	v := &model.Vendor{
-		Name:        vendorName,
-		Description: uv.Description,
-		Icon:        coalesce(uv.Icon, ""),
-		Status:      chooseStatus(uv.Status, 1),
-	}
-	if err := v.Insert(); err == nil {
-		*createdVendors++
-		vendorIDCache[vendorName] = v.Id
-		return v.Id
-	}
-	vendorIDCache[vendorName] = 0
-	return 0
-}
-
-// SyncUpstreamModels 同步上游模型与供应商：
-// - 默认仅创建「未配置模型」
-// - 可通过 overwrite 选择性覆盖更新本地已有模型的字段（前提：sync_official <> 0）
 func SyncUpstreamModels(c *gin.Context) {
 	var req syncRequest
-	// 允许空体
-	_ = c.ShouldBindJSON(&req)
-	// 1) 获取未配置模型列表
-	missing, err := model.GetMissingModels()
-	if err != nil {
-		common.SysError("failed to get missing models: " + err.Error())
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取模型列表失败，请稍后重试"})
+	if err := c.ShouldBindJSON(&req); err != nil || !req.Confirmed || req.PreviewHash == "" {
+		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-
-	// 若既无缺失模型需要创建，也未指定覆盖更新字段，则无需请求上游数据，直接返回
-	if len(missing) == 0 && len(req.Overwrite) == 0 {
-		modelsURL, vendorsURL := getUpstreamURLs(req.Locale)
-		c.JSON(http.StatusOK, gin.H{
-			"success": true,
-			"data": gin.H{
-				"created_models":  0,
-				"created_vendors": 0,
-				"updated_models":  0,
-				"skipped_models":  []string{},
-				"created_list":    []string{},
-				"updated_list":    []string{},
-				"source": gin.H{
-					"locale":      req.Locale,
-					"models_url":  modelsURL,
-					"vendors_url": vendorsURL,
-				},
-			},
-		})
-		return
-	}
-
-	// 2) 拉取上游 vendors 与 models
-	timeoutSec := common.GetEnvOrDefault("SYNC_HTTP_TIMEOUT_SECONDS", 15)
-	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Duration(timeoutSec)*time.Second)
-	defer cancel()
-
-	modelsURL, vendorsURL := getUpstreamURLs(req.Locale)
-	var vendorsEnv upstreamEnvelope[upstreamVendor]
-	var modelsEnv upstreamEnvelope[upstreamModel]
-	var fetchErr error
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		// vendor 失败不拦截
-		_ = fetchJSON(ctx, vendorsURL, &vendorsEnv)
-	}()
-	go func() {
-		defer wg.Done()
-		if err := fetchJSON(ctx, modelsURL, &modelsEnv); err != nil {
-			fetchErr = err
-		}
-	}()
-	wg.Wait()
-	if fetchErr != nil {
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取上游模型失败: " + fetchErr.Error(), "locale": req.Locale, "source_urls": gin.H{"models_url": modelsURL, "vendors_url": vendorsURL}})
-		return
-	}
-
-	// 建立映射
-	vendorByName := make(map[string]upstreamVendor)
-	for _, v := range vendorsEnv.Data {
-		if v.Name != "" {
-			vendorByName[v.Name] = v
-		}
-	}
-	modelByName := make(map[string]upstreamModel)
-	for _, m := range modelsEnv.Data {
-		if m.ModelName != "" {
-			modelByName[m.ModelName] = m
-		}
-	}
-
-	// 3) 执行同步：仅创建缺失模型；若上游缺失该模型则跳过
-	createdModels := 0
-	createdVendors := 0
-	updatedModels := 0
-	skipped := make([]string, 0)
-	createdList := make([]string, 0)
-	updatedList := make([]string, 0)
-
-	// 本地缓存：vendorName -> id
-	vendorIDCache := make(map[string]int)
-
-	for _, name := range missing {
-		up, ok := modelByName[name]
-		if !ok {
-			skipped = append(skipped, name)
-			continue
-		}
-
-		// 若本地已存在且设置为不同步，则跳过（极端情况：缺失列表与本地状态不同步时）
-		var existing model.Model
-		if err := model.DB.Where("model_name = ?", name).First(&existing).Error; err == nil {
-			if existing.SyncOfficial == 0 {
-				skipped = append(skipped, name)
-				continue
-			}
-		}
-
-		// 确保 vendor 存在
-		vendorID := ensureVendorID(up.VendorName, vendorByName, vendorIDCache, &createdVendors)
-
-		// 创建模型
-		mi := &model.Model{
-			ModelName:   name,
-			Description: up.Description,
-			Icon:        up.Icon,
-			Tags:        up.Tags,
-			VendorID:    vendorID,
-			Status:      chooseStatus(up.Status, 1),
-			NameRule:    up.NameRule,
-		}
-		if err := mi.Insert(); err == nil {
-			createdModels++
-			createdList = append(createdList, name)
-		} else {
-			skipped = append(skipped, name)
-		}
-	}
-
-	// 4) 处理可选覆盖（更新本地已有模型的差异字段）
-	if len(req.Overwrite) > 0 {
-		// vendorIDCache 已用于创建阶段，可复用
-		for _, ow := range req.Overwrite {
-			up, ok := modelByName[ow.ModelName]
-			if !ok {
-				continue
-			}
-			var local model.Model
-			if err := model.DB.Where("model_name = ?", ow.ModelName).First(&local).Error; err != nil {
-				continue
-			}
-
-			// 跳过被禁用官方同步的模型
-			if local.SyncOfficial == 0 {
-				continue
-			}
-
-			// 映射 vendor
-			newVendorID := ensureVendorID(up.VendorName, vendorByName, vendorIDCache, &createdVendors)
-
-			// 应用字段覆盖（事务）
-			_ = model.DB.Transaction(func(tx *gorm.DB) error {
-				needUpdate := false
-				if containsField(ow.Fields, "description") {
-					local.Description = up.Description
-					needUpdate = true
-				}
-				if containsField(ow.Fields, "icon") {
-					local.Icon = up.Icon
-					needUpdate = true
-				}
-				if containsField(ow.Fields, "tags") {
-					local.Tags = up.Tags
-					needUpdate = true
-				}
-				if containsField(ow.Fields, "vendor") {
-					local.VendorID = newVendorID
-					needUpdate = true
-				}
-				if containsField(ow.Fields, "name_rule") {
-					local.NameRule = up.NameRule
-					needUpdate = true
-				}
-				if containsField(ow.Fields, "status") {
-					local.Status = chooseStatus(up.Status, local.Status)
-					needUpdate = true
-				}
-				if !needUpdate {
-					return nil
-				}
-				if err := tx.Save(&local).Error; err != nil {
-					return err
-				}
-				updatedModels++
-				updatedList = append(updatedList, ow.ModelName)
-				return nil
-			})
-		}
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"data": gin.H{
-			"created_models":  createdModels,
-			"created_vendors": createdVendors,
-			"updated_models":  updatedModels,
-			"skipped_models":  skipped,
-			"created_list":    createdList,
-			"updated_list":    updatedList,
-			"source": gin.H{
-				"locale":      req.Locale,
-				"models_url":  modelsURL,
-				"vendors_url": vendorsURL,
-			},
-		},
-	})
+	syncModelMetadata(c, req, true)
 }
 
-func containsField(fields []string, key string) bool {
-	key = strings.ToLower(strings.TrimSpace(key))
-	for _, f := range fields {
-		if strings.ToLower(strings.TrimSpace(f)) == key {
-			return true
-		}
-	}
-	return false
-}
-
-func coalesce(a, b string) string {
-	if strings.TrimSpace(a) != "" {
-		return a
-	}
-	return b
-}
-
-func chooseStatus(primary, fallback int) int {
-	if primary == 0 && fallback != 0 {
-		return fallback
-	}
-	if primary != 0 {
-		return primary
-	}
-	return 1
-}
-
-// SyncUpstreamPreview 预览上游与本地的差异（仅用于弹窗选择）
 func SyncUpstreamPreview(c *gin.Context) {
+	syncModelMetadata(c, syncRequest{Locale: c.Query("locale")}, false)
+}
+
+func syncModelMetadata(c *gin.Context, req syncRequest, apply bool) {
 	// 1) 拉取上游数据
 	timeoutSec := common.GetEnvOrDefault("SYNC_HTTP_TIMEOUT_SECONDS", 15)
 	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 
-	locale := c.Query("locale")
+	locale := req.Locale
 	modelsURL, vendorsURL := getUpstreamURLs(locale)
 
 	var vendorsEnv upstreamEnvelope[upstreamVendor]
@@ -519,7 +284,7 @@ func SyncUpstreamPreview(c *gin.Context) {
 	}()
 	wg.Wait()
 	if fetchErr != nil {
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取上游模型失败: " + fetchErr.Error(), "locale": locale, "source_urls": gin.H{"models_url": modelsURL, "vendors_url": vendorsURL}})
+		common.ApiErrorStatus(c, http.StatusOK, upstreamModelsFetchError(fetchErr), gin.H{"locale": locale, "source_urls": gin.H{"models_url": modelsURL, "vendors_url": vendorsURL}})
 		return
 	}
 
@@ -538,94 +303,242 @@ func SyncUpstreamPreview(c *gin.Context) {
 		}
 	}
 
-	// 2) 本地已有模型
-	var locals []model.Model
-	if len(upstreamNames) > 0 {
-		_ = model.DB.Where("model_name IN ? AND sync_official <> 0", upstreamNames).Find(&locals).Error
+	sort.Strings(upstreamNames)
+	var result gin.H
+	err := model.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
+		var err error
+		result, err = syncModelMetadataTx(tx, c.GetInt("id"), req, apply, upstreamNames, modelByName, vendorByName)
+		return err
+	})
+	if errors.Is(err, errStaleMetadata) {
+		c.JSON(http.StatusOK, gin.H{"success": false, "reason": "stale_preview"})
+		return
 	}
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if apply {
+		model.RefreshPricing()
+	}
+	result["source"] = gin.H{"locale": locale, "models_url": modelsURL, "vendors_url": vendorsURL}
+	common.ApiSuccess(c, result)
+}
 
-	// 本地 vendor 名称映射
-	vendorIdSet := make(map[int]struct{})
-	for _, m := range locals {
-		if m.VendorID != 0 {
-			vendorIdSet[m.VendorID] = struct{}{}
+var errStaleMetadata = errors.New("model metadata preview has changed")
+
+type metadataDiff struct {
+	Field    string `json:"field"`
+	Local    any    `json:"local"`
+	Upstream any    `json:"upstream"`
+	Fill     bool   `json:"fill"`
+}
+type metadataConflict struct {
+	ModelName string         `json:"model_name"`
+	Fields    []metadataDiff `json:"fields"`
+}
+
+// 上游的展示信息不能改写站点的接口地址。仅接受完整匹配本地协议表的声明。
+func syncEndpoints(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		raw = json.RawMessage(text)
+	}
+	var endpoints map[string]json.RawMessage
+	if json.Unmarshal(raw, &endpoints) != nil || len(endpoints) == 0 {
+		return ""
+	}
+	for name, value := range endpoints {
+		known, ok := common.GetDefaultEndpointInfo(constant.EndpointType(name))
+		if !ok {
+			return ""
+		}
+		var path string
+		if json.Unmarshal(value, &path) != nil {
+			var item common.EndpointInfo
+			if json.Unmarshal(value, &item) != nil || (item.Method != "" && !strings.EqualFold(item.Method, known.Method)) {
+				return ""
+			}
+			path = item.Path
+		}
+		if path != known.Path {
+			return ""
+		}
+		endpoints[name], _ = json.Marshal(known)
+	}
+	canonical, _ := json.Marshal(endpoints)
+	return string(canonical)
+}
+
+func metadataChanges(local model.Model, vendor string, up upstreamModel) []metadataDiff {
+	var diff []metadataDiff
+	add := func(field, old, next string, empty bool) {
+		if strings.TrimSpace(next) != "" && strings.TrimSpace(old) != strings.TrimSpace(next) {
+			diff = append(diff, metadataDiff{field, old, next, empty})
 		}
 	}
-	vendorIDs := make([]int, 0, len(vendorIdSet))
-	for id := range vendorIdSet {
-		vendorIDs = append(vendorIDs, id)
+	add("description", local.Description, up.Description, strings.TrimSpace(local.Description) == "")
+	add("icon", local.Icon, up.Icon, strings.TrimSpace(local.Icon) == "")
+	add("tags", local.Tags, up.Tags, strings.TrimSpace(local.Tags) == "")
+	add("vendor", vendor, up.VendorName, local.VendorID == 0)
+	if next := syncEndpoints(up.Endpoints); next != "" && next != syncEndpoints(json.RawMessage(local.Endpoints)) {
+		add("endpoints", local.Endpoints, next, strings.TrimSpace(local.Endpoints) == "")
 	}
-	idToVendorName := make(map[int]string)
-	if len(vendorIDs) > 0 {
-		var dbVendors []model.Vendor
-		_ = model.DB.Where("id IN ?", vendorIDs).Find(&dbVendors).Error
-		for _, v := range dbVendors {
-			idToVendorName[v.Id] = v.Name
+	// Status and matching rules affect visibility. Never infer approval from zero values.
+	if local.NameRule != up.NameRule {
+		diff = append(diff, metadataDiff{"name_rule", local.NameRule, up.NameRule, false})
+	}
+	if up.Status != 0 && up.Status != local.Status {
+		diff = append(diff, metadataDiff{"status", local.Status, up.Status, false})
+	}
+	return diff
+}
+
+// Only the exact preview can be saved. Read official data before opening the transaction.
+func syncModelMetadataTx(tx *gorm.DB, actor int, req syncRequest, apply bool, names []string, upstream map[string]upstreamModel, vendors map[string]upstreamVendor) (gin.H, error) {
+	read := tx
+	if apply {
+		read = tx.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var rows []model.Model
+	if err := read.Session(&gorm.Session{}).Where("model_name IN ?", names).Order("id").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	var enabled []string
+	if err := tx.Model(&model.Ability{}).Where("enabled = ? AND model IN ?", true, names).Distinct("model").Order("model").Pluck("model", &enabled).Error; err != nil {
+		return nil, err
+	}
+	var known []model.Vendor
+	if err := read.Session(&gorm.Session{}).Order("id").Find(&known).Error; err != nil {
+		return nil, err
+	}
+	vendorNames := map[int]string{}
+	vendorIDs := map[string]int{}
+	for _, v := range known {
+		vendorNames[v.Id] = v.Name
+		vendorIDs[v.Name] = v.Id
+	}
+	byName := map[string]model.Model{}
+	conflicts := []metadataConflict{}
+	for _, r := range rows {
+		byName[r.ModelName] = r
+		if r.SyncOfficial == 0 {
+			continue
+		}
+		if fields := metadataChanges(r, vendorNames[r.VendorID], upstream[r.ModelName]); len(fields) > 0 {
+			conflicts = append(conflicts, metadataConflict{r.ModelName, fields})
 		}
 	}
-
-	// 3) 缺失且上游存在的模型
-	missingList, _ := model.GetMissingModels()
-	var missing []string
-	for _, name := range missingList {
-		if _, ok := modelByName[name]; ok {
+	missing := []string{}
+	for _, name := range enabled {
+		if _, exists := byName[name]; !exists && upstream[name].ModelName != "" {
 			missing = append(missing, name)
 		}
 	}
-
-	// 4) 计算冲突字段
-	type conflictField struct {
-		Field    string `json:"field"`
-		Local    any    `json:"local"`
-		Upstream any    `json:"upstream"`
+	// Hash a deterministic representation of both sides including newly created rows.
+	raw, err := json.Marshal([]any{actor, req.Locale, missing, conflicts, rows, upstream, vendors})
+	if err != nil {
+		return nil, err
 	}
-	type conflictItem struct {
-		ModelName string          `json:"model_name"`
-		Fields    []conflictField `json:"fields"`
+	digest := fmt.Sprintf("%x", common.Sha256Raw(raw))
+	if !apply {
+		return gin.H{"missing": missing, "conflicts": conflicts, "preview_hash": digest}, nil
 	}
-
-	var conflicts []conflictItem
-	for _, local := range locals {
-		up, ok := modelByName[local.ModelName]
-		if !ok {
+	if !req.Confirmed || req.PreviewHash != digest {
+		return nil, errStaleMetadata
+	}
+	selected := map[string]map[string]bool{}
+	for _, item := range req.Overwrite {
+		if selected[item.ModelName] != nil {
+			return nil, errStaleMetadata
+		}
+		selected[item.ModelName] = map[string]bool{}
+		for _, f := range item.Fields {
+			selected[item.ModelName][f] = true
+		}
+	}
+	createdVendors := 0
+	vendorID := func(name string) (int, error) {
+		if strings.TrimSpace(name) == "" || vendorIDs[name] != 0 {
+			return vendorIDs[name], nil
+		}
+		v := vendors[name]
+		now := common.GetTimestamp()
+		newVendor := model.Vendor{Name: name, Description: v.Description, Icon: v.Icon, Status: v.Status, CreatedTime: now, UpdatedTime: now}
+		if err := tx.Create(&newVendor).Error; err != nil {
+			return 0, err
+		}
+		vendorIDs[name] = newVendor.Id
+		createdVendors++
+		return newVendor.Id, nil
+	}
+	for _, name := range missing {
+		up := upstream[name]
+		id, err := vendorID(up.VendorName)
+		if err != nil {
+			return nil, err
+		}
+		// These models already have enabled channel bindings. Only create metadata.
+		row := model.Model{ModelName: name, Description: up.Description, Tags: up.Tags, Icon: up.Icon, VendorID: id, Endpoints: syncEndpoints(up.Endpoints), NameRule: up.NameRule, Status: 1, SyncOfficial: 1}
+		if err := row.InsertTx(tx); err != nil {
+			return nil, err
+		}
+		if err := model.RecordMetadataChange(tx, actor, nil, &row); err != nil {
+			return nil, err
+		}
+	}
+	updated := []string{}
+	for _, item := range conflicts {
+		fields := selected[item.ModelName]
+		if len(fields) == 0 {
 			continue
 		}
-		fields := make([]conflictField, 0, 6)
-		if strings.TrimSpace(local.Description) != strings.TrimSpace(up.Description) {
-			fields = append(fields, conflictField{Field: "description", Local: local.Description, Upstream: up.Description})
+		before := byName[item.ModelName]
+		next := before
+		up := upstream[item.ModelName]
+		for _, field := range item.Fields {
+			if !fields[field.Field] {
+				continue
+			}
+			delete(fields, field.Field)
+			switch field.Field {
+			case "description":
+				next.Description = up.Description
+			case "icon":
+				next.Icon = up.Icon
+			case "tags":
+				next.Tags = up.Tags
+			case "endpoints":
+				next.Endpoints = syncEndpoints(up.Endpoints)
+			case "vendor":
+				id, err := vendorID(up.VendorName)
+				if err != nil {
+					return nil, err
+				}
+				next.VendorID = id
+			case "status":
+				next.Status = up.Status
+			case "name_rule":
+				next.NameRule = up.NameRule
+			}
 		}
-		if strings.TrimSpace(local.Icon) != strings.TrimSpace(up.Icon) {
-			fields = append(fields, conflictField{Field: "icon", Local: local.Icon, Upstream: up.Icon})
+		if len(fields) != 0 {
+			return nil, errStaleMetadata
 		}
-		if strings.TrimSpace(local.Tags) != strings.TrimSpace(up.Tags) {
-			fields = append(fields, conflictField{Field: "tags", Local: local.Tags, Upstream: up.Tags})
+		delete(selected, item.ModelName)
+		if err := next.UpdateTx(tx); err != nil {
+			return nil, err
 		}
-		// vendor 对比使用名称
-		localVendor := idToVendorName[local.VendorID]
-		if strings.TrimSpace(localVendor) != strings.TrimSpace(up.VendorName) {
-			fields = append(fields, conflictField{Field: "vendor", Local: localVendor, Upstream: up.VendorName})
+		if err := model.RecordMetadataChange(tx, actor, &before, &next); err != nil {
+			return nil, err
 		}
-		if local.NameRule != up.NameRule {
-			fields = append(fields, conflictField{Field: "name_rule", Local: local.NameRule, Upstream: up.NameRule})
-		}
-		if local.Status != chooseStatus(up.Status, local.Status) {
-			fields = append(fields, conflictField{Field: "status", Local: local.Status, Upstream: up.Status})
-		}
-		if len(fields) > 0 {
-			conflicts = append(conflicts, conflictItem{ModelName: local.ModelName, Fields: fields})
-		}
+		updated = append(updated, item.ModelName)
 	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"data": gin.H{
-			"missing":   missing,
-			"conflicts": conflicts,
-			"source": gin.H{
-				"locale":      locale,
-				"models_url":  modelsURL,
-				"vendors_url": vendorsURL,
-			},
-		},
-	})
+	if len(selected) > 0 {
+		return nil, errStaleMetadata
+	}
+	return gin.H{"created_models": len(missing), "created_vendors": createdVendors, "updated_models": len(updated), "created_list": missing, "updated_list": updated, "skipped_models": []string{}}, nil
 }

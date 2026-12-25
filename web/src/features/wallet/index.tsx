@@ -1,15 +1,18 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
+import { Link } from '@tanstack/react-router'
+import { Receipt } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useAuthStore } from '@/stores/auth-store'
 import { getSelf } from '@/lib/api'
 import { useStatus } from '@/hooks/use-status'
-import { useSystemConfig } from '@/hooks/use-system-config'
+import { Button } from '@/components/ui/button'
 import { SectionPageLayout } from '@/components/layout'
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { CreemConfirmDialog } from './components/dialogs/creem-confirm-dialog'
 import { PaymentConfirmDialog } from './components/dialogs/payment-confirm-dialog'
 import { TransferDialog } from './components/dialogs/transfer-dialog'
 import { RechargeFormCard } from './components/recharge-form-card'
+import { RedemptionCard } from './components/redemption-card'
 import { WalletStatsCard } from './components/wallet-stats-card'
 import { DEFAULT_DISCOUNT_RATE } from './constants'
 import {
@@ -37,6 +40,7 @@ export function Wallet() {
   const { t } = useTranslation()
   const [user, setUser] = useState<UserWalletData | null>(null)
   const [userLoading, setUserLoading] = useState(true)
+  const [userError, setUserError] = useState(false)
   const [topupAmount, setTopupAmount] = useState(0)
   const [selectedPreset, setSelectedPreset] = useState<number | null>(null)
   const [selectedPaymentMethod, setSelectedPaymentMethod] =
@@ -50,15 +54,13 @@ export function Wallet() {
     useState<CreemProduct | null>(null)
 
   const { status } = useStatus()
-  const { currency } = useSystemConfig()
-  const { topupInfo, presetAmounts, loading: topupLoading } = useTopupInfo()
-
-  // Calculate effective exchange rate - when display type is USD, use rate of 1
-  const effectiveUsdExchangeRate = useMemo(() => {
-    return currency?.quotaDisplayType === 'USD'
-      ? 1
-      : currency?.usdExchangeRate || 1
-  }, [currency?.quotaDisplayType, currency?.usdExchangeRate])
+  const {
+    topupInfo,
+    presetAmounts,
+    loading: topupLoading,
+    error: topupError,
+    refetch: refetchTopupInfo,
+  } = useTopupInfo()
   const {
     amount: paymentAmount,
     calculating,
@@ -69,6 +71,8 @@ export function Wallet() {
   const {
     affiliateLink,
     loading: affiliateLoading,
+    error: affiliateError,
+    refetch: refetchAffiliate,
     transferQuota,
     transferring,
   } = useAffiliate()
@@ -84,6 +88,7 @@ export function Wallet() {
   const fetchUser = useCallback(async () => {
     try {
       setUserLoading(true)
+      setUserError(false)
       const response = await getSelf()
       if (response.success && response.data) {
         const fresh = response.data as UserWalletData
@@ -91,10 +96,13 @@ export function Wallet() {
         // Sync into auth-store so the dashboard overview cards show
         // the same balance as this wallet page after recharge / refund.
         setAuthUser(fresh as never)
+      } else {
+        setUserError(true)
       }
     } catch (error) {
       // eslint-disable-next-line no-console
       console.error('Failed to fetch user data:', error)
+      setUserError(true)
     } finally {
       setUserLoading(false)
     }
@@ -230,55 +238,65 @@ export function Wallet() {
     <>
       <SectionPageLayout>
         <SectionPageLayout.Title>{t('Wallet')}</SectionPageLayout.Title>
-        <SectionPageLayout.Description>
-          {t('Manage your balance and payment methods')}
-        </SectionPageLayout.Description>
+        <SectionPageLayout.Actions>
+          <Button asChild variant='outline' size='sm'>
+            <Link to='/topup-history'>
+              <Receipt />
+              {t('Topup History')}
+            </Link>
+          </Button>
+        </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
-            <WalletStatsCard user={user} loading={userLoading} />
+          <div className='space-y-4'>
+            <WalletStatsCard
+              user={user}
+              loading={userLoading}
+              error={userError}
+              onRetry={() => void fetchUser()}
+            />
 
-            <div className='grid gap-4'>
-              <div id='wallet-add-funds' className='scroll-mt-4'>
-                <RechargeFormCard
-                  topupInfo={topupInfo}
-                  presetAmounts={presetAmounts}
-                  selectedPreset={selectedPreset}
-                  onSelectPreset={handleSelectPreset}
-                  topupAmount={topupAmount}
-                  onTopupAmountChange={handleTopupAmountChange}
-                  paymentAmount={paymentAmount}
-                  calculating={calculating}
-                  onPaymentMethodSelect={handlePaymentMethodSelect}
-                  paymentLoading={paymentLoading}
-                  redemptionCode={redemptionCode}
-                  onRedemptionCodeChange={setRedemptionCode}
+            <div className='grid gap-4 @5xl/content:grid-cols-[minmax(0,1fr)_minmax(20rem,24rem)] @5xl/content:items-start'>
+              <RechargeFormCard
+                topupInfo={topupInfo}
+                loading={topupLoading}
+                error={topupError}
+                onRetry={() => void refetchTopupInfo()}
+                presetAmounts={presetAmounts}
+                selectedPreset={selectedPreset}
+                onSelectPreset={handleSelectPreset}
+                topupAmount={topupAmount}
+                onTopupAmountChange={handleTopupAmountChange}
+                paymentAmount={paymentAmount}
+                calculating={calculating}
+                onPaymentMethodSelect={handlePaymentMethodSelect}
+                paymentLoading={paymentLoading}
+                priceRatio={(status?.price as number) || 1}
+                onCreemProductSelect={handleCreemProductSelect}
+                onWaffoMethodSelect={handleWaffoMethodSelect}
+              />
+
+              <div className='min-w-0 space-y-4'>
+                <RedemptionCard
+                  code={redemptionCode}
+                  onCodeChange={setRedemptionCode}
                   onRedeem={handleRedeem}
                   redeeming={redeeming}
-                  loading={topupLoading}
-                  priceRatio={(status?.price as number) || 1}
-                  usdExchangeRate={effectiveUsdExchangeRate}
-                  creemProducts={topupInfo?.creem_products}
-                  enableCreemTopup={topupInfo?.enable_creem_topup}
-                  onCreemProductSelect={handleCreemProductSelect}
-                  enableWaffoTopup={topupInfo?.enable_waffo_topup}
-                  waffoPayMethods={topupInfo?.waffo_pay_methods}
-                  waffoMinTopup={topupInfo?.waffo_min_topup}
-                  onWaffoMethodSelect={handleWaffoMethodSelect}
-                  enableWaffoPancakeTopup={
-                    topupInfo?.enable_waffo_pancake_topup
-                  }
                 />
+                {(status?.affiliate_enabled ?? true) && (
+                  <AffiliateRewardsCard
+                    user={user}
+                    userLoading={userLoading}
+                    userError={userError}
+                    onRetryUser={() => void fetchUser()}
+                    affiliateLink={affiliateLink}
+                    linkLoading={affiliateLoading}
+                    linkError={affiliateError}
+                    onRetryLink={() => void refetchAffiliate()}
+                    onTransfer={() => setTransferDialogOpen(true)}
+                  />
+                )}
               </div>
             </div>
-
-            {(status?.affiliate_enabled ?? true) && (
-              <AffiliateRewardsCard
-                user={user}
-                affiliateLink={affiliateLink}
-                onTransfer={() => setTransferDialogOpen(true)}
-                loading={affiliateLoading}
-              />
-            )}
           </div>
         </SectionPageLayout.Content>
       </SectionPageLayout>
@@ -293,7 +311,6 @@ export function Wallet() {
         calculating={calculating}
         processing={processing || pancakeProcessing}
         discountRate={getDiscountRate()}
-        usdExchangeRate={effectiveUsdExchangeRate}
       />
 
       <TransferDialog

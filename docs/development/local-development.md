@@ -58,13 +58,31 @@ scripts/docker-check.sh go-test ./model -run TestUsageRefund -count=1
 # 只同步工作区，不运行构建或测试
 scripts/docker-check.sh sync
 
+# 校验生产、开发、中间件和测试所用的版本及摘要，含五个偏差用例
+scripts/docker-check.sh toolchain
+
+# 单独使用 RelayKit 的 go.mod
+scripts/docker-check.sh relaykit-test ./types ./relayconvert/reasoning
+
+# 依赖维护，使用前先确定拟升级版本和范围
+scripts/docker-check.sh web-audit
+scripts/docker-check.sh web-sanitize
+
 # 容器内格式化受影响的 Go 和 web 源文件并写回
 scripts/docker-check.sh fmt
 ```
 
 `go-test` 会将参数交给容器内 shell；正则含 `|` 等 shell 字符时保留内层引号，例如 `-run "'TestUsageRefund|TestBilling'"`。包路径和过滤条件应按本次改动限定。
 
-`web` 会运行整个前端的类型、lint 和单元检查，`go` 会运行后端 vet、测试与编译，不带子命令会执行全部检查。构建、全量及其他重型验证须先说明成本并获授权。独立 RelayKit 模块的检查须先 `sync`，再在同一固定 Go 镜像和 Linux 卷内进入 `relaykit/` 执行；不能以根模块检查代替。
+`web` 会运行整个前端的类型、lint 和单元检查，`go` 会运行后端 vet、测试与编译，不带子命令会执行全部检查。构建、全量及其他重型验证须先说明成本并获授权。独立 RelayKit 使用 `relaykit-test`，自动同步并在模块目录内执行。
+
+### 工具链一致性与依赖升级
+
+凡同步源码的检查入口，均在 Linux 卷内自动执行 `scripts/checks/toolchain.sh`。复用已同步卷时也会校验。Go 编译镜像、Bun 镜像和 Debian 运行镜像的版本与完整摘要要在 `scripts/docker-check.sh` 和相应 Dockerfile 中一致，主模块 `go.mod` 与 `web/package.json` 的版本声明也要匹配。Go 构建固定 `GOTOOLCHAIN=local`，RelayKit 的独立最低版本声明可保留。失败时核对报错文件及预期值，按维护方公告和官方镜像索引更新，禁止跳过检查。
+
+- `go-deps main 模块@版本` 或 `go-deps relaykit 模块@版本` 在容器中执行 get、tidy、verify，成功后只回写对应模块的 go.mod 和 go.sum。省略模块参数时只整理与校验。可用 GOPROXY 指定可信源。
+- `deps-add` 和 `deps-update` 分别添加或更新指定包，冻结安装通过后回写 package.json 和 bun.lock。`web-audit` 默认向 npm 官方公告接口查询依赖版本，有命中时返回非零退出码。可通过 BUN_CONFIG_REGISTRY 指定可信源。`web-sanitize` 使用已有 Playwright 工具镜像在离线 Chromium 中检查实际安装的 DOMPurify。
+- 经授权执行 `image-test app`、`image-test dev`、`image-test systemone`，在本机生成独立的 newapi-local-check 标签。主应用及开发版检查版本、证书、时区和运行包，中间件用合成配置在独立网络命名空间中检查两个监听入口。验证不使用生产密钥，不映射服务端口。正式上线仍走独立发布门禁。
 
 没有专门子命令的局部前端检查，先同步，再在固定 Bun 镜像中执行指定文件：
 
@@ -73,7 +91,7 @@ scripts/docker-check.sh sync
 export MSYS_NO_PATHCONV=1
 docker run --rm -v newapi-src:/src -v newapi-web-modules:/src/web/node_modules \
   -v newapi-bun-cache:/root/.bun/install/cache -w /src/web \
-  oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d \
+  oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 \
   sh -c 'bun install --frozen-lockfile && bun test src/features/usage-refunds/lib/refunds.test.ts'
 ```
 
@@ -81,13 +99,15 @@ docker run --rm -v newapi-src:/src -v newapi-web-modules:/src/web/node_modules \
 
 ### API Key 表格选择与删除
 
-API Key 勾选仅属于当前页及当前排序、搜索、状态筛选范围。切换范围会清空勾选；数据加载或后台刷新期间禁用新勾选及批量操作，但仍可清除已有勾选。行身份使用稳定的 Key ID，不使用页内序号。批量删除确认框显示 Key 名称和 ID，并冻结本次目标，后台列表变化不会替换待删除的 Key；删除请求返回前不能关闭确认框。
+API Key 勾选仅属于当前页及当前排序、搜索、状态筛选范围，桌面表格和手机卡片相同。切换范围会清空勾选；数据加载或后台刷新期间禁用新勾选及批量操作，但仍可清除已有勾选。行身份使用稳定的 Key ID，不使用页内序号。批量删除确认框显示 Key 名称和 ID，并冻结本次目标，后台列表变化不会替换待删除的 Key；删除请求返回前不能关闭确认框。
 
-真实组件回归位于 `web/tests/api-keys-selection.tsx`，浏览器驱动位于 `web/tests/api-keys-selection.test.cjs`。从仓库根目录用 Git Bash 执行 `scripts/docker-check.sh api-keys-test`：同步到 Linux 命名卷后，在固定 Bun 容器内做类型检查和相关文件 ESLint，将夹具转译到 `/src/.api-keys-selection-test`，再用已有 `new-api-release-ui:pw1.58.2` 镜像运行驱动；缺少该镜像时直接失败，不会自动构建。该夹具使用模拟 API，只覆盖选择与确认行为，不代表生产 API 或完整发布验收。
+状态筛选由后端处理：`GET /api/token/` 和 `GET /api/token/search` 接受可选的 `status`（1 启用、2 禁用、3 过期、4 耗尽），总数与筛选一致，其他值报错，不传则不筛选。数据库里的 `status` 不会实时反映过期和耗尽，所以前后端都按实际状态判断：后端 `model.TokenStatusFilter`，前端 `web/src/features/keys/lib/status.ts`，两处要一起改。后端定向测试：`scripts/docker-check.sh go-test ./controller/ -run TestTokenListStatusFilterMySQL`。
+
+真实组件回归位于 `web/tests/api-keys-selection.tsx`，浏览器驱动位于 `web/tests/api-keys-selection.test.cjs`。从仓库根目录用 Git Bash 执行 `scripts/docker-check.sh api-keys-test`：同步到 Linux 命名卷后，在固定 Bun 容器内做类型检查和相关文件 ESLint，将夹具转译到 `/src/.api-keys-selection-test`，再用已有 `new-api-release-ui:pw1.66.0` 镜像运行驱动；缺少该镜像时直接失败，不会自动构建。该夹具使用模拟 API，只覆盖选择与确认行为，不代表生产 API 或完整发布验收。
 
 ### 任务结构化定价的定向回归
 
-`scripts/docker-check.sh pricing-editor-test` 在 Linux 卷运行 32 项定价单元测试、类型检查、局部 lint 及 31 个真实组件浏览器场景。新增场景覆盖单位价／Token 价原样保存、显式改为总金额，以及迁移面板确认、阻塞、过期预览；`web/tests/pricing-editor.tsx` 模拟 HTTP，不连接业务库或供应商。
+`scripts/docker-check.sh pricing-editor-test` 在 Linux 卷运行 32 项定价单元测试、类型检查、局部 lint 及 37 个真实组件浏览器场景。任务定价场景覆盖单位价／Token 价原样保存、显式改为总金额，以及迁移面板确认、阻塞、过期预览。`web/tests/pricing-editor.tsx` 模拟 HTTP，不连接业务库或供应商。
 
 后端按改动选择 `./setting/billing_setting` 的 `TestTaskPrice*`、`./service/taskplugin` 的 `TestTaskPriceMigration*`、`./model` 的 `TestModelPricingTaskRuleFormatUpgradeAndProvenance`，以及 `./relay` 的 `TestPluginMappedModelKeepsPricingAndIdentityMySQL`／`TestPluginTokenPricingSnapshotSubmissionMySQL`。通过 `go-test` 入口执行，MySQL 用例需已有专用容器启停授权，使用随机隔离库；本地固定源码解析覆盖全部 11 provider，但不等于供应商验收。
 
@@ -95,7 +115,7 @@ API Key 勾选仅属于当前页及当前排序、搜索、状态筛选范围。
 
 ## 任务完整 HTTP 本地验收
 
-`scripts/checks/ui/task-http-acceptance.sh <已构建的候选镜像>` 验证实际应用及 worker，通过登录会话、API Token、正式 `/v1/videos`、`/v1/responses`、`/v1/tasks/doubao` 和 Root 管理接口进入业务代码。构建和服务启停必须事先授权；镜像需要包含真实前端产物，不能使用 `docker-check.sh go-build` 的占位页面。测试驱动、浏览器和模拟供应商均在已有 `new-api-release-ui:pw1.58.2` 工具镜像运行，不在宿主机执行 Node，也不 bind mount Windows 源码。
+`scripts/checks/ui/task-http-acceptance.sh <已构建的候选镜像>` 验证实际应用及 worker，通过登录会话、API Token、正式 `/v1/videos`、`/v1/responses`、`/v1/tasks/doubao` 和 Root 管理接口进入业务代码。构建和服务启停必须事先授权；镜像需要包含真实前端产物，不能使用 `docker-check.sh go-build` 的占位页面。测试驱动、浏览器和模拟供应商均在已有 `new-api-release-ui:pw1.66.0` 工具镜像运行，不在宿主机执行 Node，也不 bind mount Windows 源码。
 
 入口经 `docker-check.sh sync` 将脚本同步到 Linux 卷，每次创建独立的 `newapi-task-http-*` MySQL、Redis、应用、worker 和模拟供应商。网络为 Docker internal，无宿主端口映射；只使用合成用户、价格和凭据。模拟服务固定返回任务 ID／用量／结果，应用 API、资金事务及轮询不使用替身。
 
@@ -142,11 +162,13 @@ API Key 勾选仅属于当前页及当前排序、搜索、状态筛选范围。
 
 ## 计费编辑器局部验收
 
-从仓库根目录用 Git Bash 执行 `scripts/docker-check.sh pricing-editor-test`。入口先将工作区同步到 Linux 命名卷，再在固定 Bun 1.4.4 镜像中执行时间规则/公开摘要/编辑器状态定向测试、前端类型检查和相关文件 ESLint；随后转译独立组件测试页，用已有 `new-api-release-ui:pw1.58.2` 镜像运行真实 React/Radix 和 `ModelRatioDialog` 保存回调验证。
+从仓库根目录用 Git Bash 执行 `scripts/docker-check.sh pricing-editor-test`。入口先将工作区同步到 Linux 命名卷，再在固定 Bun 1.4.5 镜像中执行时间规则/公开摘要/编辑器状态定向测试、前端类型检查和相关文件 ESLint；随后转译独立组件测试页，用已有 `new-api-release-ui:pw1.66.0` 镜像运行真实 React/Radix 和 `ModelRatioDialog` 保存回调验证。
 
 测试不构建整站，不启动业务服务，不连接数据库或外部 API；临时 HTTP 服务只监听测试容器自身的 loopback，浏览器容器使用 `--network none`，不开放宿主端口。没有新增前端依赖。若缺少浏览器工具镜像，入口会报错，需另行授权 `ui-image` 构建；不会自动构建镜像。
 
 测试源为 `web/tests/pricing-editor.tsx` 和 `scripts/checks/ui/pricing-editor.test.cjs`，临时浏览器产物只写源码卷。该局部检查不替代发布 baseline 克隆升级门禁。
+
+提示词面板的布局用例通过只读挂载的前端依赖加载应用样式，在 1280px 和 390px 宽度下分别连续展开、收起两次，核对按钮位置、弹窗宽度、文本框滚动和复制结果，同时检查表达式不变且未触发保存。
 
 ## 页面资源加载与弱网恢复
 
@@ -155,13 +177,14 @@ API Key 勾选仅属于当前页及当前排序、搜索、状态筛选范围。
 - 下载失败后按 1、2、4 秒间隔最多自动重试三次；同一 chunk 的并发加载共享恢复过程。
 - 浏览器报告离线时暂停下载，提示等待联网；收到联网事件后恢复下载。联网提示不代表目标站点已可达，实际下载仍受重试上限约束。
 - 重试用尽后显示“重试加载”和“刷新页面”。保留未完成的 import Promise，点击重试可在原页面继续加载，避免懒加载组件缓存失败。不会自动刷新、清空草稿或重放业务 API。
-- 首次入口脚本/样式加载失败或启动超过 20 秒时，显示独立基础提示；入口失败需用户主动刷新。刷新可能丢失未保存内容，提示中会说明。
+- 启动时只对同源 `/static/js/` 和 `/static/css/` 目录直属的入口脚本和样式报告加载失败。第三方统计脚本被拦截不会触发提示，子目录中的异步资源由拆包重试流程处理。
+- 入口加载失败或启动超过 20 秒时，显示独立提示。入口失败需用户主动刷新，提示会说明刷新可能丢失未保存内容。
 - 程序异常及普通 API 请求错误不进入资源重试。缺失的 `/static/`、`/assets/` 文件返回 404 和 `Cache-Control: no-store`，不再返回 SPA HTML；普通页面路径仍回退到需校验缓存的 HTML。
 - 字体使用已有本地 Public Sans 资源及系统中文字体，不请求 Google Fonts。
 
 永久缺失的旧哈希文件仍需要刷新取得新版本；保留历史资源和改善公网线路属于发布/基础设施的后续工作。本机制不提供完整离线应用或离线业务数据缓存。
 
-局部验证须先使用 `scripts/docker-check.sh sync` 同步到 Linux 卷，在固定工具链容器内运行 `bun test src/lib/resource-recovery.test.ts`、相关 ESLint/TypeScript 检查和 `go test ./router -run '^TestWebMissingAssetsDoNotReturnHTML$'`。已有 `new-api-release-ui:pw1.58.2` 镜像可运行 `node web/scripts/resource-recovery.browser.cjs`，用拦截的测试资源验证重试、断网恢复、草稿保留及入口兜底，无需启动应用服务或读取业务数据。生产拆包集成验收需另行授权运行前端构建；开发模式未启用路由自动拆包，不能代替该项验收。
+局部验证须先使用 `scripts/docker-check.sh sync` 同步到 Linux 卷，在固定工具链容器内运行 `bun test src/lib/resource-recovery.test.ts`、相关 ESLint/TypeScript 检查和 `go test ./router -run '^TestWebMissingAssetsDoNotReturnHTML$'`。已有 `new-api-release-ui:pw1.66.0` 镜像可运行 `node web/scripts/resource-recovery.browser.cjs`，用拦截的测试资源验证重试、断网恢复、草稿保留及入口兜底，无需启动应用服务或读取业务数据。生产拆包集成验收需另行授权运行前端构建；开发模式未启用路由自动拆包，不能代替该项验收。
 
 ## 地址与账号
 

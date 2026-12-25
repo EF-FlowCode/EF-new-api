@@ -137,6 +137,41 @@ func TestSchemaPropertyOrderResponsesToClaude(t *testing.T) {
 	assert.Equal(t, orderedProperties, schemaPropertyOrder(t, encoded, "tools.0.input_schema.properties"))
 }
 
+// Claude 拒绝 input_schema 顶层的 oneOf/anyOf/allOf（Codex Desktop 的 automation_update 工具会触发 400），
+// Responses / Chat → Claude 都要展开成一个 object schema。
+func TestTopLevelSchemaUnionIsFlattenedForClaude(t *testing.T) {
+	const unionSchema = `{"oneOf":[` +
+		`{"type":"object","properties":{"id":{"type":"string"},"prompt":{"type":"string"}},"required":["id","prompt"]},` +
+		`{"type":"object","properties":{"id":{"type":"string"},"paused":{"type":"boolean"}},"required":["id","paused"]}]}`
+	const want = `{"type":"object","properties":{"id":{"type":"string"},"prompt":{"type":"string"},"paused":{"type":"boolean"}},"required":["id"]}`
+
+	t.Run("responses", func(t *testing.T) {
+		request := &dto.OpenAIResponsesRequest{
+			Model: "claude-test",
+			Input: json.RawMessage(`"hi"`),
+			Tools: json.RawMessage(`[{"type":"function","name":"automation_update","parameters":` + unionSchema + `}]`),
+		}
+		meta := &convmeta.Values{
+			ConversionChain: []types.RelayFormat{types.RelayFormatOpenAIResponses},
+			Options:         &convmeta.Options{Claude: convmeta.ClaudeOptions{DefaultMaxTokens: func(string) int { return 1024 }}},
+		}
+		result, err := ConvertRequest(context.Background(), meta, types.RelayFormatClaude, request)
+		require.NoError(t, err)
+		encoded := encodeConverted(t, result.Value)
+		assert.JSONEq(t, want, gjson.GetBytes(encoded, "tools.0.input_schema").Raw)
+	})
+
+	t.Run("chat", func(t *testing.T) {
+		body := `{"model":"claude-test","max_tokens":256,"messages":[{"role":"user","content":"hi"}],` +
+			`"tools":[{"type":"function","function":{"name":"automation_update","parameters":` + unionSchema + `}}]}`
+		meta := &convmeta.Values{ConversionChain: []types.RelayFormat{types.RelayFormatOpenAI}}
+		result, err := ConvertRequest(context.Background(), meta, types.RelayFormatClaude, decodeChatRequest(t, body))
+		require.NoError(t, err)
+		encoded := encodeConverted(t, result.Value)
+		assert.JSONEq(t, want, gjson.GetBytes(encoded, "tools.0.input_schema").Raw)
+	})
+}
+
 func TestSchemaPropertyOrderClaudeToChat(t *testing.T) {
 	var request dto.ClaudeRequest
 	require.NoError(t, json.Unmarshal([]byte(`{"model":"claude-test","max_tokens":256,"messages":[{"role":"user","content":"hi"}],`+

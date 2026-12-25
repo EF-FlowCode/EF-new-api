@@ -5,7 +5,7 @@
 upload
 *.exe
 build
-logs
+/logs
 web/node_modules
 web/dist
 .env
@@ -41,7 +41,15 @@ new-api-eflow.tar.gz
 # eflow: internal AI-assistant instructions — kept locally for dev, never published
 CLAUDE.md
 AGENTS.md
+/.agents/
+# eflow: SECURITY.md was upstream's (pointed reports to QuantumNous); removed, not tracked
+/.github/SECURITY.md
 # Local Python deployment/test bytecode
 /scripts/**/__pycache__/
 /.rolling/
 /.releases/
+# eflow: i18n 体检报告与旧版 sync 的多余 key 输出，本地生成、不提交（同上游 eb48396d5）
+/web/src/i18n/locales/_reports/
+/web/src/i18n/locales/_extras/
+# eflow: docker-check.sh settings-sidebar-test 拷回的截图
+/.settings-sidebar-test/
